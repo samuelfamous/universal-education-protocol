@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uep.example/schemas/events/v0.1.0/event-envelope.schema.json",
+  "title": "UEP Reference Event Envelope",
+  "description": "Provisional reference schema based on the UEP Event and Audit Architecture. Structural validation only: it does not authenticate actors or devices, verify tenant context or institutional ownership, establish authorization, validate provenance, or establish acceptance as an institutional fact. The record_scope values are reference serialization values, not formally approved universal enum spellings.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Unique event occurrence identity; distinct from message ID, correlation ID, and idempotency key."
+    },
+    "event_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Namespaced domain event type."
+    },
+    "schema_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Event schema version, distinct from protocol and contract versions."
+    },
+    "record_scope": {
+      "type": "string",
+      "enum": [
+        "institution_scoped",
+        "platform_system_scoped"
+      ]
+    },
+    "tenant_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Claimed tenant context requiring trusted server-side verification."
+    },
+    "origin_institution_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Originating institution, where institution-scoped."
+    },
+    "record_owner_institution_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Authoritative institutional record owner; required for institution-scoped events."
+    },
+    "platform_system_scope": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Explicit platform/system ownership scope; required for platform/system-scoped events."
+    },
+    "actor_institution_context": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Claimed membership or delegated institutional context requiring independent verification."
+    },
+    "subject_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "target_resource_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "target_record_owner_institution_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "actor_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Actor reference to be bound to authenticated identity or an explicitly identified capture process."
+    },
+    "source_device_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Source device reference; device identity does not establish actor authority."
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Claimed time the event reportedly happened."
+    },
+    "recorded_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Time the source recorded the event."
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Time the receiving system received the event."
+    },
+    "processed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Time validation or processing occurred."
+    },
+    "device_sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "causation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "authorization_context_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Reference to authorization evidence; the reference is not proof of authorization."
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Duplicate-submission key, distinct from event_id."
+    },
+    "integrity_metadata": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "provenance_metadata": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "clock_quality": {
+      "type": "object",
+      "description": "Clock-quality information where materially relevant.",
+      "additionalProperties": true
+    },
+    "payload": {
+      "type": "object",
+      "description": "Domain-specific event data governed by its event contract.",
+      "additionalProperties": true
+    }
+  },
+  "required": [
+    "event_id",
+    "event_type",
+    "schema_version",
+    "record_scope",
+    "tenant_id",
+    "actor_ref",
+    "occurred_at",
+    "recorded_at",
+    "payload"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "record_scope": {
+            "const": "institution_scoped"
+          }
+        },
+        "required": [
+          "record_scope"
+        ]
+      },
+      "then": {
+        "required": [
+          "record_owner_institution_id"
+        ],
+        "properties": {
+          "record_owner_institution_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "record_scope": {
+            "const": "platform_system_scoped"
+          }
+        },
+        "required": [
+          "record_scope"
+        ]
+      },
+      "then": {
+        "required": [
+          "platform_system_scope"
+        ],
+        "properties": {
+          "platform_system_scope": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      }
+    }
+  ]
+}

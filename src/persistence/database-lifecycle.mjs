@@ -1,0 +1,183 @@
+import { createDatabaseConfig } from "./database-config.mjs";
+import { openSqliteDatabase } from "./sqlite-connection.mjs";
+import { runSqliteMigrations } from "./sqlite-migration-runner.mjs";
+
+export const DATABASE_LIFECYCLE_STATE = Object.freeze({
+  CREATED: "created",
+  STARTING: "starting",
+  READY: "ready",
+  CLOSING: "closing",
+  CLOSED: "closed",
+  FAILED: "failed"
+});
+
+export function createDatabaseLifecycle({
+  env = process.env,
+  cwd = process.cwd(),
+  migrations = [],
+  configFactory = createDatabaseConfig,
+  connectionFactory = openSqliteDatabase,
+  migrationRunner = runSqliteMigrations
+} = {}) {
+  if (!Array.isArray(migrations)) {
+    throw new TypeError("Database migrations must be an array");
+  }
+
+  if (typeof configFactory !== "function") {
+    throw new TypeError("Database config factory must be a function");
+  }
+
+  if (typeof connectionFactory !== "function") {
+    throw new TypeError("Database connection factory must be a function");
+  }
+
+  if (typeof migrationRunner !== "function") {
+    throw new TypeError("Database migration runner must be a function");
+  }
+
+  let state = DATABASE_LIFECYCLE_STATE.CREATED;
+  let database = null;
+  let config = null;
+  let migrationResult = null;
+  let startPromise = null;
+  let closePromise = null;
+  let failure = null;
+
+  function snapshot() {
+    return Object.freeze({
+      state,
+      ready: state === DATABASE_LIFECYCLE_STATE.READY,
+      config,
+      migrationResult,
+      failure
+    });
+  }
+
+  function requireReady() {
+    if (state !== DATABASE_LIFECYCLE_STATE.READY || database === null) {
+      throw new Error("Database lifecycle is not ready");
+    }
+
+    return database;
+  }
+
+  async function start() {
+    if (state === DATABASE_LIFECYCLE_STATE.READY) {
+      return snapshot();
+    }
+
+    if (state === DATABASE_LIFECYCLE_STATE.STARTING) {
+      return startPromise;
+    }
+
+    if (state !== DATABASE_LIFECYCLE_STATE.CREATED) {
+      throw new Error(`Database cannot start from state: ${state}`);
+    }
+
+    state = DATABASE_LIFECYCLE_STATE.STARTING;
+
+    startPromise = Promise.resolve().then(async () => {
+      try {
+        config = await configFactory(env, { cwd });
+        database = await connectionFactory(config);
+
+        if (
+          database === null ||
+          typeof database !== "object" ||
+          typeof database.close !== "function"
+        ) {
+          throw new TypeError("Database connection factory returned an invalid connection");
+        }
+
+        migrationResult = await migrationRunner(database, migrations);
+
+        if (
+          migrationResult === null ||
+          typeof migrationResult !== "object" ||
+          migrationResult.status !== "ready"
+        ) {
+          throw new Error("Database migrations did not establish readiness");
+        }
+
+        state = DATABASE_LIFECYCLE_STATE.READY;
+        return snapshot();
+      } catch (error) {
+        failure = Object.freeze({
+          name: error?.name ?? "Error",
+          message: error?.message ?? "Database initialization failed"
+        });
+
+        if (database !== null) {
+          try {
+            database.close();
+          } catch {
+            // Preserve the initialization failure.
+          }
+          database = null;
+        }
+
+        state = DATABASE_LIFECYCLE_STATE.FAILED;
+        throw error;
+      }
+    });
+
+    return startPromise;
+  }
+
+  async function close() {
+    if (state === DATABASE_LIFECYCLE_STATE.CLOSED) {
+      return snapshot();
+    }
+
+    if (state === DATABASE_LIFECYCLE_STATE.CLOSING) {
+      return closePromise;
+    }
+
+    if (state === DATABASE_LIFECYCLE_STATE.STARTING) {
+      try {
+        await startPromise;
+      } catch {
+        return snapshot();
+      }
+    }
+
+    if (
+      state === DATABASE_LIFECYCLE_STATE.CREATED ||
+      state === DATABASE_LIFECYCLE_STATE.FAILED
+    ) {
+      state = DATABASE_LIFECYCLE_STATE.CLOSED;
+      return snapshot();
+    }
+
+    if (state !== DATABASE_LIFECYCLE_STATE.READY) {
+      throw new Error(`Database cannot close from state: ${state}`);
+    }
+
+    state = DATABASE_LIFECYCLE_STATE.CLOSING;
+
+    closePromise = Promise.resolve().then(() => {
+      try {
+        database.close();
+        database = null;
+        state = DATABASE_LIFECYCLE_STATE.CLOSED;
+        return snapshot();
+      } catch (error) {
+        failure = Object.freeze({
+          name: error?.name ?? "Error",
+          message: error?.message ?? "Database shutdown failed"
+        });
+        state = DATABASE_LIFECYCLE_STATE.FAILED;
+        throw error;
+      }
+    });
+
+    return closePromise;
+  }
+
+  return Object.freeze({
+    start,
+    close,
+    getDatabase: requireReady,
+    getState: snapshot
+  });
+}

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uep.example/schemas/events/v0.1.0/event-disposition-transition.schema.json",
+  "title": "UEP Proposed Event Disposition Transition",
+  "description": "Provisional structural contract for an event submission disposition transition. This schema does not establish authorization, prove actor identity, verify authorization evidence, guarantee repository persistence, or establish formal UEP approval.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "transition_id",
+    "submission_id",
+    "event_id",
+    "from_disposition",
+    "to_disposition",
+    "actor_ref",
+    "authorization_evidence_ref",
+    "reason",
+    "occurred_at"
+  ],
+  "properties": {
+    "transition_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "submission_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "event_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "from_disposition": {
+      "type": "string",
+      "enum": ["PENDING", "ACCEPTED", "REJECTED", "QUARANTINED", "SUPERSEDED"]
+    },
+    "to_disposition": {
+      "type": "string",
+      "enum": ["PENDING", "ACCEPTED", "REJECTED", "QUARANTINED", "SUPERSEDED"]
+    },
+    "actor_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "authorization_evidence_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

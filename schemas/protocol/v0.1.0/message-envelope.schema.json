@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uep.example/schemas/protocol/v0.1.0/message-envelope.schema.json",
+  "title": "UEP Proposed Shared Message Envelope",
+  "description": "Reference implementation draft based on proposed UEP-ADR-004 v0.1.0. This schema validates structure only; it does not establish authentication, authorization, tenant context, institutional ownership, or UEP conformance.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "message_id",
+    "message_type",
+    "protocol_version",
+    "contract_id",
+    "contract_version",
+    "producer_identity",
+    "created_at",
+    "payload"
+  ],
+  "properties": {
+    "message_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "message_type": {
+      "type": "string",
+      "enum": [
+        "command",
+        "event",
+        "query"
+      ]
+    },
+    "protocol_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "contract_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "contract_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "producer_identity": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {},
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "causation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "trace_context": {
+      "type": "object"
+    },
+    "context_references": {
+      "type": "object",
+      "description": "Untrusted references requiring independent validation by the receiving authority.",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    }
+  }
+}

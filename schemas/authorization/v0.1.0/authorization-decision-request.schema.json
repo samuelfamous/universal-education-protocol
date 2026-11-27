@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uep.example/schemas/authorization/v0.1.0/authorization-decision-request.schema.json",
+  "title": "UEP Proposed Authorization Decision Request",
+  "description": "Provisional reference schema based on the open UEP-ADR-005 and the UEP Authorization and Policy Architecture. Structural validation only. This schema does not authenticate actors, establish trusted context, resolve authoritative resources, evaluate policy, or grant authorization. Caller-supplied identifiers remain untrusted claims until independently resolved by trusted services.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "decision_request_id",
+    "actor_ref",
+    "actor_type",
+    "action",
+    "resource_ref",
+    "tenant_context",
+    "institution_context",
+    "request_time",
+    "enforcement_context",
+    "evidence_references"
+  ],
+  "properties": {
+    "decision_request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "actor_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Actor identity claim. Must be independently bound to authenticated or otherwise verified identity."
+    },
+    "actor_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Actor category, such as person, organization, or service. Supported categories are implementation-profile dependent."
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Specific requested operation."
+    },
+    "resource_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Reference to the resource that must be resolved from authoritative data."
+    },
+    "tenant_context": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Tenant context reference. Must be resolved and validated by trusted services; a caller-supplied value is not proof of authority."
+    },
+    "institution_context": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Applicable institutional context reference. Must be independently verified; tenant membership does not establish institutional authority."
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "request_time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "enforcement_context": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Reference identifying the trusted enforcement component or calling service."
+    },
+    "evidence_references": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "uniqueItems": true
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    }
+  }
+}
