@@ -5,6 +5,9 @@ import { Worker } from "node:worker_threads";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  applyEventLedgerMigrations
+} from "../helpers/sqlite-event-ledger-database.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createSqliteEventLedgerRepository } from "../../src/events/sqlite-event-ledger-repository.mjs";
 import {
@@ -88,9 +91,11 @@ function nextExit(worker) {
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "uep-lock-contention-"));
+  const databasePath = join(directory, "ledger.sqlite");
+  applyEventLedgerMigrations(databasePath);
 
   return {
-    databasePath: join(directory, "ledger.sqlite"),
+    databasePath,
     cleanup() {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -115,10 +120,6 @@ test("repository writer waits for a competing SQLite write lock to be released",
   let lockHolder;
 
   try {
-    const setupRepository =
-      createSqliteEventLedgerRepository(db.databasePath);
-    setupRepository.close();
-
     contender = new Worker(contenderSource, {
       eval: true,
       workerData: {

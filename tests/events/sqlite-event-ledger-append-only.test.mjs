@@ -6,6 +6,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  applyEventLedgerMigrations
+} from "../helpers/sqlite-event-ledger-database.mjs";
+import {
   createSqliteEventLedgerRepository
 } from "../../src/events/sqlite-event-ledger-repository.mjs";
 import {
@@ -20,8 +23,10 @@ const TRUSTED_SCOPE = Object.freeze({
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "uep-append-only-"));
+  const path = join(directory, "ledger.sqlite");
+  applyEventLedgerMigrations(path);
   return {
-    path: join(directory, "ledger.sqlite"),
+    path,
     cleanup() {
       rmSync(directory, { recursive: true, force: true });
     }

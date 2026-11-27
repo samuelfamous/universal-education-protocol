@@ -145,193 +145,90 @@ function scopePredicate(alias = "") {
   ].join(" AND ");
 }
 
-function assertExistingSchemaCompatible(database) {
-  const required = {
-    event_identities: [
-      "tenant_id",
-      "event_id",
-      "record_scope",
-      "record_owner_institution_id",
-      "platform_system_scope"
-    ],
-    event_submissions: [
-      "tenant_id",
-      "event_id",
-      "record_scope",
-      "record_owner_institution_id",
-      "platform_system_scope"
-    ],
-    event_disposition_transitions: [
-      "tenant_id",
-      "event_id",
-      "record_scope",
-      "record_owner_institution_id",
-      "platform_system_scope"
-    ]
-  };
+const REQUIRED_SCHEMA = Object.freeze({
+  tables: Object.freeze({
+    event_identities: Object.freeze([
+      "tenant_id", "event_id", "record_scope",
+      "record_owner_institution_id", "platform_system_scope",
+      "canonical_content", "first_submission_id",
+      "integrity_conflict_detected"
+    ]),
+    event_submissions: Object.freeze([
+      "submission_id", "tenant_id", "event_id", "record_scope",
+      "record_owner_institution_id", "platform_system_scope",
+      "event_json", "canonical_content", "disposition",
+      "identity_result", "received_at"
+    ]),
+    event_disposition_transitions: Object.freeze([
+      "transition_id", "submission_id", "tenant_id", "event_id",
+      "record_scope", "record_owner_institution_id",
+      "platform_system_scope", "from_disposition", "to_disposition",
+      "actor_ref", "authorization_evidence_ref", "reason", "occurred_at"
+    ])
+  }),
+  indexes: Object.freeze({
+    event_submissions_scope_event_idx: "event_submissions",
+    event_transitions_submission_idx: "event_disposition_transitions"
+  }),
+  triggers: Object.freeze({
+    event_submissions_no_update: "event_submissions",
+    event_submissions_no_delete: "event_submissions",
+    event_transitions_no_update: "event_disposition_transitions",
+    event_transitions_no_delete: "event_disposition_transitions",
+    event_identities_protect_baseline: "event_identities",
+    event_identities_no_delete: "event_identities",
+    event_transitions_scope_matches_submission: "event_disposition_transitions"
+  })
+});
 
-  for (const [table, columns] of Object.entries(required)) {
-    const exists = database.prepare(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
-    ).get(table);
+function assertSchemaObjects(database, type, required) {
+  for (const [name, table] of Object.entries(required)) {
+    const actual = database.prepare(
+      "SELECT name, tbl_name FROM sqlite_master WHERE type = ? AND name = ?"
+    ).get(type, name);
 
-    if (!exists) continue;
-
-    const actual = new Set(
-      database.prepare("PRAGMA table_info(" + table + ")")
-        .all()
-        .map((column) => column.name)
-    );
-
-    const missing = columns.filter((column) => !actual.has(column));
-
-    if (missing.length > 0) {
+    if (!actual || actual.tbl_name !== table) {
       throw new Error(
-        "Existing SQLite table " + table +
-        " lacks tenant-scope columns: " + missing.join(", ") +
-        ". An explicit data-preserving migration is required."
+        "Required SQLite " + type + " " + name +
+        " is missing or attached to the wrong table. Apply the required database migration."
       );
     }
   }
 }
 
-function initializeSchema(database) {
+function assertSchemaReady(database) {
   database.exec("PRAGMA foreign_keys = ON");
   database.exec("PRAGMA busy_timeout = 5000");
-  assertExistingSchemaCompatible(database);
 
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS event_identities (
-      tenant_id TEXT NOT NULL,
-      event_id TEXT NOT NULL,
-      record_scope TEXT NOT NULL,
-      record_owner_institution_id TEXT,
-      platform_system_scope TEXT,
-      canonical_content TEXT NOT NULL,
-      first_submission_id TEXT NOT NULL,
-      integrity_conflict_detected INTEGER NOT NULL DEFAULT 0
-        CHECK (integrity_conflict_detected IN (0, 1)),
-      PRIMARY KEY (tenant_id, event_id),
-      CHECK (
-        (record_scope = 'institution_scoped'
-          AND record_owner_institution_id IS NOT NULL
-          AND length(trim(record_owner_institution_id)) > 0
-          AND platform_system_scope IS NULL)
-        OR
-        (record_scope = 'platform_system_scoped'
-          AND platform_system_scope IS NOT NULL
-          AND length(trim(platform_system_scope)) > 0
-          AND record_owner_institution_id IS NULL)
-      )
-    );
+  for (const [table, requiredColumns] of Object.entries(REQUIRED_SCHEMA.tables)) {
+    const exists = database.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?"
+    ).get(table);
 
-    CREATE TABLE IF NOT EXISTS event_submissions (
-      submission_id TEXT PRIMARY KEY,
-      tenant_id TEXT NOT NULL,
-      event_id TEXT NOT NULL,
-      record_scope TEXT NOT NULL,
-      record_owner_institution_id TEXT,
-      platform_system_scope TEXT,
-      event_json TEXT NOT NULL,
-      canonical_content TEXT NOT NULL,
-      disposition TEXT NOT NULL,
-      identity_result TEXT NOT NULL,
-      received_at TEXT,
-      FOREIGN KEY (tenant_id, event_id)
-        REFERENCES event_identities(tenant_id, event_id),
-      CHECK (
-        (record_scope = 'institution_scoped'
-          AND record_owner_institution_id IS NOT NULL
-          AND platform_system_scope IS NULL)
-        OR
-        (record_scope = 'platform_system_scoped'
-          AND platform_system_scope IS NOT NULL
-          AND record_owner_institution_id IS NULL)
-      )
-    );
-
-    CREATE INDEX IF NOT EXISTS event_submissions_scope_event_idx
-      ON event_submissions(
-        tenant_id, record_scope, record_owner_institution_id,
-        platform_system_scope, event_id
+    if (!exists) {
+      throw new Error(
+        "Required SQLite table " + table +
+        " is missing. Apply the required database migration."
       );
+    }
 
-    CREATE TABLE IF NOT EXISTS event_disposition_transitions (
-      transition_id TEXT PRIMARY KEY,
-      submission_id TEXT NOT NULL,
-      tenant_id TEXT NOT NULL,
-      event_id TEXT NOT NULL,
-      record_scope TEXT NOT NULL,
-      record_owner_institution_id TEXT,
-      platform_system_scope TEXT,
-      from_disposition TEXT NOT NULL,
-      to_disposition TEXT NOT NULL,
-      actor_ref TEXT NOT NULL,
-      authorization_evidence_ref TEXT NOT NULL,
-      reason TEXT NOT NULL,
-      occurred_at TEXT NOT NULL,
-      FOREIGN KEY (submission_id)
-        REFERENCES event_submissions(submission_id),
-      CHECK (
-        (record_scope = 'institution_scoped'
-          AND record_owner_institution_id IS NOT NULL
-          AND platform_system_scope IS NULL)
-        OR
-        (record_scope = 'platform_system_scoped'
-          AND platform_system_scope IS NOT NULL
-          AND record_owner_institution_id IS NULL)
-      )
+    const actualColumns = new Set(
+      database.prepare("PRAGMA table_info(" + table + ")")
+        .all()
+        .map((column) => column.name)
     );
+    const missing = requiredColumns.filter((column) => !actualColumns.has(column));
 
-    CREATE INDEX IF NOT EXISTS event_transitions_submission_idx
-      ON event_disposition_transitions(submission_id);
+    if (missing.length > 0) {
+      throw new Error(
+        "SQLite table " + table + " is missing required columns: " +
+        missing.join(", ") + ". An explicit data-preserving migration is required."
+      );
+    }
+  }
 
-    CREATE TRIGGER IF NOT EXISTS event_submissions_no_update
-    BEFORE UPDATE ON event_submissions
-    BEGIN
-      SELECT RAISE(ABORT, 'event submissions are append-only');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS event_submissions_no_delete
-    BEFORE DELETE ON event_submissions
-    BEGIN
-      SELECT RAISE(ABORT, 'event submissions are append-only');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS event_transitions_no_update
-    BEFORE UPDATE ON event_disposition_transitions
-    BEGIN
-      SELECT RAISE(ABORT, 'event disposition transitions are append-only');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS event_transitions_no_delete
-    BEFORE DELETE ON event_disposition_transitions
-    BEGIN
-      SELECT RAISE(ABORT, 'event disposition transitions are append-only');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS event_identities_protect_baseline
-    BEFORE UPDATE ON event_identities
-    WHEN
-      NEW.tenant_id IS NOT OLD.tenant_id OR
-      NEW.event_id IS NOT OLD.event_id OR
-      NEW.record_scope IS NOT OLD.record_scope OR
-      NEW.record_owner_institution_id IS NOT OLD.record_owner_institution_id OR
-      NEW.platform_system_scope IS NOT OLD.platform_system_scope OR
-      NEW.canonical_content IS NOT OLD.canonical_content OR
-      NEW.first_submission_id IS NOT OLD.first_submission_id OR
-      (OLD.integrity_conflict_detected = 1 AND
-       NEW.integrity_conflict_detected = 0)
-    BEGIN
-      SELECT RAISE(ABORT, 'event identity baseline is immutable');
-    END;
-
-    CREATE TRIGGER IF NOT EXISTS event_identities_no_delete
-    BEFORE DELETE ON event_identities
-    BEGIN
-      SELECT RAISE(ABORT, 'event identities cannot be deleted');
-    END;
-  `);
+  assertSchemaObjects(database, "index", REQUIRED_SCHEMA.indexes);
+  assertSchemaObjects(database, "trigger", REQUIRED_SCHEMA.triggers);
 }
 
 function parseSubmission(row) {
@@ -378,7 +275,14 @@ export function createSqliteEventLedgerRepository(databasePath) {
   }
 
   const database = new DatabaseSync(databasePath);
-  initializeSchema(database);
+
+  try {
+    assertSchemaReady(database);
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+
   let closed = false;
 
   function assertOpen() {

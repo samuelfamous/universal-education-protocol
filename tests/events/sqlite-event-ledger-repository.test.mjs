@@ -9,6 +9,9 @@ import {
 import {
   EVENT_LEDGER_REPOSITORY_RESULT
 } from "../../src/events/event-ledger-repository.mjs";
+import {
+  applyEventLedgerMigrations
+} from "../helpers/sqlite-event-ledger-database.mjs";
 
 const trustedScope = Object.freeze({
   tenant_id: "tenant-001",
@@ -19,6 +22,7 @@ const trustedScope = Object.freeze({
 function createDatabase() {
   const directory = mkdtempSync(join(tmpdir(), "uep-ledger-"));
   const databasePath = join(directory, "ledger.sqlite");
+  applyEventLedgerMigrations(databasePath);
   return {
     databasePath,
     cleanup() {

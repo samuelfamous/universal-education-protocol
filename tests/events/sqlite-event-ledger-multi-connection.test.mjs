@@ -7,6 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  applyEventLedgerMigrations
+} from "../helpers/sqlite-event-ledger-database.mjs";
+import {
   createSqliteEventLedgerRepository
 } from "../../src/events/sqlite-event-ledger-repository.mjs";
 import {
@@ -61,9 +64,11 @@ const { parentPort, workerData } = require("node:worker_threads");
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "uep-multi-connection-"));
+  const databasePath = join(directory, "ledger.sqlite");
+  applyEventLedgerMigrations(databasePath);
 
   return {
-    databasePath: join(directory, "ledger.sqlite"),
+    databasePath,
     cleanup() {
       rmSync(directory, { recursive: true, force: true });
     }

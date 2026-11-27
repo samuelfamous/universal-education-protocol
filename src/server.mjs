@@ -1,9 +1,12 @@
 
 import { createRuntimeBootstrap } from "./runtime/bootstrap.mjs";
 import { createDatabaseLifecycle } from "./persistence/database-lifecycle.mjs";
+import { SQLITE_MIGRATIONS } from "./persistence/migrations.mjs";
+
+const REQUIRED_APPLICATION_SCHEMA_VERSION = 1;
 
 const databaseLifecycle = createDatabaseLifecycle({
-  migrations: []
+  migrations: SQLITE_MIGRATIONS
 });
 
 const runtime = createRuntimeBootstrap({
@@ -14,15 +17,18 @@ const runtime = createRuntimeBootstrap({
     const migrationVersion =
       databaseState.migrationResult?.currentVersion ?? null;
 
+    const applicationSchemaReady =
+      databaseState.ready &&
+      migrationVersion !== null &&
+      migrationVersion >= REQUIRED_APPLICATION_SCHEMA_VERSION;
+
     return {
-      ready: databaseState.ready,
+      ready: applicationSchemaReady,
       database: {
         status: databaseState.state,
         migration_version: migrationVersion,
-        application_schema_ready:
-          databaseState.ready &&
-          migrationVersion !== null &&
-          migrationVersion > 0
+        required_schema_version: REQUIRED_APPLICATION_SCHEMA_VERSION,
+        application_schema_ready: applicationSchemaReady
       }
     };
   }

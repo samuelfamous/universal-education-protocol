@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  applyEventLedgerMigrations
+} from "../helpers/sqlite-event-ledger-database.mjs";
 import { createInMemoryEventLedgerRepository } from "../../src/events/in-memory-event-ledger-repository.mjs";
 import { createSqliteEventLedgerRepository } from "../../src/events/sqlite-event-ledger-repository.mjs";
 import { EVENT_LEDGER_REPOSITORY_RESULT } from "../../src/events/event-ledger-repository.mjs";
@@ -93,10 +96,12 @@ function inMemoryFixture() {
 
 function sqliteFixture() {
   const directory = mkdtempSync(join(tmpdir(), "uep-ledger-contract-"));
+  const databasePath = join(directory, "ledger.sqlite");
+  applyEventLedgerMigrations(databasePath);
 
   return {
     repository: withTrustedScope(
-      createSqliteEventLedgerRepository(join(directory, "ledger.sqlite"))
+      createSqliteEventLedgerRepository(databasePath)
     ),
     cleanup() {
       rmSync(directory, { recursive: true, force: true });

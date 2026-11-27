@@ -1,11 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createSqliteEventLedgerRepository
 } from "../../src/events/sqlite-event-ledger-repository.mjs";
+import {
+  applyEventLedgerMigrations
+} from "../helpers/sqlite-event-ledger-database.mjs";
 
 const trustedScope = Object.freeze({
   tenant_id: "tenant-001",
@@ -16,6 +20,7 @@ const trustedScope = Object.freeze({
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "uep-lifecycle-"));
   const databasePath = join(directory, "ledger.sqlite");
+  applyEventLedgerMigrations(databasePath);
 
   return {
     databasePath,
@@ -112,5 +117,33 @@ test("failed transaction preserves its original error and repository remains usa
   } finally {
     repository.close();
     db.cleanup();
+  }
+});
+
+
+test("rejects an unmigrated database without creating schema objects", () => {
+  const directory = mkdtempSync(join(tmpdir(), "uep-unmigrated-"));
+  const databasePath = join(directory, "ledger.sqlite");
+
+  try {
+    assert.throws(
+      () => createSqliteEventLedgerRepository(databasePath),
+      /Apply the required database migration/
+    );
+
+    const database = new DatabaseSync(databasePath);
+
+    try {
+      const schemaObjects = database.prepare(
+        "SELECT type, name FROM sqlite_master " +
+        "WHERE name NOT LIKE ? ORDER BY type, name"
+      ).all("sqlite_%");
+
+      assert.deepEqual(schemaObjects, []);
+    } finally {
+      database.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });

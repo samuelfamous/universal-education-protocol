@@ -56,9 +56,11 @@ function validateMigrations(migrations) {
       throw new TypeError(`Migration ${version} must contain SQL`);
     }
 
-    if (
-      /(^|;)\s*(BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)\b/i.test(sql)
-    ) {
+    const containsTransactionControl =
+      /(^|;)\s*(BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE|TRANSACTION))?|COMMIT|END\s+TRANSACTION|ROLLBACK|SAVEPOINT|RELEASE)\b/i
+        .test(sql);
+
+    if (containsTransactionControl) {
       throw new Error(
         `Migration ${version} must not control its own transaction`
       );
@@ -120,6 +122,28 @@ function validateMigrationHistory(applied, migrations) {
   }
 }
 
+function createMigrationTable(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS ${MIGRATION_TABLE} (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      checksum TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    )
+  `);
+}
+
+function validateTimestamp(timestamp) {
+  if (
+    !(timestamp instanceof Date) ||
+    !Number.isFinite(timestamp.getTime())
+  ) {
+    fail("Migration clock returned an invalid date");
+  }
+
+  return timestamp.toISOString();
+}
+
 export function runSqliteMigrations(
   database,
   migrations,
@@ -133,30 +157,44 @@ export function runSqliteMigrations(
 
   const registry = validateMigrations(migrations);
 
-  database.exec(`
-    CREATE TABLE IF NOT EXISTS ${MIGRATION_TABLE} (
-      version INTEGER PRIMARY KEY,
-      name TEXT NOT NULL,
-      checksum TEXT NOT NULL,
-      applied_at TEXT NOT NULL
-    )
-  `);
-
-  const applied = readAppliedMigrations(database);
-  validateMigrationHistory(applied, registry);
+  database.exec("PRAGMA busy_timeout = 5000");
+  createMigrationTable(database);
 
   let appliedCount = 0;
 
-  for (const migration of registry.slice(applied.length)) {
-    const timestamp = now();
-
-    if (!(timestamp instanceof Date) || !Number.isFinite(timestamp.getTime())) {
-      fail("Migration clock returned an invalid date");
-    }
-
-    database.exec("BEGIN IMMEDIATE");
+  while (true) {
+    let transactionStarted = false;
 
     try {
+      database.exec("BEGIN IMMEDIATE");
+      transactionStarted = true;
+
+      const applied = readAppliedMigrations(database);
+      validateMigrationHistory(applied, registry);
+
+      const migration = registry[applied.length];
+
+      if (!migration) {
+        database.exec("COMMIT");
+        transactionStarted = false;
+
+        return Object.freeze({
+          status: "ready",
+          currentVersion: applied.length,
+          appliedCount,
+          migrations: Object.freeze(applied.map((record) =>
+            Object.freeze({
+              version: record.version,
+              name: record.name,
+              checksum: record.checksum,
+              appliedAt: record.applied_at
+            })
+          ))
+        });
+      }
+
+      const appliedAt = validateTimestamp(now());
+
       database.exec(migration.sql);
 
       database.prepare(`
@@ -167,36 +205,22 @@ export function runSqliteMigrations(
         migration.version,
         migration.name,
         migration.checksum,
-        timestamp.toISOString()
+        appliedAt
       );
 
       database.exec("COMMIT");
+      transactionStarted = false;
       appliedCount += 1;
     } catch (error) {
-      try {
-        database.exec("ROLLBACK");
-      } catch {
-        // Preserve the original migration failure.
+      if (transactionStarted) {
+        try {
+          database.exec("ROLLBACK");
+        } catch {
+          // Preserve the original migration failure.
+        }
       }
 
       throw error;
     }
   }
-
-  const finalApplied = readAppliedMigrations(database);
-  validateMigrationHistory(finalApplied, registry);
-
-  return Object.freeze({
-    status: "ready",
-    currentVersion: finalApplied.length,
-    appliedCount,
-    migrations: Object.freeze(finalApplied.map((record) =>
-      Object.freeze({
-        version: record.version,
-        name: record.name,
-        checksum: record.checksum,
-        appliedAt: record.applied_at
-      })
-    ))
-  });
 }
