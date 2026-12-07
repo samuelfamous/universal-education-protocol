@@ -144,6 +144,8 @@ Their inclusion does not independently complete the formal approval process.
 | UEP-ADR-017 | AI model governance and evaluation profile | Open | AI governance and institutional owners; evaluation, monitoring, limitations and human oversight |
 | UEP-ADR-018 | Production deployment topology | Open | Platform operations owner; security, availability, disaster recovery and operational review |
 | UEP-ADR-019 | Authorization revocation consistency and commit-time enforcement | Open | Authorization and platform architecture owners; authority-scoped dependency revisions, revision authenticity and freshness, decision-obligation enforcement, commit-time race tests, distributed consistency, offline reconciliation and conformance evidence |
+| UEP-ADR-020 | Explicit resource scope and independently authorized principals | Proposed | UEP protocol architecture and security owners; discriminated resource scope, independent person/service principal verification, tenant-bound institutional and platform/system authority, evidence compatibility, enforcement and scope-isolation conformance tests |
+| UEP-ADR-021 | Production trust boundaries and runtime assurance | Proposed | UEP runtime, security, and platform architecture owners; controlled production composition, test-fixture rejection, explicit persistence lifecycle ownership, provider assurance, four-plane runtime readiness gating, fail-closed HTTP boundaries, and adversarial conformance tests (801/801 passing; formal governance approval and external production authority verification pending) |
 
 ### 5.3 Status interpretation
 

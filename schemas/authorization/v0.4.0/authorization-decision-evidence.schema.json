@@ -1,0 +1,385 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uep.example/schemas/authorization/v0.4.0/authorization-decision-evidence.schema.json",
+  "title": "UEP Authority Revision Fenced Authorization Decision Evidence",
+  "description": "Versioned authorization decision evidence including the trusted tenant authority revision required for event disposition transitions. Structural validation does not establish authenticity, authorization, dependency freshness, or revocation status.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "evidence_schema_version",
+    "decision_id",
+    "decision_request_id",
+    "actor_ref",
+    "action",
+    "resource_ref",
+    "tenant_scope",
+    "outcome",
+    "evaluated_at",
+    "policy_references",
+    "policy_version",
+    "evidence_references",
+    "enforcement_point_ref",
+    "obligations",
+    "validity",
+    "reason_code",
+    "dependencies",
+    "principal",
+    "resource_scope",
+    "authority_revision"
+  ],
+  "properties": {
+    "evidence_schema_version": {
+      "const": "0.4.0"
+    },
+    "decision_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "decision_request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "actor_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "resource_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "tenant_scope": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "PERMIT",
+        "DENY",
+        "STEP_UP_REQUIRED",
+        "INDETERMINATE"
+      ]
+    },
+    "evaluated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "policy_references": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    },
+    "policy_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "evidence_references": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      }
+    },
+    "enforcement_point_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "obligations": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "validity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "valid_from",
+        "valid_until"
+      ],
+      "properties": {
+        "valid_from": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "valid_until": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "reason_code": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "operation_binding": {
+      "type": "object",
+      "description": "Optional exact operation intent binding. Required by the event disposition lifecycle enforcement path.",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "event_disposition_transition"
+        },
+        "transition_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "submission_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "event_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "from_disposition": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "ACCEPTED",
+            "REJECTED",
+            "QUARANTINED",
+            "SUPERSEDED"
+          ]
+        },
+        "to_disposition": {
+          "type": "string",
+          "enum": [
+            "PENDING",
+            "ACCEPTED",
+            "REJECTED",
+            "QUARANTINED",
+            "SUPERSEDED"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "transition_id",
+        "submission_id",
+        "event_id",
+        "from_disposition",
+        "to_disposition",
+        "reason"
+      ]
+    },
+    "dependencies": {
+      "type": "array",
+      "description": "Authority-scoped dependency revisions used during policy evaluation. Each entry represents one independently versioned dependency. An empty array means no external dependency revisions were declared; it does not itself establish that the decision is safe or authorized.",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "authority_ref",
+          "dependency_type",
+          "dependency_scope",
+          "revision",
+          "observed_at",
+          "valid_from",
+          "valid_until",
+          "evidence_ref"
+        ],
+        "properties": {
+          "authority_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Stable reference identifying the authority responsible for issuing the dependency revision."
+          },
+          "dependency_type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Authority-scoped dependency category, including institutional membership, platform system authority, service principal authority, relationship, delegation, policy, credential status, or revocation status."
+          },
+          "dependency_scope": {
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]{0,63}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "description": "Exact authority-defined scope dimensions for this dependency. Scope dimensions must be interpreted according to the identified authority and dependency type."
+          },
+          "revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Opaque authority-issued revision identifier. It must not be generated or inferred by the PDP."
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "valid_until": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "evidence_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Reference to authenticated evidence supporting this dependency revision."
+          }
+        }
+      }
+    },
+    "principal": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "const": "person"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "service_principal_ref",
+            "accountable_owner_ref"
+          ],
+          "properties": {
+            "type": {
+              "const": "service"
+            },
+            "service_principal_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "accountable_owner_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        }
+      ]
+    },
+    "resource_scope": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "requesting_institution_id",
+            "resource_owner_institution_id"
+          ],
+          "properties": {
+            "type": {
+              "const": "institution_scoped"
+            },
+            "requesting_institution_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "resource_owner_institution_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "platform_system_scope",
+            "authority_ref",
+            "accountable_owner_ref"
+          ],
+          "properties": {
+            "type": {
+              "const": "platform_system_scoped"
+            },
+            "platform_system_scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "authority_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "accountable_owner_ref": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          }
+        }
+      ]
+    },
+    "authority_revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tenant_id",
+        "revision"
+      ],
+      "properties": {
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    }
+  }
+}
