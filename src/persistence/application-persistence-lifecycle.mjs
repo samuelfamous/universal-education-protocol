@@ -24,13 +24,18 @@ function assertLifecycle(value, name) {
 export function createApplicationPersistenceLifecycle({
   eventLedgerLifecycle,
   identityAuthorityLifecycle,
-  policyAuthorityLifecycle = null
+  policyAuthorityLifecycle = null,
+  keyLifecycleLifecycle = null
 } = {}) {
   assertLifecycle(eventLedgerLifecycle, "eventLedgerLifecycle");
   assertLifecycle(identityAuthorityLifecycle, "identityAuthorityLifecycle");
 
   if (policyAuthorityLifecycle !== null) {
     assertLifecycle(policyAuthorityLifecycle, "policyAuthorityLifecycle");
+  }
+
+  if (keyLifecycleLifecycle !== null) {
+    assertLifecycle(keyLifecycleLifecycle, "keyLifecycleLifecycle");
   }
 
   let state = STATE.CREATED;
@@ -42,11 +47,13 @@ export function createApplicationPersistenceLifecycle({
     const ledger = eventLedgerLifecycle.getState();
     const identity = identityAuthorityLifecycle.getState();
     const policy = policyAuthorityLifecycle?.getState() ?? null;
+    const keyLifecycle = keyLifecycleLifecycle?.getState() ?? null;
 
     const componentsReady =
       ledger.ready === true &&
       identity.ready === true &&
-      (policy === null || policy.ready === true);
+      (policy === null || policy.ready === true) &&
+      (keyLifecycle === null || keyLifecycle.ready === true);
 
     return Object.freeze({
       state,
@@ -54,6 +61,7 @@ export function createApplicationPersistenceLifecycle({
       eventLedger: ledger,
       identityAuthority: identity,
       policyAuthority: policy,
+      keyLifecycle,
       failure
     });
   }
@@ -63,11 +71,19 @@ export function createApplicationPersistenceLifecycle({
 
     // Reverse startup order. The event-ledger lifecycle closes the
     // shared database, so it must be closed last.
+    if (keyLifecycleLifecycle !== null) {
+      try {
+        await keyLifecycleLifecycle.close();
+      } catch (error) {
+        firstError = error;
+      }
+    }
+
     if (policyAuthorityLifecycle !== null) {
       try {
         await policyAuthorityLifecycle.close();
       } catch (error) {
-        firstError = error;
+        firstError ??= error;
       }
     }
 
@@ -114,6 +130,10 @@ export function createApplicationPersistenceLifecycle({
           await policyAuthorityLifecycle.start();
         }
 
+        if (keyLifecycleLifecycle !== null) {
+          await keyLifecycleLifecycle.start();
+        }
+
         const result = getState();
 
         if (
@@ -122,6 +142,10 @@ export function createApplicationPersistenceLifecycle({
           (
             result.policyAuthority !== null &&
             !result.policyAuthority.ready
+          ) ||
+          (
+            result.keyLifecycle !== null &&
+            !result.keyLifecycle.ready
           )
         ) {
           throw new Error(

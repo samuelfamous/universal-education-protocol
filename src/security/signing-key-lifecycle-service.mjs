@@ -128,6 +128,7 @@ export function createSigningKeyLifecycleService({
     let mutationResult;
     const enforcement = await enforceDecision({
       decisionEvidence,
+      trustedContext,
       operationContext,
       execute: async () => {
         mutationResult = await executeMutation({

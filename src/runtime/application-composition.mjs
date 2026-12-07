@@ -4,6 +4,19 @@ import { createPolicyAuthorityResolver } from "../authorization/policy-authority
 import { createPolicyAuthorityVerifier } from "../authorization/policy-authority-verifier.mjs";
 import { createEventSubmissionService } from "../application/event-submission-service.mjs";
 import {
+  resolveTrustedAuthorizationContext,
+  TRUSTED_CONTEXT_STATUS
+} from "../authorization/trusted-context.mjs";
+import {
+  evaluateAuthorizationDecision,
+  AUTHORIZATION_OUTCOME
+} from "../authorization/policy-decision-point.mjs";
+import {
+  enforceAuthorizationDecision,
+  ENFORCEMENT_STATUS
+} from "../authorization/policy-enforcement-point.mjs";
+import { createSigningKeyLifecycleService } from "../security/signing-key-lifecycle-service.mjs";
+import {
   PROVENANCE_KIND,
   assertProductionProvenance,
   assertSecurityVerifier,
@@ -98,6 +111,8 @@ export function createApplicationComposition({
   identityAuthorityRepository,
   eventLedgerRepository,
   policyAuthorityRepository,
+  keyLifecycleRepository = null,
+  verifyGovernanceBootstrap = null,
   policyAuthorityOptions,
   policyInformationProviders,
   policyEvaluator,
@@ -189,6 +204,7 @@ export function createApplicationComposition({
     ["eventLedgerRepository", eventLedgerRepository],
     ["identityAuthorityRepository", identityAuthorityRepository],
     ["policyAuthorityRepository", policyAuthorityRepository],
+    ...(keyLifecycleRepository !== null ? [["keyLifecycleRepository", keyLifecycleRepository]] : []),
     ["policyInformationProviders", policyInformationProviders]
   ]
     .map(([label, repo]) => [label, getProductionProvenance(repo)])
@@ -246,6 +262,14 @@ export function createApplicationComposition({
       requiredOwnerToken: sharedDatabaseOwner,
       label: "policyInformationProviders"
     });
+
+    if (keyLifecycleRepository !== null) {
+      assertProductionProvenance(keyLifecycleRepository, {
+        expectedKind: PROVENANCE_KIND.KEY_LIFECYCLE_REPOSITORY,
+        requiredOwnerToken: sharedDatabaseOwner,
+        label: "keyLifecycleRepository"
+      });
+    }
   }
 
   const oidcAuthenticator = createOidcBearerAuthenticator(oidcOptions);
@@ -343,6 +367,202 @@ export function createApplicationComposition({
     });
   }
 
+
+  let signingKeyLifecycleService = null;
+  if (keyLifecycleRepository !== null) {
+    assertNotTestFixture(keyLifecycleRepository, "keyLifecycleRepository");
+    if (verifyGovernanceBootstrap !== null && verifyGovernanceBootstrap !== undefined) {
+      requireFunction("verifyGovernanceBootstrap", verifyGovernanceBootstrap);
+      assertNotTestFixture(verifyGovernanceBootstrap, "verifyGovernanceBootstrap");
+      if (strictProvenance) {
+        assertSecurityVerifier(verifyGovernanceBootstrap, { label: "verifyGovernanceBootstrap" });
+      }
+    }
+
+    signingKeyLifecycleService = createSigningKeyLifecycleService({
+      keyRepository: keyLifecycleRepository,
+      resolveTenantAuthorityRevision: async (tenantId) => {
+        const res =
+          (await identityAuthorityRepository.resolveTenantAuthorityRevision({ tenantId })) ??
+          (await identityAuthorityRepository.resolveTenantAuthorityRevision(tenantId));
+        if (typeof res === "number") return res;
+        if (res && typeof res === "object" && Number.isInteger(res.revision)) return res.revision;
+        return null;
+      },
+      verifyGovernanceBootstrap,
+      trustedClock: () => {
+        const d = typeof now === "function" ? now() : new Date();
+        return d instanceof Date ? d.toISOString() : new Date(d).toISOString();
+      },
+      resolveTrustedContext: async ({
+        authenticatedIdentity,
+        tenantId,
+        institutionId,
+        platformSystemScope,
+        action,
+        resourceRef
+      }) => {
+        const providers = trustedContextProviderFactory({
+          authenticatedPrincipal: {
+            verified: true,
+            issuer: authenticatedIdentity.issuer,
+            subject: authenticatedIdentity.subject
+          }
+        });
+        const ctx = await resolveTrustedAuthorizationContext(
+          {
+            action,
+            resource_ref: resourceRef,
+            tenant_context: tenantId,
+            ...(institutionId ? { institution_context: institutionId } : {}),
+            ...(platformSystemScope ? { platform_system_scope: platformSystemScope } : {})
+          },
+          providers
+        );
+        return {
+          ...ctx,
+          resolved: ctx?.status === TRUSTED_CONTEXT_STATUS.RESOLVED && ctx?.trusted === true
+        };
+      },
+      evaluatePolicy: async ({ trustedContext, operationContext, occurredAt }) => {
+        const decision = await evaluateAuthorizationDecision({
+          request: {
+            decision_request_id: operationContext.request_id,
+            action: operationContext.action,
+            resource_ref: trustedContext.resource.resource_ref,
+            tenant_context: trustedContext.tenant.tenant_id,
+            ...(trustedContext.institutional_membership?.institution_id
+              ? { institution_context: trustedContext.institutional_membership.institution_id }
+              : {}),
+            purpose: "signing_key_lifecycle",
+            request_time: occurredAt,
+            enforcement_context: "authority_signing_key_lifecycle"
+          },
+          trustedContext,
+          policyInformationProviders,
+          policyAuthorityResolver,
+          policyEvaluator: assurance.policyEvaluator,
+          ...(idFactory !== undefined ? { idFactory } : {}),
+          ...(now !== undefined ? { now } : {})
+        });
+        if (decision?.outcome === AUTHORIZATION_OUTCOME.DENY) {
+          const err = new Error(`Signing key lifecycle action "${operationContext.action}" denied by policy enforcement`);
+          err.code = "POLICY_DENIED";
+          throw err;
+        }
+        if (decision?.outcome !== AUTHORIZATION_OUTCOME.PERMIT) {
+          throw new Error(`Signing key lifecycle action "${operationContext.action}" not permitted (${decision?.outcome ?? "unknown"})`);
+        }
+        return decision;
+      },
+      enforceDecision: async ({ decisionEvidence, trustedContext, operationContext, execute }) => {
+        const resource = trustedContext.resource;
+        const resourceScope =
+          resource.record_scope === "institution_scoped"
+            ? {
+                type: "institution_scoped",
+                requesting_institution_id: trustedContext.institutional_membership.institution_id,
+                resource_owner_institution_id: resource.record_owner_institution_id
+              }
+            : {
+                type: "platform_system_scoped",
+                platform_system_scope: resource.platform_system_scope,
+                authority_ref: trustedContext.platform_system_authority.authority_ref,
+                accountable_owner_ref: trustedContext.platform_system_authority.accountable_owner_ref
+              };
+        const principal =
+          trustedContext.actor.actor_type === "person"
+            ? { type: "person" }
+            : {
+                type: "service",
+                service_principal_ref: trustedContext.service_principal.service_principal_ref,
+                accountable_owner_ref: trustedContext.service_principal.accountable_owner_ref
+              };
+        return enforceAuthorizationDecision({
+          decision: decisionEvidence,
+          operationContext: {
+            actor_ref: trustedContext.actor.actor_ref,
+            action: operationContext.action,
+            resource_ref: trustedContext.resource.resource_ref,
+            tenant_id: trustedContext.tenant.tenant_id,
+            resource_scope: resourceScope,
+            principal,
+            authority_revision: trustedContext.authority_revision
+          },
+          verifyAuthenticity: assurance.verifyAuthenticity,
+          checkRevocation: assurance.checkRevocation,
+          verifyDependencySnapshot: assurance.verifyDependencySnapshot,
+          verifyPolicyAuthorityCurrent,
+          verifyObligations: assurance.verifyObligations,
+          ...(now !== undefined ? { now } : {}),
+          executeOperation: async () => execute()
+        });
+      }
+    });
+  }
+
+  async function manageSigningKey({ command, authenticatedPrincipal } = {}) {
+    if (signingKeyLifecycleService === null) {
+      return Object.freeze({ status: "unavailable", reason: "key_lifecycle_unconfigured" });
+    }
+    if (
+      !command ||
+      typeof command !== "object" ||
+      typeof command.operation !== "string" ||
+      !command.payload ||
+      typeof command.payload !== "object"
+    ) {
+      return Object.freeze({ status: "unavailable", reason: "invalid_key_lifecycle_command" });
+    }
+    if (
+      !authenticatedPrincipal ||
+      authenticatedPrincipal.verified !== true ||
+      typeof authenticatedPrincipal.issuer !== "string" ||
+      typeof authenticatedPrincipal.subject !== "string"
+    ) {
+      return Object.freeze({ status: "unavailable", reason: "authenticated_principal_unavailable" });
+    }
+    try {
+      const actorRecord = await identityAuthorityRepository.resolveActorByExternalIdentity({
+        issuer: authenticatedPrincipal.issuer,
+        subject: authenticatedPrincipal.subject
+      });
+      if (!actorRecord || typeof actorRecord.actor_ref !== "string") {
+        return Object.freeze({ status: "unavailable", reason: "actor_unresolved" });
+      }
+      const authenticatedIdentity = Object.freeze({
+        verified: true,
+        issuer: authenticatedPrincipal.issuer,
+        subject: authenticatedPrincipal.subject,
+        actor_ref: actorRecord.actor_ref
+      });
+      const input = { ...command.payload, authenticatedIdentity };
+      let result;
+      switch (command.operation) {
+        case "bootstrap":
+          result = await signingKeyLifecycleService.bootstrapTrustAnchor(input);
+          break;
+        case "enroll":
+          result = await signingKeyLifecycleService.enrollKey(input);
+          break;
+        case "transition":
+          result = await signingKeyLifecycleService.transitionKey(input);
+          break;
+        case "rotate":
+          result = await signingKeyLifecycleService.rotateKey(input);
+          break;
+        default:
+          return Object.freeze({ status: "unavailable", reason: "unsupported_key_lifecycle_operation" });
+      }
+      return Object.freeze({ status: "executed", data: result });
+    } catch (error) {
+      if (error?.code === "POLICY_DENIED" || /denied by policy enforcement/i.test(String(error?.message ?? ""))) {
+        return Object.freeze({ status: "denied", reason: "policy_denied" });
+      }
+      return Object.freeze({ status: "unavailable", reason: "key_lifecycle_operation_failed" });
+    }
+  }
+
   function getAuthorizationStatus() {
     return assurance.getAuthorizationStatus();
   }
@@ -351,6 +571,7 @@ export function createApplicationComposition({
     Object.freeze({
       authenticateRequest,
       submitEvent,
+      ...(signingKeyLifecycleService !== null ? { manageSigningKey } : {}),
       getAuthorizationStatus
     }),
     {

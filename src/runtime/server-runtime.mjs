@@ -8,6 +8,7 @@ import { createDatabaseLifecycle } from "../persistence/database-lifecycle.mjs";
 import { createEventLedgerLifecycle } from "../persistence/event-ledger-lifecycle.mjs";
 import { createIdentityAuthorityLifecycle } from "../persistence/identity-authority-lifecycle.mjs";
 import { createPolicyAuthorityLifecycle } from "../persistence/policy-authority-lifecycle.mjs";
+import { createKeyLifecycleLifecycle } from "../persistence/key-lifecycle-lifecycle.mjs";
 import { createApplicationPersistenceLifecycle } from "../persistence/application-persistence-lifecycle.mjs";
 import { SQLITE_MIGRATIONS } from "../persistence/migrations.mjs";
 import {
@@ -110,10 +111,15 @@ export function createServerRuntime({
     databaseLifecycle
   });
 
+  const keyLifecycleLifecycle = createKeyLifecycleLifecycle({
+    databaseLifecycle
+  });
+
   const persistenceLifecycle = createApplicationPersistenceLifecycle({
     eventLedgerLifecycle,
     identityAuthorityLifecycle,
-    policyAuthorityLifecycle
+    policyAuthorityLifecycle,
+    keyLifecycleLifecycle
   });
 
   const runtimeReadiness = createRuntimeReadiness();
@@ -135,6 +141,7 @@ export function createServerRuntime({
         const eventLedgerRepository = eventLedgerLifecycle.getRepository();
         const identityAuthorityRepository = identityAuthorityLifecycle.getRepository();
         const policyAuthorityRepository = policyAuthorityLifecycle.getRepository();
+        const keyLifecycleRepository = keyLifecycleLifecycle.getRepository();
 
         if (enforceProvenance) {
           assertProductionProvenance(databaseLifecycle, {
@@ -156,6 +163,11 @@ export function createServerRuntime({
             requiredOwnerToken: database,
             label: "policyAuthorityRepository"
           });
+          assertProductionProvenance(keyLifecycleRepository, {
+            expectedKind: PROVENANCE_KIND.KEY_LIFECYCLE_REPOSITORY,
+            requiredOwnerToken: database,
+            label: "keyLifecycleRepository"
+          });
         }
 
         const resolvedOptions =
@@ -165,6 +177,7 @@ export function createServerRuntime({
                 eventLedgerRepository,
                 identityAuthorityRepository,
                 policyAuthorityRepository,
+                keyLifecycleRepository,
                 config: runtimeConfig
               })
             : applicationCompositionOptions;
@@ -180,7 +193,8 @@ export function createServerRuntime({
           strictProvenance: enforceProvenance,
           eventLedgerRepository,
           identityAuthorityRepository,
-          policyAuthorityRepository
+          policyAuthorityRepository,
+          keyLifecycleRepository
         });
 
         if (enforceProvenance) {
@@ -252,6 +266,7 @@ export function createServerRuntime({
     const ledgerState = eventLedgerLifecycle.getState();
     const identityState = identityAuthorityLifecycle.getState();
     const policyState = policyAuthorityLifecycle.getState();
+    const keyLifecycleState = keyLifecycleLifecycle.getState();
     const persistenceState = persistenceLifecycle.getState();
 
     const migrationVersion =
@@ -266,6 +281,7 @@ export function createServerRuntime({
       ledgerState.ready === true &&
       identityState.ready === true &&
       policyState.ready === true &&
+      keyLifecycleState.ready === true &&
       persistenceState.ready === true &&
       schemaVersionReady;
 
@@ -362,6 +378,11 @@ export function createServerRuntime({
         ready: policyState.ready
       },
 
+      key_lifecycle: {
+        status: keyLifecycleState.state,
+        ready: keyLifecycleState.ready
+      },
+
       application_persistence: {
         status: persistenceState.state,
         ready: persistenceState.ready
@@ -402,7 +423,20 @@ export function createServerRuntime({
             }
 
             return composedApplication.submitEvent(input);
-          }
+          },
+          ...(typeof composedApplication?.manageSigningKey === "function" || compositionConfigured
+            ? {
+                manageSigningKey: async (input) => {
+                  if (composedApplication === null || typeof composedApplication.manageSigningKey !== "function") {
+                    return Object.freeze({
+                      status: "unavailable",
+                      reason: "application_not_composed"
+                    });
+                  }
+                  return composedApplication.manageSigningKey(input);
+                }
+              }
+            : {})
         }
       : {})
   });

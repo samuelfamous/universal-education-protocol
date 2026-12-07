@@ -50,7 +50,15 @@ const PRINCIPAL_TYPE = Object.freeze({
 
 const AUTHORITY_REVISION_FENCED_ACTIONS = new Set([
   "event.disposition.transition",
-  "event.submission.create"
+  "event.submission.create",
+  "key.trust_anchor.bootstrap",
+  "key.lifecycle.enroll",
+  "key.lifecycle.activate",
+  "key.lifecycle.suspend",
+  "key.lifecycle.reinstate",
+  "key.lifecycle.retire",
+  "key.lifecycle.revoke",
+  "key.lifecycle.rotate"
 ]);
 
 function isObject(value) {

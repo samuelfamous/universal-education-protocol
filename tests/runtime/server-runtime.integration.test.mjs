@@ -4,9 +4,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import canonicalize from "canonicalize";
+import { KEY_ROLES, KEY_STATUS } from "../../src/persistence/sqlite-key-lifecycle.mjs";
+import { createCryptographicAuthorityVerifiers } from "../../src/security/cryptographic-trust-verifier.mjs";
+import { registerSecurityVerifier } from "../../src/security/production-provenance.mjs";
 import { createLocalJWKSet } from "jose";
 
 import { createServerRuntime } from "../../src/runtime/server-runtime.mjs";
+import { createRuntimeConfig } from "../../src/runtime/runtime-config.mjs";
 import {
   createSqlitePolicyInformationProviders
 } from "../../src/authorization/sqlite-policy-information-point.mjs";
@@ -105,7 +110,7 @@ function seedEndToEndAuthority(db) {
       policy_version_ref, policy_set_ref, version_number, policy_document_json,
       content_digest, created_by_actor_ref, created_at
     ) VALUES (?, ?, 1, ?, ?, ?, ?)
-  `).run("pver-001", "pset-001", policyDocJson, contentDigest, "actor-reviewer-1", ts);
+  `).run("pver-001", "pset-001", policyDocJson, contentDigest, "actor-001", ts);
 
   db.prepare(`
     INSERT INTO authorization_policy_approvals (
@@ -191,6 +196,7 @@ test("HTTP-to-SQLite end-to-end: permits authorized submission, rejects policy d
     },
     applicationCompositionOptions: ({ database }) => {
       seedEndToEndAuthority(database);
+      database.prepare("INSERT OR IGNORE INTO tenant_authority_revisions (tenant_id, revision, updated_at) VALUES (?, 1, ?)").run("tenant-e2e-001", "2026-01-01T00:00:00.000Z");
 
       return {
         now: FIXED_NOW,
@@ -541,4 +547,331 @@ test("server runtime gates overall readiness on authorization probe degradation 
   assert.equal(stoppedReadiness.authorization.ready, false);
   assert.equal(stoppedReadiness.overall.ready, false);
   assert.equal(stoppedReadiness.overall.http_status, 503);
+});
+function signDetachedGovernance({ keyId, authorityRef, signedAt, payload, privateKey }) {
+  const header = { alg: "RS256", kid: keyId, typ: "uep-governance+jws", authority_ref: authorityRef, signed_at: signedAt };
+  const encodedHeader = Buffer.from(canonicalize(header), "utf8").toString("base64url");
+  const encodedPayload = Buffer.from(canonicalize(payload), "utf8").toString("base64url");
+  const signature = sign("RSA-SHA256", Buffer.from(encodedHeader + "." + encodedPayload, "utf8"), privateKey).toString("base64url");
+  return { key_id: keyId, algorithm: "RS256", authority_ref: authorityRef, signed_at: signedAt, detached_jws: encodedHeader + ".." + signature, payload };
+}
+
+test("HTTP-to-SQLite cryptographic key lifecycle & signed governance end-to-end", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "uep-e2e-crypto-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const oidcKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const oidcJwk = { ...oidcKeys.publicKey.export({ format: "jwk" }), kid: "test-key-1", alg: "RS256", use: "sig" };
+
+  const bootstrapPubKey = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const bootstrapPubJwk = { ...bootstrapPubKey.publicKey.export({ format: "jwk" }), kid: "key-pub-bootstrap", alg: "RS256", use: "sig" };
+
+  const appKey1 = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const appJwk1 = { ...appKey1.publicKey.export({ format: "jwk" }), kid: "key-app-1", alg: "RS256", use: "sig" };
+
+  const revocKey1 = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const revocJwk1 = { ...revocKey1.publicKey.export({ format: "jwk" }), kid: "key-revoc-1", alg: "RS256", use: "sig" };
+
+  const pubKey1 = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pubJwk1 = { ...pubKey1.publicKey.export({ format: "jwk" }), kid: "key-pub-1", alg: "RS256", use: "sig" };
+
+  const pubKey2 = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pubJwk2 = { ...pubKey2.publicKey.export({ format: "jwk" }), kid: "key-pub-2", alg: "RS256", use: "sig" };
+
+  const runtime = createServerRuntime({
+    env: {
+      NODE_ENV: "test",
+      HOST: "127.0.0.1",
+      PORT: "41105",
+      DATABASE_PATH: ":memory:",
+      UEP_DATABASE_PATH: join(dir, "e2e-crypto.sqlite"),
+      UEP_SQLITE_PATH: ":memory:",
+      SHUTDOWN_TIMEOUT_MS: "500"
+    },
+    applicationCompositionOptions({ database, keyLifecycleRepository }) {
+      seedEndToEndAuthority(database);
+      database.prepare("INSERT OR IGNORE INTO tenant_authority_revisions (tenant_id, revision, updated_at) VALUES (?, 1, ?)").run("tenant-e2e-001", "2026-01-01T00:00:00.000Z");
+      database.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-e2e-001", "signing-key:key-pub-1", "inst-e2e-001", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+      database.prepare("INSERT OR IGNORE INTO actors (actor_ref, actor_type, status, created_at, updated_at) VALUES (?, 'person', 'active', ?, ?)").run("actor-key-custodian-1", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+      database.prepare("INSERT OR IGNORE INTO authorization_permissions (permission_key, resource_type, action, status, created_at, updated_at) VALUES (?, 'signing_key', ?, 'active', ?, ?)").run("perm.key.bootstrap", "key.trust_anchor.bootstrap", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+      database.prepare("INSERT OR IGNORE INTO authorization_permissions (permission_key, resource_type, action, status, created_at, updated_at) VALUES (?, 'signing_key', ?, 'active', ?, ?)").run("perm.key.rotate", "key.lifecycle.rotate", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+      database.prepare("INSERT INTO authorization_permission_assignments (assignment_ref, permission_key, tenant_id, actor_ref, scope_type, institution_id, platform_system_scope, resource_ref, purpose, status, valid_from, valid_until, granted_by_actor_ref, authority_ref, reason, created_at, updated_at) VALUES (?, ?, ?, ?, 'institution', ?, NULL, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)").run("pa-key-boot", "perm.key.bootstrap", "tenant-e2e-001", "actor-001", "inst-e2e-001", "signing-key:key-pub-1", "signing_key_lifecycle", "2026-01-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z", "actor-reviewer-1", "auth-001", "Authorized key bootstrap", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+      database.prepare("INSERT INTO authorization_permission_assignments (assignment_ref, permission_key, tenant_id, actor_ref, scope_type, institution_id, platform_system_scope, resource_ref, purpose, status, valid_from, valid_until, granted_by_actor_ref, authority_ref, reason, created_at, updated_at) VALUES (?, ?, ?, ?, 'institution', ?, NULL, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)").run("pa-key-rot", "perm.key.rotate", "tenant-e2e-001", "actor-001", "inst-e2e-001", "signing-key:key-pub-1", "signing_key_lifecycle", "2026-01-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z", "actor-reviewer-1", "auth-001", "Authorized key rotation", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+      const ts = "2026-01-01T00:00:00.000Z";
+
+      const enrollActive = (spec) => {
+        keyLifecycleRepository.registerSigningKey({
+          ...spec,
+          tenantId: "tenant-e2e-001",
+          institutionId: "inst-e2e-001",
+          actorRef: "actor-001",
+          reason: "Seed initial governance key",
+          occurredAt: ts
+        });
+        keyLifecycleRepository.transitionSigningKey({
+          keyId: spec.keyId,
+          targetStatus: KEY_STATUS.ACTIVE,
+          actorRef: "actor-001",
+          authorityRef: spec.authorityRef,
+          reason: "Activate initial governance key",
+          occurredAt: ts
+        });
+      };
+
+      enrollActive({
+        keyId: "key-pub-bootstrap",
+        authorityRef: "gov-auth-1",
+        ownerActorRef: "actor-key-custodian-1",
+        keyRole: KEY_ROLES.POLICY_PUBLICATION,
+        scopeType: "institution",
+        algorithm: "RS256",
+        publicJwk: bootstrapPubJwk,
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2027-12-31T00:00:00.000Z"
+      });
+      enrollActive({
+        keyId: "key-app-1",
+        authorityRef: "gov-auth-1",
+        ownerActorRef: "actor-reviewer-1",
+        keyRole: KEY_ROLES.POLICY_APPROVAL,
+        scopeType: "institution",
+        algorithm: "RS256",
+        publicJwk: appJwk1,
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2027-12-31T00:00:00.000Z"
+      });
+      enrollActive({
+        keyId: "key-revoc-1",
+        authorityRef: "gov-auth-1",
+        ownerActorRef: "actor-key-custodian-1",
+        keyRole: KEY_ROLES.REVOCATION_ATTESTATION,
+        scopeType: "institution",
+        algorithm: "RS256",
+        publicJwk: revocJwk1,
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2027-12-31T00:00:00.000Z"
+      });
+
+      keyLifecycleRepository.recordSignedGovernanceEnvelope({
+        envelopeRef: "env-pub-001",
+        artifactType: "policy_publication",
+        targetRef: "pub-001",
+        tenantId: "tenant-e2e-001",
+        envelope: signDetachedGovernance({
+          keyId: "key-pub-bootstrap",
+          authorityRef: "gov-auth-1",
+          signedAt: ts,
+          payload: {
+            publication_event_ref: "pub-001",
+            policy_set_ref: "pset-001",
+            policy_version_ref: "pver-001",
+            tenant_id: "tenant-e2e-001"
+          },
+          privateKey: bootstrapPubKey.privateKey
+        }),
+        recordedAt: ts
+      });
+
+      keyLifecycleRepository.recordSignedGovernanceEnvelope({
+        envelopeRef: "env-app-001",
+        artifactType: "policy_approval",
+        targetRef: "app-001",
+        tenantId: "tenant-e2e-001",
+        envelope: signDetachedGovernance({
+          keyId: "key-app-1",
+          authorityRef: "gov-auth-1",
+          signedAt: ts,
+          payload: {
+            approval_ref: "app-001",
+            policy_version_ref: "pver-001",
+            reviewer_actor_ref: "actor-reviewer-1",
+            decision: "approved",
+            tenant_id: "tenant-e2e-001"
+          },
+          privateKey: appKey1.privateKey
+        }),
+        recordedAt: ts
+      });
+
+      keyLifecycleRepository.recordSignedGovernanceEnvelope({
+        envelopeRef: "env-revoc-pver-001",
+        artifactType: "policy_revocation",
+        targetRef: "pver-001",
+        tenantId: "tenant-e2e-001",
+        envelope: signDetachedGovernance({
+          keyId: "key-revoc-1",
+          authorityRef: "gov-auth-1",
+          signedAt: ts,
+          payload: {
+            target_ref: "pver-001",
+            revoked: false
+          },
+          privateKey: revocKey1.privateKey
+        }),
+        recordedAt: ts
+      });
+
+      return {
+        now: FIXED_NOW,
+        oidcOptions: {
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          jwksUri: ISSUER + "/.well-known/jwks.json",
+          now: FIXED_NOW,
+          keySet: createLocalJWKSet({ keys: [oidcJwk] })
+        },
+        policyAuthorityOptions: createCryptographicAuthorityVerifiers({
+          authority: "gov-auth-1",
+          keyRepository: keyLifecycleRepository,
+          requiredQuorum: 1,
+          now: FIXED_NOW,
+          resolvePolicyKey: async (_input) => "event-ingestion-policy"
+        }),
+        verifyGovernanceBootstrap: registerSecurityVerifier(async ({ governanceAttestation }) => ({
+          verified: true,
+          approved: true,
+          approver_actor_refs: governanceAttestation.approvers
+        }), {
+          name: "verifyGovernanceBootstrap",
+          authority: "gov-auth-1",
+          sourceModule: "tests/runtime/server-runtime.integration.test.mjs"
+        }),
+        policyInformationProviders: createSqlitePolicyInformationProviders(database, {
+          now: FIXED_NOW
+        }),
+        resolveSubmissionContext: registerSecurityVerifier(async (_input) => ({
+          resource_ref: "resource-001",
+          tenant_context: "tenant-e2e-001",
+          institution_context: "inst-e2e-001",
+          purpose: "instruction",
+          enforcement_context: "pep-http-001"
+        }), {
+          name: "resolveSubmissionContext",
+          authority: "gov-auth-1",
+          sourceModule: "tests/runtime/server-runtime.integration.test.mjs"
+        }),
+        policyEvaluator: registerSecurityVerifier(async ({ policy_information }) => ({
+          outcome: AUTHORIZATION_OUTCOME.PERMIT,
+          reason_code: "authorized_http_operation",
+          policy_references: [...policy_information.policy_authority.policy_references],
+          policy_version: policy_information.policy_authority.policy_version,
+          obligations: [],
+          evidence_references: ["pa-001"],
+          enforcement_point_ref: "pep-http-001",
+          validity: {
+            valid_from: FIXED_NOW_ISO,
+            valid_until: "2026-12-06T12:05:00.000Z"
+          }
+        }), {
+          name: "policyEvaluator",
+          authority: "gov-auth-1",
+          sourceModule: "tests/runtime/server-runtime.integration.test.mjs"
+        }),
+        verifyAuthenticity: registerSecurityVerifier(async (_input) => true, {
+          name: "verifyAuthenticity",
+          authority: "gov-auth-1",
+          sourceModule: "tests/runtime/server-runtime.integration.test.mjs"
+        }),
+        checkRevocation: registerSecurityVerifier(async (_input) => ({ verified: true, revoked: false }), {
+          name: "checkRevocation",
+          authority: "gov-auth-1",
+          sourceModule: "tests/runtime/server-runtime.integration.test.mjs"
+        }),
+        verifyDependencySnapshot: registerSecurityVerifier(async (_input) => ({ verified: true, current: true }), {
+          name: "verifyDependencySnapshot",
+          authority: "gov-auth-1",
+          sourceModule: "tests/runtime/server-runtime.integration.test.mjs"
+        }),
+        verifyObligations: registerSecurityVerifier(async (_input) => ({ verified: true, satisfied: true }), {
+          name: "verifyObligations",
+          authority: "gov-auth-1",
+          sourceModule: "tests/runtime/server-runtime.integration.test.mjs"
+        })
+      };
+    }
+  });
+
+  const address = await runtime.start();
+  t.after(() => runtime.stop());
+
+  const baseUrl = "http://127.0.0.1:" + address.port;
+  const nowSec = Math.floor(Date.parse(FIXED_NOW_ISO) / 1000);
+  const validToken = createSignedJwt(oidcKeys.privateKey, {
+    iss: ISSUER,
+    aud: AUDIENCE,
+    sub: "subject-001",
+    iat: nowSec - 10,
+    exp: nowSec + 300
+  });
+
+  const db = runtime.getDatabase();
+  const revRow = db.prepare("SELECT revision AS authority_revision FROM tenant_authority_revisions WHERE tenant_id = ?").get("tenant-e2e-001");
+  const currentRevision = revRow.authority_revision;
+
+  // 1. Bootstrap a dedicated trust-anchor publication key (pub-auth-2) over HTTP
+  const bootstrapRes = await fetch(baseUrl + "/api/v1/authority/signing-keys", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer " + validToken
+    },
+    body: JSON.stringify({
+      operation: "bootstrap",
+      payload: {
+        tenantId: "tenant-e2e-001",
+        institutionId: "inst-e2e-001",
+        authorityRef: "pub-auth-2",
+        expectedAuthorityRevision: currentRevision,
+        governanceAttestation: { approvers: ["actor-reviewer-1"] },
+        keySpec: {
+          keyId: "key-pub-1",
+          ownerActorRef: "actor-key-custodian-1",
+          keyRole: "policy_publication",
+          scopeType: "institution",
+          algorithm: "RS256",
+          publicJwk: pubJwk1,
+          validFrom: "2026-01-01T00:00:00.000Z",
+          validUntil: "2027-12-31T00:00:00.000Z"
+        }
+      }
+    })
+  });
+  const bootstrapBody = await bootstrapRes.json();
+  assert.equal(bootstrapRes.status, 200, JSON.stringify(bootstrapBody));
+  assert.equal(bootstrapBody.status, "executed");
+  assert.equal((bootstrapBody.data.key ?? bootstrapBody.data.result).status, KEY_STATUS.ACTIVE);
+
+  // 2. Rotate key-pub-1 -> key-pub-2 over HTTP (key-pub-1 becomes ROTATED, key-pub-2 becomes ACTIVE)
+  const rotateRes = await fetch(baseUrl + "/api/v1/authority/signing-keys", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer " + validToken
+    },
+    body: JSON.stringify({
+      operation: "rotate",
+      payload: {
+        tenantId: "tenant-e2e-001",
+        institutionId: "inst-e2e-001",
+        authorityRef: "pub-auth-2",
+        currentKeyId: "key-pub-1",
+        expectedAuthorityRevision: currentRevision,
+        replacementKey: {
+          keyId: "key-pub-2",
+          ownerActorRef: "actor-key-custodian-1",
+          keyRole: "policy_publication",
+          scopeType: "institution",
+          algorithm: "RS256",
+          publicJwk: pubJwk2,
+          validFrom: "2026-01-01T00:00:00.000Z",
+          validUntil: "2027-12-31T00:00:00.000Z"
+        }
+      }
+    })
+  });
+  const rotateBody = await rotateRes.json();
+  assert.equal(rotateRes.status, 200, JSON.stringify(rotateBody));
+  const rotated = rotateBody.data.result ?? rotateBody.data;
+  assert.equal(rotated.previousKey.status, KEY_STATUS.ROTATED);
+  assert.equal(rotated.activeKey.status, KEY_STATUS.ACTIVE);
 });
