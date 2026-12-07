@@ -107,6 +107,24 @@ export function createRuntimeConfig(env = process.env) {
     { min: 1, max: 300000 }
   );
 
+  const headersTimeoutMs = readInteger(
+    env,
+    "HEADERS_TIMEOUT_MS",
+    Math.min(requestTimeoutMs, 15000),
+    { min: 1, max: 60000 }
+  );
+
+  if (headersTimeoutMs > requestTimeoutMs) {
+    throw new RangeError("HEADERS_TIMEOUT_MS must not exceed REQUEST_TIMEOUT_MS");
+  }
+
+  const keepAliveTimeoutMs = readInteger(
+    env,
+    "KEEP_ALIVE_TIMEOUT_MS",
+    5000,
+    { min: 1, max: 60000 }
+  );
+
   const shutdownTimeoutMs = readInteger(
     env,
     "SHUTDOWN_TIMEOUT_MS",
@@ -121,6 +139,27 @@ export function createRuntimeConfig(env = process.env) {
     { min: 1, max: 10485760 }
   );
 
+  const maxHeadersCount = readInteger(
+    env,
+    "MAX_HEADERS_COUNT",
+    100,
+    { min: 10, max: 1000 }
+  );
+
+  const maxConnections = readInteger(
+    env,
+    "MAX_CONNECTIONS",
+    1024,
+    { min: 1, max: 65535 }
+  );
+
+  const maxConcurrentRequests = readInteger(
+    env,
+    "MAX_CONCURRENT_REQUESTS",
+    256,
+    { min: 1, max: 10000 }
+  );
+
   return Object.freeze({
     nodeEnv,
     isProduction: nodeEnv === "production",
@@ -130,7 +169,12 @@ export function createRuntimeConfig(env = process.env) {
     port,
     logLevel,
     requestTimeoutMs,
+    headersTimeoutMs,
+    keepAliveTimeoutMs,
     shutdownTimeoutMs,
-    maxRequestBodyBytes
+    maxRequestBodyBytes,
+    maxHeadersCount,
+    maxConnections,
+    maxConcurrentRequests
   });
 }

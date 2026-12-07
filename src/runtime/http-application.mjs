@@ -2,13 +2,16 @@ import { randomUUID } from "node:crypto";
 
 const HEALTH_LIVE_PATH = "/health/live";
 const HEALTH_READY_PATH = "/health/ready";
+const EVENT_SUBMISSION_PATH = "/api/v1/events";
+const DEFAULT_MAX_REQUEST_BODY_BYTES = 1048576;
+const DEFAULT_MAX_CONCURRENT_REQUESTS = 256;
+const MAX_URL_LENGTH = 2048;
 
-function sendJson(response, statusCode, payload, requestId) {
-  const body = JSON.stringify({
-    ...payload,
-    request_id: requestId
-  });
-
+function sendJson(response, statusCode, payload, requestId, method, extraHeaders = {}, draining = false) {
+  if (response.headersSent || response.writableEnded) {
+    return;
+  }
+  const body = JSON.stringify({ ...payload, request_id: requestId });
   response.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(body),
@@ -16,141 +19,353 @@ function sendJson(response, statusCode, payload, requestId) {
     "x-content-type-options": "nosniff",
     "x-frame-options": "DENY",
     "referrer-policy": "no-referrer",
-    "x-request-id": requestId
+    "x-request-id": requestId,
+    ...(draining ? { connection: "close" } : {}),
+    ...extraHeaders
   });
-
-  response.end(body);
+  response.end(method === "HEAD" ? undefined : body);
 }
 
 function normalizeReadinessResult(result) {
-  return (
-    result !== null &&
-    typeof result === "object" &&
-    result.ready === true
-  );
+  if (result === null || typeof result !== "object") {
+    return false;
+  }
+  if (result.overall !== undefined && typeof result.overall === "object") {
+    return result.overall.ready === true;
+  }
+  return result.ready === true;
+}
+
+function isVerifiedPrincipal(principal) {
+  return principal !== null &&
+    typeof principal === "object" &&
+    principal.verified === true &&
+    typeof principal.issuer === "string" &&
+    principal.issuer.length > 0 &&
+    typeof principal.subject === "string" &&
+    principal.subject.length > 0;
+}
+
+async function readJsonBody(request, maxBytes, bodyTimeoutMs) {
+  const contentType = request.headers["content-type"] ?? "";
+  if (!/^application\/json(?:\s*;|\s*$)/i.test(contentType)) {
+    return { ok: false, statusCode: 415, code: "unsupported_media_type", message: "Content-Type must be application/json" };
+  }
+
+  const declaredLength = request.headers["content-length"];
+  const transferEncoding = request.headers["transfer-encoding"];
+  if (declaredLength !== undefined && transferEncoding !== undefined) {
+    return { ok: false, statusCode: 400, code: "invalid_request_headers", message: "Conflicting Content-Length and Transfer-Encoding headers" };
+  }
+
+  if (declaredLength !== undefined) {
+    if (!/^\d+$/.test(declaredLength)) {
+      return { ok: false, statusCode: 400, code: "invalid_content_length", message: "Invalid Content-Length" };
+    }
+    if (Number(declaredLength) > maxBytes) {
+      request.resume();
+      return { ok: false, statusCode: 413, code: "request_body_too_large", message: "Request body exceeds the configured limit" };
+    }
+  }
+
+  const chunks = [];
+  let totalBytes = 0;
+  let timedOut = false;
+  let timer = null;
+
+  if (Number.isSafeInteger(bodyTimeoutMs) && bodyTimeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      request.destroy(new Error("Request body read timed out"));
+    }, bodyTimeoutMs);
+    timer.unref();
+  }
+
+  try {
+    for await (const chunk of request) {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        request.resume();
+        return { ok: false, statusCode: 413, code: "request_body_too_large", message: "Request body exceeds the configured limit" };
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    if (timedOut) {
+      return { ok: false, statusCode: 408, code: "request_timeout", message: "Request body timed out" };
+    }
+    return { ok: false, statusCode: 400, code: "request_body_unreadable", message: "Request body could not be read" };
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+
+  let value;
+  try {
+    value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    return { ok: false, statusCode: 400, code: "invalid_json", message: "Request body must contain valid JSON" };
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return { ok: false, statusCode: 400, code: "invalid_request_body", message: "Request body must be a JSON object" };
+  }
+  return { ok: true, value };
 }
 
 export function createHttpApplication({
   config,
-  readinessCheck
+  readinessCheck,
+  submitEvent,
+  authenticateRequest,
+  isDraining = () => false,
+  onRequestStart,
+  onRequestEnd
 } = {}) {
-  if (
-    config === null ||
-    typeof config !== "object" ||
-    typeof config.nodeEnv !== "string"
-  ) {
+  if (config === null || typeof config !== "object" || typeof config.nodeEnv !== "string") {
     throw new TypeError("A valid runtime config is required");
   }
-
   if (typeof readinessCheck !== "function") {
     throw new TypeError("A readinessCheck function is required");
   }
+  if (submitEvent !== undefined && typeof submitEvent !== "function") {
+    throw new TypeError("submitEvent must be a function when provided");
+  }
+  if (typeof submitEvent === "function" && typeof authenticateRequest !== "function") {
+    throw new TypeError("authenticateRequest is required when submitEvent is configured");
+  }
+  if (authenticateRequest !== undefined && typeof authenticateRequest !== "function") {
+    throw new TypeError("authenticateRequest must be a function when provided");
+  }
+  if (typeof isDraining !== "function") {
+    throw new TypeError("isDraining must be a function when provided");
+  }
+
+  const maxBytes = config.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new TypeError("maxRequestBodyBytes must be a positive safe integer");
+  }
+
+  const maxConcurrentRequests = config.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS;
+  if (!Number.isSafeInteger(maxConcurrentRequests) || maxConcurrentRequests < 1) {
+    throw new TypeError("maxConcurrentRequests must be a positive safe integer");
+  }
+
+  const bodyTimeoutMs = config.requestTimeoutMs ?? null;
+  if (bodyTimeoutMs !== null && (!Number.isSafeInteger(bodyTimeoutMs) || bodyTimeoutMs < 1)) {
+    throw new TypeError("requestTimeoutMs must be a positive safe integer");
+  }
+
+  let activeRequests = 0;
 
   return async function handleRequest(request, response) {
     const requestId = randomUUID();
+    const drainingNow = isDraining() === true;
 
-    try {
-      if (request.method !== "GET" && request.method !== "HEAD") {
-        sendJson(
-          response,
-          405,
-          {
-            status: "error",
-            error: {
-              code: "method_not_allowed",
-              message: "Method not allowed"
-            }
-          },
-          requestId
-        );
-        return;
-      }
-
-      const requestUrl = new URL(
-        request.url ?? "/",
-        "http://localhost"
-      );
-
-      if (requestUrl.pathname === HEALTH_LIVE_PATH) {
-        sendJson(
-          response,
-          200,
-          {
-            status: "ok",
-            data: {
-              live: true
-            }
-          },
-          requestId
-        );
-        return;
-      }
-
-      if (requestUrl.pathname === HEALTH_READY_PATH) {
-        let readiness;
-
-        try {
-          readiness = await readinessCheck();
-        } catch {
-          readiness = null;
-        }
-
-        const ready = normalizeReadinessResult(readiness);
-
-        sendJson(
-          response,
-          ready ? 200 : 503,
-          {
-            status: ready ? "ok" : "error",
-            data: {
-              ready
-            },
-            ...(
-              ready
-                ? {}
-                : {
-                    error: {
-                      code: "service_not_ready",
-                      message: "Service is not ready"
-                    }
-                  }
-            )
-          },
-          requestId
-        );
-        return;
-      }
-
+    if (drainingNow) {
+      request.resume();
       sendJson(
         response,
-        404,
-        {
-          status: "error",
-          error: {
-            code: "route_not_found",
-            message: "Route not found"
-          }
-        },
-        requestId
+        503,
+        { status: "error", error: { code: "server_shutting_down", message: "Server is shutting down" } },
+        requestId,
+        request.method,
+        { "retry-after": "1" },
+        true
       );
-    } catch {
-      if (!response.headersSent) {
+      return;
+    }
+
+    if (activeRequests >= maxConcurrentRequests) {
+      request.resume();
+      sendJson(
+        response,
+        503,
+        { status: "error", error: { code: "service_busy", message: "Server concurrency limit reached" } },
+        requestId,
+        request.method,
+        { "retry-after": "1" },
+        isDraining() === true
+      );
+      return;
+    }
+
+    activeRequests += 1;
+    if (typeof onRequestStart === "function") {
+      onRequestStart();
+    }
+
+    try {
+      const rawUrl = request.url ?? "/";
+      if (typeof rawUrl !== "string" || rawUrl.length > MAX_URL_LENGTH) {
+        request.resume();
         sendJson(
           response,
-          500,
-          {
-            status: "error",
-            error: {
-              code: "internal_error",
-              message: "An internal error occurred"
-            }
-          },
-          requestId
+          414,
+          { status: "error", error: { code: "uri_too_long", message: "Request URI exceeds maximum length" } },
+          requestId,
+          request.method,
+          {},
+          isDraining() === true
         );
         return;
       }
 
+      let requestUrl;
+      try {
+        requestUrl = new URL(rawUrl, "http://localhost");
+      } catch {
+        request.resume();
+        sendJson(
+          response,
+          400,
+          { status: "error", error: { code: "invalid_request_uri", message: "Request URI is invalid" } },
+          requestId,
+          request.method,
+          {},
+          isDraining() === true
+        );
+        return;
+      }
+
+      if (requestUrl.pathname === HEALTH_LIVE_PATH || requestUrl.pathname === HEALTH_READY_PATH) {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        if (requestUrl.pathname === HEALTH_LIVE_PATH) {
+          sendJson(response, 200, { status: "ok", data: { live: true } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        let readiness;
+        try { readiness = await readinessCheck(); } catch { readiness = null; }
+        const ready = !isDraining() && normalizeReadinessResult(readiness);
+        const live = readiness !== null && typeof readiness === "object" && readiness.liveness !== undefined
+          ? readiness.liveness.ready !== false && readiness.liveness.live !== false
+          : true;
+        const planes = readiness !== null && typeof readiness === "object"
+          ? {
+              liveness: {
+                status: readiness.liveness?.status ?? (live ? "healthy" : "stopped"),
+                live,
+                ready: live
+              },
+              ...(readiness.persistence !== undefined ? { persistence: { status: readiness.persistence?.status ?? (readiness.persistence?.ready === true ? "ready" : "unavailable"), ready: readiness.persistence?.ready === true } } : {}),
+              ...(readiness.application !== undefined ? {
+                application: {
+                  status: readiness.application?.status ?? (readiness.application?.ready === true ? "ready" : "unavailable"),
+                  configured: readiness.application?.configured === true,
+                  ready: readiness.application?.ready === true,
+                  ...(readiness.application?.failure ? { failure: { category: readiness.application.failure.category ?? "invalid_configuration", code: readiness.application.failure.code ?? "composition_failed" } } : {})
+                }
+              } : {}),
+              ...(readiness.authorization !== undefined ? {
+                authorization: {
+                  status: readiness.authorization?.status ?? (readiness.authorization?.ready === true ? "ready" : "unavailable"),
+                  configured: readiness.authorization?.configured === true,
+                  ready: readiness.authorization?.ready === true,
+                  reason: readiness.authorization?.reason ?? null,
+                  ...(readiness.authorization?.providers ? {
+                    providers: Object.fromEntries(
+                      Object.entries(readiness.authorization.providers).map(([k, v]) => [
+                        k,
+                        {
+                          healthy: v?.healthy === true,
+                          provenance_verified: v?.provenance_verified === true,
+                          authority: v?.authority ?? null
+                        }
+                      ])
+                    )
+                  } : {})
+                }
+              } : {}),
+              ...(readiness.overall !== undefined ? { overall: readiness.overall } : {})
+            }
+          : { liveness: { status: "healthy", live: true, ready: true } };
+        sendJson(response, ready ? 200 : 503, {
+          status: ready ? "ok" : "error",
+          data: { ready, ...planes },
+          ...(!ready ? { error: { code: "service_not_ready", message: "Service is not ready" } } : {})
+        }, requestId, request.method, {}, isDraining() === true);
+        return;
+      }
+
+      if (requestUrl.pathname === EVENT_SUBMISSION_PATH) {
+        if (request.method !== "POST") {
+          sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        if (typeof submitEvent !== "function") {
+          request.resume();
+          sendJson(response, 503, { status: "error", error: { code: "submission_service_unavailable", message: "Event submission is not configured" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+
+        let authentication;
+        try {
+          authentication = await authenticateRequest(request);
+        } catch {
+          authentication = { status: "unavailable" };
+        }
+
+        if (authentication?.status === "unauthenticated") {
+          request.resume();
+          sendJson(response, 401, {
+            status: "error",
+            error: { code: "authentication_required", message: "A valid bearer token is required" }
+          }, requestId, request.method, { "www-authenticate": "Bearer realm=\"uep-api\"" }, isDraining() === true);
+          return;
+        }
+
+        if (authentication?.status !== "authenticated" || !isVerifiedPrincipal(authentication.principal)) {
+          request.resume();
+          sendJson(response, 503, {
+            status: "error",
+            error: { code: "authentication_unavailable", message: "Request authentication could not be verified" }
+          }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+
+        const parsed = await readJsonBody(request, maxBytes, bodyTimeoutMs);
+        if (!parsed.ok) {
+          sendJson(response, parsed.statusCode, { status: "error", error: { code: parsed.code, message: parsed.message } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+
+        let result;
+        try {
+          result = await submitEvent({
+            submission: parsed.value,
+            requestId,
+            authenticatedPrincipal: authentication.principal
+          });
+        } catch {
+          result = null;
+        }
+        if (result !== null && typeof result === "object" && result.status === "accepted") {
+          sendJson(response, 202, { status: "accepted", data: result.data ?? null }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        if (result !== null && typeof result === "object" && result.status === "denied") {
+          sendJson(response, 403, { status: "error", error: { code: "submission_forbidden", message: "Event submission is not authorized" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        sendJson(response, 503, { status: "error", error: { code: "submission_unavailable", message: "Event submission could not be authorized or completed" } }, requestId, request.method, {}, isDraining() === true);
+        return;
+      }
+
+      sendJson(response, 404, { status: "error", error: { code: "route_not_found", message: "Route not found" } }, requestId, request.method, {}, isDraining() === true);
+    } catch {
+      if (!response.headersSent) {
+        sendJson(response, 500, { status: "error", error: { code: "internal_error", message: "An internal error occurred" } }, requestId, request.method, {}, isDraining() === true);
+        return;
+      }
       response.destroy();
+    } finally {
+      activeRequests = Math.max(0, activeRequests - 1);
+      if (typeof onRequestEnd === "function") {
+        onRequestEnd();
+      }
     }
   };
 }

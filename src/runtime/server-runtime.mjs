@@ -1,0 +1,428 @@
+import { createRuntimeBootstrap } from "./bootstrap.mjs";
+import { createRuntimeConfig } from "./runtime-config.mjs";
+import { createRuntimeReadiness } from "./runtime-readiness.mjs";
+import { createApplicationComposition } from "./application-composition.mjs";
+import { createDatabaseLifecycle } from "../persistence/database-lifecycle.mjs";
+import { createEventLedgerLifecycle } from "../persistence/event-ledger-lifecycle.mjs";
+import { createIdentityAuthorityLifecycle } from "../persistence/identity-authority-lifecycle.mjs";
+import { createPolicyAuthorityLifecycle } from "../persistence/policy-authority-lifecycle.mjs";
+import { createApplicationPersistenceLifecycle } from "../persistence/application-persistence-lifecycle.mjs";
+import { SQLITE_MIGRATIONS } from "../persistence/migrations.mjs";
+import {
+  PROVENANCE_KIND,
+  assertProductionProvenance,
+  registerProductionProvenance
+} from "../security/production-provenance.mjs";
+
+const REQUIRED_APPLICATION_SCHEMA_VERSION =
+  SQLITE_MIGRATIONS.at(-1).version;
+
+function isObject(value) {
+  return value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value);
+}
+
+/**
+ * Coordinates the complete backend runtime per ADR-021:
+ * 1. Starts persistence lifecycles (database -> event ledger -> identity -> policy).
+ * 2. In production mode (or strictProvenance), enforces unforgeable
+ *    construction provenance and shared SQLite ownership across all repositories
+ *    and security providers.
+ * 3. Separates four operational readiness planes:
+ *    - liveness
+ *    - persistence
+ *    - application
+ *    - authorization
+ *    So healthy persistence never implies healthy authorization.
+ */
+export function createServerRuntime({
+  env = process.env,
+  cwd = process.cwd(),
+  config,
+  migrations = SQLITE_MIGRATIONS,
+  applicationCompositionFactory = createApplicationComposition,
+  applicationCompositionOptions = null,
+  strictProvenance,
+  serverFactory
+} = {}) {
+  if (
+    applicationCompositionOptions !== null &&
+    typeof applicationCompositionOptions !== "function" &&
+    !isObject(applicationCompositionOptions)
+  ) {
+    throw new TypeError(
+      "applicationCompositionOptions must be an object, a factory function, or null"
+    );
+  }
+
+  if (typeof applicationCompositionFactory !== "function") {
+    throw new TypeError("applicationCompositionFactory must be a function");
+  }
+
+  const runtimeConfig = config ?? createRuntimeConfig(env);
+  const isProduction = runtimeConfig.nodeEnv === "production";
+  const enforceProvenance = strictProvenance ?? isProduction;
+
+  if (isProduction && applicationCompositionOptions === null) {
+    const err = new TypeError(
+      "Production runtime requires explicit applicationCompositionOptions with complete security dependencies."
+    );
+    err.code = "missing_configuration";
+    throw err;
+  }
+
+  if (isProduction && applicationCompositionFactory !== createApplicationComposition) {
+    throw new TypeError(
+      "Production runtime does not permit overriding applicationCompositionFactory."
+    );
+  }
+
+  const databaseLifecycle = createDatabaseLifecycle({
+    env,
+    cwd,
+    migrations
+  });
+
+  const eventLedgerLifecycle = createEventLedgerLifecycle({
+    databaseLifecycle
+  });
+
+  const identityAuthorityLifecycle = createIdentityAuthorityLifecycle({
+    databaseLifecycle
+  });
+
+  const policyAuthorityLifecycle = createPolicyAuthorityLifecycle({
+    databaseLifecycle
+  });
+
+  const persistenceLifecycle = createApplicationPersistenceLifecycle({
+    eventLedgerLifecycle,
+    identityAuthorityLifecycle,
+    policyAuthorityLifecycle
+  });
+
+  const runtimeReadiness = createRuntimeReadiness();
+  const compositionConfigured = applicationCompositionOptions !== null;
+  let composedApplication = null;
+  let compositionFailure = null;
+
+  const coordinatedLifecycle = Object.freeze({
+    async start() {
+      await persistenceLifecycle.start();
+      runtimeReadiness.setPersistenceReady(true);
+
+      if (!compositionConfigured) {
+        return persistenceLifecycle.getState();
+      }
+
+      try {
+        const database = databaseLifecycle.getDatabase();
+        const eventLedgerRepository = eventLedgerLifecycle.getRepository();
+        const identityAuthorityRepository = identityAuthorityLifecycle.getRepository();
+        const policyAuthorityRepository = policyAuthorityLifecycle.getRepository();
+
+        if (enforceProvenance) {
+          assertProductionProvenance(databaseLifecycle, {
+            expectedKind: PROVENANCE_KIND.DATABASE_LIFECYCLE,
+            label: "databaseLifecycle"
+          });
+          assertProductionProvenance(eventLedgerRepository, {
+            expectedKind: PROVENANCE_KIND.EVENT_LEDGER_REPOSITORY,
+            requiredOwnerToken: database,
+            label: "eventLedgerRepository"
+          });
+          assertProductionProvenance(identityAuthorityRepository, {
+            expectedKind: PROVENANCE_KIND.IDENTITY_AUTHORITY_REPOSITORY,
+            requiredOwnerToken: database,
+            label: "identityAuthorityRepository"
+          });
+          assertProductionProvenance(policyAuthorityRepository, {
+            expectedKind: PROVENANCE_KIND.POLICY_AUTHORITY_REPOSITORY,
+            requiredOwnerToken: database,
+            label: "policyAuthorityRepository"
+          });
+        }
+
+        const resolvedOptions =
+          typeof applicationCompositionOptions === "function"
+            ? await applicationCompositionOptions({
+                database,
+                eventLedgerRepository,
+                identityAuthorityRepository,
+                policyAuthorityRepository,
+                config: runtimeConfig
+              })
+            : applicationCompositionOptions;
+
+        if (!isObject(resolvedOptions)) {
+          throw new TypeError(
+            "applicationCompositionOptions factory must return an options object"
+          );
+        }
+
+        const candidateApplication = await applicationCompositionFactory({
+          ...resolvedOptions,
+          strictProvenance: enforceProvenance,
+          eventLedgerRepository,
+          identityAuthorityRepository,
+          policyAuthorityRepository
+        });
+
+        if (enforceProvenance) {
+          assertProductionProvenance(candidateApplication, {
+            expectedKind: PROVENANCE_KIND.APPLICATION_COMPOSITION,
+            requiredOwnerToken: database,
+            label: "composedApplication"
+          });
+          if (typeof candidateApplication.getAuthorizationStatus !== "function") {
+            throw new TypeError(
+              "composedApplication must expose getAuthorizationStatus() under strict provenance"
+            );
+          }
+        }
+
+        composedApplication = candidateApplication;
+        compositionFailure = null;
+        runtimeReadiness.setApplicationReady(true);
+        readinessCheck();
+        return persistenceLifecycle.getState();
+      } catch (error) {
+        composedApplication = null;
+        const rawMsg = String(error?.message ?? "");
+        const category =
+          error?.code === "missing_configuration"
+            ? "missing_configuration"
+            : /provenance|test fixture|owner|authority|verifier/i.test(rawMsg)
+              ? "verification_failed"
+              : /unavailable|sqlite|database|closed/i.test(rawMsg)
+                ? "authority_unavailable"
+                : "invalid_configuration";
+        compositionFailure = Object.freeze({
+          category,
+          code: category,
+          name: error?.name ?? "Error",
+          message: `Application composition failed: ${category}`
+        });
+
+        try {
+          runtimeReadiness.setApplicationReady(false);
+          runtimeReadiness.setPersistenceReady(false);
+        } catch {
+          // Ignore if runtime is already stopped.
+        }
+
+        try {
+          await persistenceLifecycle.close();
+        } catch {
+          // Preserve the composition failure.
+        }
+
+        throw error;
+      }
+    },
+
+    async close() {
+      runtimeReadiness.stop();
+      composedApplication = null;
+      return persistenceLifecycle.close();
+    },
+
+    getState() {
+      return persistenceLifecycle.getState();
+    }
+  });
+
+  function readinessCheck() {
+    const databaseState = databaseLifecycle.getState();
+    const ledgerState = eventLedgerLifecycle.getState();
+    const identityState = identityAuthorityLifecycle.getState();
+    const policyState = policyAuthorityLifecycle.getState();
+    const persistenceState = persistenceLifecycle.getState();
+
+    const migrationVersion =
+      databaseState.migrationResult?.currentVersion ?? null;
+
+    const schemaVersionReady =
+      migrationVersion !== null &&
+      migrationVersion >= REQUIRED_APPLICATION_SCHEMA_VERSION;
+
+    const persistenceReady =
+      databaseState.ready === true &&
+      ledgerState.ready === true &&
+      identityState.ready === true &&
+      policyState.ready === true &&
+      persistenceState.ready === true &&
+      schemaVersionReady;
+
+    const applicationReady =
+      compositionConfigured && composedApplication !== null;
+
+    let authorizationStatus = null;
+    let authorizationReady = false;
+    let authorizationReason = null;
+
+    if (!compositionConfigured) {
+      authorizationReason = "application_composition_unconfigured";
+    } else if (composedApplication === null) {
+      authorizationReason = "application_not_composed";
+    } else if (typeof composedApplication.getAuthorizationStatus === "function") {
+      try {
+        authorizationStatus = composedApplication.getAuthorizationStatus();
+        authorizationReady = authorizationStatus?.ready === true;
+        if (!authorizationReady) {
+          authorizationReason = "authorization_provider_degraded";
+        }
+      } catch {
+        authorizationReady = false;
+        authorizationReason = "authorization_status_unavailable";
+      }
+    } else {
+      authorizationReady = true;
+    }
+
+    const initialSnapshot = runtimeReadiness.getSnapshot();
+    if (initialSnapshot.liveness.ready) {
+      runtimeReadiness.setPersistenceReady(persistenceReady);
+      if (persistenceReady) {
+        runtimeReadiness.setApplicationReady(applicationReady);
+        if (applicationReady) {
+          runtimeReadiness.setAuthorizationReady(authorizationReady);
+        }
+      }
+    }
+
+    const snapshot = runtimeReadiness.getSnapshot();
+    const ready = snapshot.overall.ready;
+
+    return {
+      ready,
+
+      overall: snapshot.overall,
+
+      liveness: {
+        ...snapshot.liveness,
+        live: snapshot.liveness.ready
+      },
+
+      persistence: {
+        ...snapshot.persistence,
+        ready: snapshot.persistence.ready
+      },
+
+      application: {
+        ...snapshot.application,
+        configured: compositionConfigured,
+        ready: snapshot.application.ready,
+        failure: compositionFailure
+      },
+
+      authorization: {
+        ...snapshot.authorization,
+        configured: compositionConfigured,
+        ready: snapshot.authorization.ready,
+        reason: authorizationReason,
+        providers: authorizationStatus?.providers ?? null,
+        probe: authorizationStatus?.probe ?? null
+      },
+
+      database: {
+        status: databaseState.state,
+        migration_version: migrationVersion,
+        required_schema_version: REQUIRED_APPLICATION_SCHEMA_VERSION,
+        application_schema_ready: persistenceReady
+      },
+
+      event_ledger: {
+        status: ledgerState.state,
+        ready: ledgerState.ready
+      },
+
+      identity_authority: {
+        status: identityState.state,
+        ready: identityState.ready
+      },
+
+      policy_authority: {
+        status: policyState.state,
+        ready: policyState.ready
+      },
+
+      application_persistence: {
+        status: persistenceState.state,
+        ready: persistenceState.ready
+      },
+
+      application_composition: {
+        configured: compositionConfigured,
+        ready: applicationReady,
+        failure: compositionFailure
+      }
+    };
+  }
+
+  const bootstrap = createRuntimeBootstrap({
+    env,
+    config: runtimeConfig,
+    lifecycle: coordinatedLifecycle,
+    readinessCheck,
+    ...(serverFactory !== undefined ? { serverFactory } : {}),
+    ...(compositionConfigured
+      ? {
+          authenticateRequest: async (request) => {
+            if (composedApplication === null) {
+              return Object.freeze({
+                status: "unavailable",
+                reason: "application_not_composed"
+              });
+            }
+
+            return composedApplication.authenticateRequest(request);
+          },
+          submitEvent: async (input) => {
+            if (composedApplication === null) {
+              return Object.freeze({
+                status: "unavailable",
+                reason: "application_not_composed"
+              });
+            }
+
+            return composedApplication.submitEvent(input);
+          }
+        }
+      : {})
+  });
+
+  return registerProductionProvenance(
+    Object.freeze({
+      start: bootstrap.start,
+      async stop() {
+        try {
+          return await bootstrap.stop();
+        } finally {
+          runtimeReadiness.stop();
+        }
+      },
+      get state() {
+        return bootstrap.state;
+      },
+      get config() {
+        return bootstrap.config;
+      },
+      get address() {
+        return bootstrap.address;
+      },
+      getReadiness() {
+        return readinessCheck();
+      },
+      getDatabase() {
+        return databaseLifecycle.getDatabase();
+      }
+    }),
+    {
+      kind: PROVENANCE_KIND.SERVER_RUNTIME,
+      sourceModule: "src/runtime/server-runtime.mjs",
+      ownerToken: databaseLifecycle
+    }
+  );
+}

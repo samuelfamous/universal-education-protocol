@@ -81,6 +81,21 @@ test("rejects an invalid server factory result", () => {
   );
 });
 
+test("forwards the event submission service to the server factory", () => {
+const submitEvent = async () => ({ status: "accepted" });
+let received;
+createRuntimeBootstrap({
+config: CONFIG,
+readinessCheck: async () => ({ ready: true }),
+submitEvent,
+serverFactory: (options) => {
+received = options;
+return { listen: async () => ({ address: "127.0.0.1", port: 3000 }), close: async () => {} };
+}
+});
+assert.equal(received.submitEvent, submitEvent);
+});
+
 test("constructs the server and starts in the created state", () => {
   const { runtime, calls } = createHarness();
 
@@ -224,4 +239,171 @@ test("marks the runtime failed when shutdown fails", async () => {
 
   await assert.rejects(runtime.stop(), shutdownError);
   assert.equal(runtime.state, RUNTIME_STATE.FAILED);
+});
+
+test("starts the database before HTTP and closes HTTP before the database", async () => {
+  const order = [];
+
+  const runtime = createRuntimeBootstrap({
+    config: CONFIG,
+    readinessCheck: async () => ({ ready: true }),
+    databaseLifecycle: {
+      async start() {
+        order.push("database:start");
+      },
+      async close() {
+        order.push("database:close");
+      }
+    },
+    serverFactory: () => ({
+      async listen() {
+        order.push("http:listen");
+        return { address: "127.0.0.1", port: 3000 };
+      },
+      async close() {
+        order.push("http:close");
+      }
+    })
+  });
+
+  await runtime.start();
+  await runtime.stop();
+
+  assert.deepEqual(order, [
+    "database:start",
+    "http:listen",
+    "http:close",
+    "database:close"
+  ]);
+  assert.equal(runtime.state, RUNTIME_STATE.STOPPED);
+});
+
+test("cleans up HTTP and database resources when HTTP startup fails", async () => {
+  const order = [];
+  const startupError = new Error("HTTP listen failed");
+
+  const runtime = createRuntimeBootstrap({
+    config: CONFIG,
+    readinessCheck: async () => ({ ready: true }),
+    databaseLifecycle: {
+      async start() {
+        order.push("database:start");
+      },
+      async close() {
+        order.push("database:close");
+      }
+    },
+    serverFactory: () => ({
+      async listen() {
+        order.push("http:listen");
+        throw startupError;
+      },
+      async close() {
+        order.push("http:close");
+      }
+    })
+  });
+
+  await assert.rejects(runtime.start(), startupError);
+
+  assert.deepEqual(order, [
+    "database:start",
+    "http:listen",
+    "http:close",
+    "database:close"
+  ]);
+  assert.equal(runtime.state, RUNTIME_STATE.FAILED);
+  assert.equal(runtime.address, null);
+});
+
+test("cleans up the server when database startup fails", async () => {
+  const order = [];
+  const startupError = new Error("Database startup failed");
+
+  const runtime = createRuntimeBootstrap({
+    config: CONFIG,
+    readinessCheck: async () => ({ ready: true }),
+    databaseLifecycle: {
+      async start() {
+        order.push("database:start");
+        throw startupError;
+      },
+      async close() {
+        order.push("database:close");
+      }
+    },
+    serverFactory: () => ({
+      async listen() {
+        order.push("http:listen");
+        return { address: "127.0.0.1", port: 3000 };
+      },
+      async close() {
+        order.push("http:close");
+      }
+    })
+  });
+
+  await assert.rejects(runtime.start(), startupError);
+
+  assert.deepEqual(order, [
+    "database:start",
+    "http:close",
+    "database:close"
+  ]);
+  assert.equal(runtime.state, RUNTIME_STATE.FAILED);
+});
+
+
+test("supports a composed lifecycle while preserving reverse shutdown order", async () => {
+  const order = [];
+
+  const runtime = createRuntimeBootstrap({
+    config: CONFIG,
+    readinessCheck: async () => ({ ready: true }),
+    lifecycle: {
+      async start() {
+        order.push("persistence:start");
+      },
+      async close() {
+        order.push("persistence:close");
+      }
+    },
+    serverFactory: () => ({
+      async listen() {
+        order.push("http:listen");
+        return { address: "127.0.0.1", port: 3000 };
+      },
+      async close() {
+        order.push("http:close");
+      }
+    })
+  });
+
+  await runtime.start();
+  await runtime.stop();
+
+  assert.deepEqual(order, [
+    "persistence:start",
+    "http:listen",
+    "http:close",
+    "persistence:close"
+  ]);
+  assert.equal(runtime.state, RUNTIME_STATE.STOPPED);
+});
+
+test("rejects simultaneous lifecycle and legacy databaseLifecycle options", () => {
+  const lifecycle = {
+    async start() {},
+    async close() {}
+  };
+
+  assert.throws(
+    () => createRuntimeBootstrap({
+      config: CONFIG,
+      readinessCheck: async () => ({ ready: true }),
+      lifecycle,
+      databaseLifecycle: lifecycle
+    }),
+    /either lifecycle or databaseLifecycle/
+  );
 });

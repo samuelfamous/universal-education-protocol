@@ -83,7 +83,8 @@ test("configures request, header, and keep-alive timeouts", () => {
   assert.deepEqual(server.timeouts, {
     request: 20000,
     headers: 15000,
-    keepAlive: 5000
+    keepAlive: 5000,
+    shutdown: 10000
   });
 });
 
@@ -97,7 +98,8 @@ test("uses the shorter request timeout as the header timeout", () => {
   assert.deepEqual(server.timeouts, {
     request: 5000,
     headers: 5000,
-    keepAlive: 5000
+    keepAlive: 5000,
+    shutdown: 10000
   });
 });
 
@@ -217,4 +219,122 @@ test("exposes an immutable timeout snapshot", () => {
   assert.throws(() => {
     timeouts.request = 1;
   }, TypeError);
+});
+
+test("enforces configurable header, connection, and concurrency limits", () => {
+  const server = createServer({
+    config: {
+      headersTimeoutMs: 4000,
+      keepAliveTimeoutMs: 2500,
+      maxHeadersCount: 40,
+      maxConnections: 128,
+      maxConcurrentRequests: 32,
+      maxRequestBodyBytes: 65536
+    }
+  });
+
+  assert.deepEqual(server.timeouts, {
+    request: 30000,
+    headers: 4000,
+    keepAlive: 2500,
+    shutdown: 10000
+  });
+
+  assert.deepEqual(server.limits, {
+    maxHeadersCount: 40,
+    maxConnections: 128,
+    maxConcurrentRequests: 32,
+    maxRequestBodyBytes: 65536
+  });
+
+  assert.throws(
+    () => createServer({ config: { headersTimeoutMs: 40000, requestTimeoutMs: 30000 } }),
+    /Invalid HTTP server configuration/
+  );
+  assert.throws(
+    () => createServer({ config: { maxConnections: 0 } }),
+    /Invalid HTTP server configuration/
+  );
+  assert.throws(
+    () => createServer({ config: { maxConcurrentRequests: 0 } }),
+    /Invalid HTTP server configuration/
+  );
+});
+
+test("drains in-flight requests cleanly during shutdown and rejects late requests with 503", async () => {
+  let releaseInFlight;
+  let signalStarted;
+  const started = new Promise((resolve) => {
+    signalStarted = resolve;
+  });
+
+  const server = createHttpServer({
+    config: {
+      ...CONFIG,
+      port: 0,
+      shutdownTimeoutMs: 5000
+    },
+    readinessCheck: async () => {
+      signalStarted();
+      await new Promise((resolve) => {
+        releaseInFlight = resolve;
+      });
+      return { ready: true };
+    }
+  });
+
+  const address = await server.listen();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const inFlightPromise = fetch(`${baseUrl}/health/ready`);
+  await started;
+  assert.equal(server.activeRequests, 1);
+
+  const closePromise = server.close();
+  assert.equal(server.state, SERVER_STATE.CLOSING);
+
+  await assert.rejects(
+    () => fetch(`${baseUrl}/health/live`),
+    { name: "TypeError" }
+  );
+
+  releaseInFlight();
+  const inFlightResponse = await inFlightPromise;
+  assert.equal(inFlightResponse.status, 503);
+  assert.equal(inFlightResponse.headers.get("connection"), "close");
+
+  await closePromise;
+  assert.equal(server.state, SERVER_STATE.CLOSED);
+  assert.equal(server.activeRequests, 0);
+});
+
+test("force-closes hung connections once shutdownTimeoutMs expires", async () => {
+  let signalStarted;
+  const started = new Promise((resolve) => {
+    signalStarted = resolve;
+  });
+
+  const server = createHttpServer({
+    config: {
+      ...CONFIG,
+      port: 0,
+      shutdownTimeoutMs: 80
+    },
+    readinessCheck: async () => {
+      signalStarted();
+      return new Promise(() => {});
+    }
+  });
+
+  const address = await server.listen();
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const hungFetch = fetch(`${baseUrl}/health/ready`).catch((err) => err);
+  await started;
+
+  await server.close();
+  assert.equal(server.state, SERVER_STATE.CLOSED);
+
+  const err = await hungFetch;
+  assert.ok(err instanceof Error);
 });

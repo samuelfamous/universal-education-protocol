@@ -17,8 +17,13 @@ test("provides safe development defaults", () => {
     port: 3000,
     logLevel: "info",
     requestTimeoutMs: 30000,
+    headersTimeoutMs: 15000,
+    keepAliveTimeoutMs: 5000,
     shutdownTimeoutMs: 10000,
-    maxRequestBodyBytes: 1048576
+    maxRequestBodyBytes: 1048576,
+    maxHeadersCount: 100,
+    maxConnections: 1024,
+    maxConcurrentRequests: 256
   });
 });
 

@@ -22,20 +22,20 @@ function validateServer(server) {
   }
 }
 
-function validateDatabaseLifecycle(databaseLifecycle) {
+function validateLifecycle(lifecycle) {
   if (
-    databaseLifecycle !== null &&
+    lifecycle !== null &&
     (
-      typeof databaseLifecycle !== "object" ||
-      typeof databaseLifecycle.start !== "function" ||
-      typeof databaseLifecycle.close !== "function"
+      typeof lifecycle !== "object" ||
+      typeof lifecycle.start !== "function" ||
+      typeof lifecycle.close !== "function"
     )
   ) {
-    throw new TypeError("Database lifecycle is invalid");
+    throw new TypeError("Runtime lifecycle is invalid");
   }
 }
 
-async function closeResources(server, databaseLifecycle) {
+async function closeResources(server, lifecycle) {
   let firstError = null;
 
   try {
@@ -44,9 +44,9 @@ async function closeResources(server, databaseLifecycle) {
     firstError = error;
   }
 
-  if (databaseLifecycle !== null) {
+  if (lifecycle !== null) {
     try {
-      await databaseLifecycle.close();
+      await lifecycle.close();
     } catch (error) {
       firstError ??= error;
     }
@@ -61,8 +61,11 @@ export function createRuntimeBootstrap({
   env = process.env,
   config,
   readinessCheck,
+  submitEvent,
   serverFactory = createHttpServer,
-  databaseLifecycle = null
+  databaseLifecycle = null,
+  lifecycle = null,
+  authenticateRequest
 } = {}) {
   if (typeof readinessCheck !== "function") {
     throw new TypeError("A readiness check is required");
@@ -72,13 +75,22 @@ export function createRuntimeBootstrap({
     throw new TypeError("A server factory is required");
   }
 
-  validateDatabaseLifecycle(databaseLifecycle);
+  if (databaseLifecycle !== null && lifecycle !== null) {
+    throw new TypeError(
+      "Provide either lifecycle or databaseLifecycle, not both"
+    );
+  }
+
+  const managedLifecycle = lifecycle ?? databaseLifecycle;
+  validateLifecycle(managedLifecycle);
 
   const runtimeConfig = config ?? createRuntimeConfig(env);
 
   const server = serverFactory({
     config: runtimeConfig,
-    readinessCheck
+    readinessCheck,
+    submitEvent,
+    authenticateRequest
   });
 
   validateServer(server);
@@ -107,8 +119,8 @@ export function createRuntimeBootstrap({
 
     startPromise = (async () => {
       try {
-        if (databaseLifecycle !== null) {
-          await databaseLifecycle.start();
+        if (managedLifecycle !== null) {
+          await managedLifecycle.start();
         }
 
         address = await server.listen();
@@ -118,7 +130,7 @@ export function createRuntimeBootstrap({
         state = RUNTIME_STATE.FAILED;
 
         try {
-          await closeResources(server, databaseLifecycle);
+          await closeResources(server, managedLifecycle);
         } catch {
           // Preserve the original startup failure.
         }
@@ -156,7 +168,7 @@ export function createRuntimeBootstrap({
       state = RUNTIME_STATE.STOPPING;
 
       try {
-        await closeResources(server, databaseLifecycle);
+        await closeResources(server, managedLifecycle);
         state = RUNTIME_STATE.STOPPED;
         address = null;
       } catch (error) {
