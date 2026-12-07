@@ -107,3 +107,37 @@ test("createServerRuntime validates deployment configuration before opening reso
     applicationCompositionOptions: {}
   }), /DATABASE_PATH must be explicitly configured in production/);
 });
+
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { verifyDeploymentReproducibility } from "../../src/runtime/deployment-assurance.mjs";
+
+test("production deployment config rejects prohibited secret environment variables", () => {
+for (const secretKey of ["OIDC_CLIENT_SECRET", "PRIVATE_KEY", "JWT_SECRET", "SIGNING_KEY"]) {
+assert.throws(() => createDeploymentConfig({
+NODE_ENV: "production",
+HOST: "127.0.0.1",
+PORT: "8443",
+DATABASE_PATH: "/var/lib/uep/uep.sqlite",
+OIDC_ISSUER: "https://idp.uep.org",
+OIDC_AUDIENCE: "uep-api",
+OIDC_JWKS_URI: "https://idp.uep.org/.well-known/jwks.json",
+[secretKey]: "super-secret-value"
+}), new RegExp(secretKey));
+}
+});
+
+test("verifyDeploymentReproducibility validates lockfile, Node version, and clean root directory", (t) => {
+const verified = verifyDeploymentReproducibility();
+assert.equal(verified.status, "reproducible");
+assert.ok(verified.lockfileVersion >= 3);
+assert.deepEqual(verified.productionDependencies, ["canonicalize", "jose"]);
+
+assert.throws(() => verifyDeploymentReproducibility({ nodeVersion: "20.11.0" }), /Unsupported Node/);
+
+const tempDir = mkdtempSync(join(tmpdir(), "uep-deploy-repro-"));
+t.after(() => rmSync(tempDir, { recursive: true, force: true }));
+writeFileSync(join(tempDir, "package.json"), JSON.stringify({ name: "x", version: "1.0.0" }));
+assert.throws(() => verifyDeploymentReproducibility({ rootDir: tempDir }), /Missing package-lock.json/);
+});

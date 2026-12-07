@@ -155,7 +155,19 @@ export function createDeploymentConfig(env = process.env, { cwd = process.cwd() 
 
   const runtime = createRuntimeConfig(env);
 
+  const PROHIBITED_PRODUCTION_SECRET_VARS = [
+    "OIDC_CLIENT_SECRET",
+    "PRIVATE_KEY",
+    "JWT_SECRET",
+    "SIGNING_KEY"
+  ];
+
   if (runtime.isProduction) {
+    for (const secretKey of PROHIBITED_PRODUCTION_SECRET_VARS) {
+      if (readOptionalString(env, secretKey) !== undefined) {
+        throw new TypeError(`${secretKey} must not be configured on the UEP API runtime; asymmetric public JWKS verification is required`);
+      }
+    }
     if (readOptionalString(env, "HOST") === undefined) {
       throw new TypeError("HOST must be explicitly configured in production");
     }

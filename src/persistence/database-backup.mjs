@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { SQLITE_MIGRATIONS } from "./migrations.mjs";
@@ -89,4 +89,37 @@ export function verifySqliteBackup(backupPath, { requiredSchemaVersion = REQUIRE
   } finally {
     reader.close();
   }
+}
+
+/**
+ * Restores a verified SQLite backup into an isolated destination path
+ * without overwriting an existing database file, then verifies the restored copy.
+ */
+export function restoreSqliteBackup(backupPath, targetPath, { requiredSchemaVersion = REQUIRED_SCHEMA_VERSION } = {}) {
+  if (typeof targetPath !== "string" || targetPath.trim().length === 0 || targetPath === ":memory:") {
+    throw new TypeError("Restore targetPath must be a non-empty file path");
+  }
+
+  const resolvedBackup = resolve(backupPath);
+  const resolvedTarget = resolve(targetPath);
+
+  if (resolvedBackup === resolvedTarget) {
+    throw new Error("Restore targetPath must be distinct from backupPath");
+  }
+  if (existsSync(resolvedTarget)) {
+    throw new Error("Restore target file already exists; refusing to overwrite");
+  }
+
+  verifySqliteBackup(resolvedBackup, { requiredSchemaVersion });
+
+  mkdirSync(dirname(resolvedTarget), { recursive: true });
+  copyFileSync(resolvedBackup, resolvedTarget, constants.COPYFILE_EXCL);
+
+  const verification = verifySqliteBackup(resolvedTarget, { requiredSchemaVersion });
+  return Object.freeze({
+    status: "restored",
+    backupPath: resolvedBackup,
+    restoredPath: resolvedTarget,
+    ...verification
+  });
 }

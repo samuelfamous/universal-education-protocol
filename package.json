@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "test:protocol": "node --test tests/protocol/*.test.mjs"
+    "test:protocol": "node --test tests/protocol/*.test.mjs",
+    "verify:deployment": "node --input-type=module -e 'import { verifyDeploymentReproducibility } from \"./src/runtime/deployment-assurance.mjs\"; console.log(JSON.stringify(verifyDeploymentReproducibility()));'"
   },
   "engines": {
     "node": ">=22"

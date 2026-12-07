@@ -272,13 +272,13 @@ authorities, credentials, configurations, and operational controls.
 ## 11. Implementation and conformance evidence
 
 The following implementation modules and automated verification suites satisfy
-the ten acceptance criteria in Section 9 as of 2026-12-07 (`823/823` passing
+the ten acceptance criteria in Section 9 as of 2026-12-07 (`827/827` passing
 tests across `npm test` — establishing automated contract conformance; see
 Section 10 regarding separate production authority and credential approval):
 
 | # | Acceptance criterion | Implementation evidence | Verification evidence |
 |---|---|---|---|
-| 1 | Production composition rejects incomplete mandatory dependencies | `src/runtime/application-composition.mjs`, `src/runtime/server-runtime.mjs`, `src/runtime/production-config.mjs` | `tests/runtime/application-composition.test.mjs`, `tests/runtime/production-config.test.mjs`, `tests/security/immutable-boundary-adversarial.test.mjs` |
+| 1 | Production composition rejects incomplete mandatory dependencies | `src/runtime/application-composition.mjs`, `src/runtime/server-runtime.mjs`, `src/runtime/production-config.mjs`, `src/runtime/deployment-assurance.mjs` | `tests/runtime/application-composition.test.mjs`, `tests/runtime/production-config.test.mjs`, `tests/security/immutable-boundary-adversarial.test.mjs` |
 | 2 | Production construction prevents accidental use of test-only providers | `src/security/production-provenance.mjs`, `src/runtime/application-composition.mjs`, `src/runtime/production-config.mjs` | `tests/runtime/application-composition.test.mjs`, `tests/runtime/production-config.test.mjs`, `tests/security/immutable-boundary-adversarial.test.mjs` |
 | 3 | Repository construction and lifecycle ownership are explicit | `src/persistence/application-persistence-lifecycle.mjs`, `src/persistence/event-ledger-lifecycle.mjs`, `src/persistence/identity-authority-lifecycle.mjs`, `src/persistence/policy-authority-lifecycle.mjs`, `src/persistence/database-lifecycle.mjs`, `src/persistence/database-backup.mjs` | `tests/persistence/application-persistence-lifecycle.test.mjs`, `tests/persistence/application-persistence-policy-lifecycle.test.mjs`, `tests/persistence/event-ledger-lifecycle.test.mjs`, `tests/persistence/identity-authority-lifecycle.test.mjs`, `tests/persistence/policy-authority-lifecycle.test.mjs`, `tests/persistence/database-backup.test.mjs` |
 | 4 | Security provider assurance is documented and tested | `src/security/provider-assurance.mjs`, `src/security/diagnostic-sanitizer.mjs`, `src/authorization/oidc-bearer-authenticator.mjs`, `src/authorization/policy-authority-verifier.mjs`, `src/authorization/decision-evidence-verifier.mjs`, `docs/operations/UEP-PRODUCTION-DEPLOYMENT-AND-OPERATIONS.md` | `tests/authorization/oidc-bearer-authenticator.test.mjs`, `tests/authorization/policy-authority-verifier.test.mjs`, `tests/authorization/decision-evidence-verifier.test.mjs`, `tests/security/immutable-boundary-adversarial.test.mjs`, `tests/security/trust-boundary-assurance.test.mjs`, `tests/security/diagnostic-sanitizer.test.mjs` |
@@ -287,7 +287,7 @@ Section 10 regarding separate production authority and credential approval):
 | 7 | Startup failure releases acquired resources | `src/runtime/bootstrap.mjs` (`closeResources`), `src/runtime/server-runtime.mjs`, `src/persistence/application-persistence-lifecycle.mjs`, `src/runtime/production-config.mjs` | `tests/runtime/bootstrap.test.mjs`, `tests/runtime/server-runtime.integration.test.mjs`, `tests/persistence/application-persistence-policy-lifecycle.test.mjs`, `tests/runtime/production-config.test.mjs` |
 | 8 | Shutdown follows explicit ownership and dependency ordering | `src/runtime/bootstrap.mjs`, `src/persistence/application-persistence-lifecycle.mjs`, `src/runtime/server-runtime.mjs` (`runtimeReadiness.stop()`), `src/server.mjs` | `tests/runtime/bootstrap.test.mjs`, `tests/persistence/application-persistence-policy-lifecycle.test.mjs`, `tests/runtime/server-runtime.integration.test.mjs` |
 | 9 | Adversarial tests demonstrate fail-closed behavior | `src/security/immutable-snapshot.mjs`, `src/authorization/policy-enforcement-point.mjs`, `src/events/sqlite-event-ledger-repository.mjs`, `src/security/diagnostic-sanitizer.mjs` | `tests/security/immutable-boundary-adversarial.test.mjs`, `tests/security/immutable-snapshot.test.mjs`, `tests/authorization/policy-enforcement-point.test.mjs`, `tests/events/sqlite-event-ledger-repository.test.mjs`, `tests/security/diagnostic-sanitizer.test.mjs` |
-| 10 | Full regression and protocol suites pass | Repository implementation (`src/`, `schemas/`, `docs/`, `tests/`) | `npm test` (`823/823` passing, `0` failures; `npm run test:protocol` `14/14` passing) |
+| 10 | Full regression and protocol suites pass | Repository implementation (`src/`, `schemas/`, `docs/`, `tests/`) | `npm test` (`827/827` passing, `0` failures; `npm run test:protocol` `14/14` passing) |
 
 ## 12. Decision status
 

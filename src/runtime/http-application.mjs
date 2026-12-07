@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sanitizeDiagnosticMessage } from "../security/diagnostic-sanitizer.mjs";
 
 const HEALTH_LIVE_PATH = "/health/live";
 const HEALTH_READY_PATH = "/health/ready";
@@ -264,7 +265,7 @@ export function createHttpApplication({
                   status: readiness.authorization?.status ?? (readiness.authorization?.ready === true ? "ready" : "unavailable"),
                   configured: readiness.authorization?.configured === true,
                   ready: readiness.authorization?.ready === true,
-                  reason: readiness.authorization?.reason ?? null,
+                  reason: readiness.authorization?.reason ? sanitizeDiagnosticMessage(String(readiness.authorization.reason), "authorization_degraded") : null,
                   ...(readiness.authorization?.providers ? {
                     providers: Object.fromEntries(
                       Object.entries(readiness.authorization.providers).map(([k, v]) => [
@@ -272,7 +273,7 @@ export function createHttpApplication({
                         {
                           healthy: v?.healthy === true,
                           provenance_verified: v?.provenance_verified === true,
-                          authority: v?.authority ?? null
+                          authority: v?.authority ? sanitizeDiagnosticMessage(String(v.authority), "authority") : null
                         }
                       ])
                     )
