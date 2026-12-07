@@ -82,10 +82,10 @@ test("v13 is the latest migration and creates the authorization schema", () => {
       SELECT version, name FROM uep_schema_migrations ORDER BY version DESC LIMIT 1
     `).get();
 
-    assert.equal(latest.version, 13);
+    assert.equal(latest.version, SQLITE_MIGRATIONS.at(-1).version);
     assert.equal(
       latest.name,
-      "protect_authorization_policy_set_identity"
+      SQLITE_MIGRATIONS.at(-1).name
     );
 
     const v12 = database.prepare(`
@@ -149,8 +149,8 @@ test("v10 to v13 upgrade preserves existing tenant and actor records", () => {
 
     const result = runSqliteMigrations(database, SQLITE_MIGRATIONS);
     assert.equal(result.status, "ready");
-    assert.equal(result.currentVersion, 13);
-    assert.equal(result.appliedCount, 3);
+    assert.equal(result.currentVersion, SQLITE_MIGRATIONS.at(-1).version);
+    assert.equal(result.appliedCount, SQLITE_MIGRATIONS.length - 10);
 
     assert.equal(
       database.prepare(
@@ -857,7 +857,7 @@ test("authorization migration is idempotent after successful application", () =>
   withDatabase((database) => {
     const result = runSqliteMigrations(database, SQLITE_MIGRATIONS);
     assert.equal(result.status, "ready");
-    assert.equal(result.currentVersion, 13);
+    assert.equal(result.currentVersion, SQLITE_MIGRATIONS.at(-1).version);
     assert.equal(result.appliedCount, 0);
   });
 });

@@ -52,7 +52,7 @@ test("v13 preserves the identity, tenant, platform, service, and revision schema
       "SELECT version FROM uep_schema_migrations ORDER BY version DESC LIMIT 1"
     ).get();
 
-    assert.equal(result.version, 13);
+    assert.equal(result.version, SQLITE_MIGRATIONS.at(-1).version);
 
     for (const table of [
       "tenants",
@@ -108,8 +108,8 @@ test("v6 database upgrade backfills authority revisions for existing tenants", (
       SQLITE_MIGRATIONS
     );
 
-    assert.equal(result.currentVersion, 13);
-    assert.equal(result.appliedCount, 7);
+    assert.equal(result.currentVersion, SQLITE_MIGRATIONS.at(-1).version);
+    assert.equal(result.appliedCount, SQLITE_MIGRATIONS.length - 6);
 
     const revisions = database.prepare(`
       SELECT tenant_id, revision, updated_at

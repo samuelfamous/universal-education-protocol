@@ -1966,4 +1966,134 @@ END;
       END;
     `
   })
+  ,
+  Object.freeze({
+    version: 14,
+    name: "create_authority_signing_key_lifecycle",
+    sql: `
+      CREATE TABLE authority_signing_keys (
+        key_id TEXT PRIMARY KEY
+          CHECK (length(trim(key_id)) > 0),
+        authority_ref TEXT NOT NULL
+          CHECK (length(trim(authority_ref)) > 0),
+        owner_actor_ref TEXT NOT NULL
+          CHECK (length(trim(owner_actor_ref)) > 0),
+        key_role TEXT NOT NULL
+          CHECK (key_role IN (
+            'policy_publication',
+            'policy_approval',
+            'revocation_attestation',
+            'decision_authority',
+            'service_identity'
+          )),
+        scope_type TEXT NOT NULL
+          CHECK (scope_type IN ('tenant', 'institution', 'platform_system')),
+        tenant_id TEXT NOT NULL
+          CHECK (length(trim(tenant_id)) > 0),
+        institution_id TEXT,
+        platform_system_scope TEXT,
+        algorithm TEXT NOT NULL
+          CHECK (algorithm IN ('RS256', 'ES256', 'EdDSA')),
+        public_jwk_json TEXT NOT NULL
+          CHECK (
+            length(trim(public_jwk_json)) > 0
+            AND instr(public_jwk_json, 'PRIVATE KEY') = 0
+            AND instr(public_jwk_json, '"d"') = 0
+            AND instr(public_jwk_json, '"p"') = 0
+            AND instr(public_jwk_json, '"q"') = 0
+            AND instr(public_jwk_json, '"dp"') = 0
+            AND instr(public_jwk_json, '"dq"') = 0
+            AND instr(public_jwk_json, '"qi"') = 0
+            AND instr(public_jwk_json, '"oth"') = 0
+            AND instr(public_jwk_json, '"k"') = 0
+          ),
+        public_key_thumbprint TEXT NOT NULL
+          CHECK (length(trim(public_key_thumbprint)) > 0),
+        status TEXT NOT NULL DEFAULT 'pending'
+          CHECK (status IN (
+            'pending',
+            'active',
+            'rotated',
+            'suspended',
+            'retired',
+            'revoked'
+          )),
+        compromise_revoked INTEGER NOT NULL DEFAULT 0
+          CHECK (compromise_revoked IN (0, 1)),
+        valid_from TEXT NOT NULL,
+        valid_until TEXT NOT NULL,
+        registered_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        CHECK (valid_until > valid_from),
+        CHECK (
+          (scope_type = 'tenant'
+            AND institution_id IS NULL
+            AND platform_system_scope IS NULL)
+          OR
+          (scope_type = 'institution'
+            AND institution_id IS NOT NULL
+            AND length(trim(institution_id)) > 0
+            AND platform_system_scope IS NULL)
+          OR
+          (scope_type = 'platform_system'
+            AND institution_id IS NULL
+            AND platform_system_scope IS NOT NULL
+            AND length(trim(platform_system_scope)) > 0)
+        )
+      );
+
+      CREATE INDEX authority_signing_keys_authority_idx
+        ON authority_signing_keys(tenant_id, authority_ref, key_role, status);
+
+      CREATE TABLE authority_signing_key_events (
+        event_ref TEXT PRIMARY KEY
+          CHECK (length(trim(event_ref)) > 0),
+        key_id TEXT NOT NULL
+          REFERENCES authority_signing_keys(key_id),
+        event_type TEXT NOT NULL
+          CHECK (event_type IN (
+            'registered',
+            'activated',
+            'rotated',
+            'suspended',
+            'reinstated',
+            'retired',
+            'revoked',
+            'compromise_revoked'
+          )),
+        from_status TEXT,
+        to_status TEXT NOT NULL
+          CHECK (to_status IN (
+            'pending',
+            'active',
+            'rotated',
+            'suspended',
+            'retired',
+            'revoked'
+          )),
+        actor_ref TEXT NOT NULL
+          CHECK (length(trim(actor_ref)) > 0),
+        authority_ref TEXT NOT NULL
+          CHECK (length(trim(authority_ref)) > 0),
+        reason TEXT NOT NULL
+          CHECK (length(trim(reason)) > 0),
+        occurred_at TEXT NOT NULL
+      );
+
+      CREATE INDEX authority_signing_key_events_key_idx
+        ON authority_signing_key_events(key_id, occurred_at);
+
+      CREATE TRIGGER authority_signing_key_events_no_update
+      BEFORE UPDATE ON authority_signing_key_events
+      BEGIN
+        SELECT RAISE(ABORT, 'authority signing key audit events are append-only');
+      END;
+
+      CREATE TRIGGER authority_signing_key_events_no_delete
+      BEFORE DELETE ON authority_signing_key_events
+      BEGIN
+        SELECT RAISE(ABORT, 'authority signing key audit events are append-only');
+      END;
+    `
+  })
 ]);

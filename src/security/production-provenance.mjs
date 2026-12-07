@@ -9,6 +9,8 @@ export const PROVENANCE_KIND = Object.freeze({
   EVENT_LEDGER_REPOSITORY: "event_ledger_repository",
   IDENTITY_AUTHORITY_REPOSITORY: "identity_authority_repository",
   POLICY_AUTHORITY_REPOSITORY: "policy_authority_repository",
+  KEY_LIFECYCLE_LIFECYCLE: "key_lifecycle_lifecycle",
+  KEY_LIFECYCLE_REPOSITORY: "key_lifecycle_repository",
   OIDC_AUTHENTICATOR: "oidc_authenticator",
   POLICY_AUTHORITY_RESOLVER: "policy_authority_resolver",
   POLICY_AUTHORITY_VERIFIER: "policy_authority_verifier",
