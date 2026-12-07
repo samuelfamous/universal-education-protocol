@@ -1,3 +1,4 @@
+import { PROVENANCE_KIND, registerProductionProvenance } from "../security/production-provenance.mjs";
 import { createDatabaseConfig } from "./database-config.mjs";
 import { openSqliteDatabase } from "./sqlite-connection.mjs";
 import { runSqliteMigrations } from "./sqlite-migration-runner.mjs";
@@ -174,10 +175,16 @@ export function createDatabaseLifecycle({
     return closePromise;
   }
 
-  return Object.freeze({
+  const lifecycle = Object.freeze({
     start,
     close,
     getDatabase: requireReady,
     getState: snapshot
+  });
+
+  return registerProductionProvenance(lifecycle, {
+    kind: PROVENANCE_KIND.DATABASE_LIFECYCLE,
+    sourceModule: "src/persistence/database-lifecycle.mjs",
+    ownerToken: lifecycle
   });
 }
