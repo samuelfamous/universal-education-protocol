@@ -2096,4 +2096,25 @@ END;
       END;
     `
   })
+  ,
+  Object.freeze({
+    version: 15,
+    name: "create_governance_signed_envelopes",
+    sql: `
+      CREATE TABLE governance_signed_envelopes (
+        envelope_ref TEXT PRIMARY KEY CHECK (length(trim(envelope_ref)) > 0),
+        artifact_type TEXT NOT NULL CHECK (artifact_type IN ('policy_publication', 'policy_approval', 'policy_revocation', 'decision_evidence', 'decision_revocation')),
+        target_ref TEXT NOT NULL CHECK (length(trim(target_ref)) > 0),
+        tenant_id TEXT NOT NULL CHECK (length(trim(tenant_id)) > 0),
+        authority_ref TEXT NOT NULL CHECK (length(trim(authority_ref)) > 0),
+        key_id TEXT NOT NULL REFERENCES authority_signing_keys(key_id),
+        envelope_json TEXT NOT NULL CHECK (length(trim(envelope_json)) > 0),
+        recorded_at TEXT NOT NULL,
+        UNIQUE (tenant_id, artifact_type, target_ref)
+      );
+      CREATE INDEX governance_signed_envelopes_lookup_idx ON governance_signed_envelopes(tenant_id, artifact_type, target_ref);
+      CREATE TRIGGER governance_signed_envelopes_no_update BEFORE UPDATE ON governance_signed_envelopes BEGIN SELECT RAISE(ABORT, 'governance signed envelopes are append-only'); END;
+      CREATE TRIGGER governance_signed_envelopes_no_delete BEFORE DELETE ON governance_signed_envelopes BEGIN SELECT RAISE(ABORT, 'governance signed envelopes are append-only'); END;
+    `
+  })
 ]);

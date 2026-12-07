@@ -23,6 +23,8 @@ export const CRYPTO_TRUST_FAILURE = Object.freeze({
   SIGNATURE_INVALID: "signature_verification_failed",
   TRUST_PROVIDER_UNAVAILABLE: "trust_provider_unavailable",
   GOVERNANCE_QUORUM_UNSATISFIED: "governance_quorum_unsatisfied",
+  GOVERNANCE_REJECTION_PRESENT: "governance_rejection_present",
+  SEPARATION_OF_DUTIES_VIOLATED: "separation_of_duties_violated",
   SERVICE_OWNER_UNVERIFIED: "service_owner_unverified"
 });
 
@@ -267,7 +269,7 @@ export async function verifySignedPolicyApprovals({
     if (
       !payload ||
       payload.policy_version_ref !== policyVersion.policy_version_ref ||
-      payload.decision !== "approved" ||
+      !["approved", "rejected"].includes(payload.decision) ||
       !nonEmptyString(payload.approval_ref) ||
       !nonEmptyString(payload.reviewer_actor_ref)
     ) {
@@ -276,6 +278,17 @@ export async function verifySignedPolicyApprovals({
 
     if (sigResult.owner_actor_ref !== payload.reviewer_actor_ref) {
       return fail(CRYPTO_TRUST_FAILURE.KEY_OWNERSHIP_MISMATCH);
+    }
+
+    if (
+      nonEmptyString(policyVersion.created_by_actor_ref) &&
+      payload.reviewer_actor_ref === policyVersion.created_by_actor_ref
+    ) {
+      return fail(CRYPTO_TRUST_FAILURE.SEPARATION_OF_DUTIES_VIOLATED);
+    }
+
+    if (payload.decision === "rejected") {
+      return fail(CRYPTO_TRUST_FAILURE.GOVERNANCE_REJECTION_PRESENT);
     }
 
     verifiedReviewers.add(payload.reviewer_actor_ref);
@@ -379,6 +392,7 @@ export async function verifySignedServiceIdentity({
 export function createCryptographicAuthorityVerifiers({
   authority,
   keyRepository,
+  resolvePolicyKey: resolvePolicyKeyImpl,
   resolvePublicationEnvelope,
   resolveApprovalEnvelopes,
   resolvePolicyRevocationEnvelope,
@@ -397,12 +411,89 @@ export function createCryptographicAuthorityVerifiers({
   const sourceModule = "src/security/cryptographic-trust-verifier.mjs";
   const reg = (name, fn) => registerSecurityVerifier(fn, { name, authority, sourceModule });
 
+  const defaultResolvePublicationEnvelope = async ({ publicationEvent, policySet }) => {
+    const rec = keyRepository.getSignedGovernanceEnvelope({
+      tenantId: policySet.tenant_id,
+      artifactType: "policy_publication",
+      targetRef: publicationEvent.publication_event_ref
+    });
+    return rec?.envelope ?? null;
+  };
+
+  const defaultResolveApprovalEnvelopes = async ({ approvals, policySet }) => {
+    return approvals.map((approval) => {
+      const rec = keyRepository.getSignedGovernanceEnvelope({
+        tenantId: policySet.tenant_id,
+        artifactType: "policy_approval",
+        targetRef: approval.approval_ref
+      });
+      return rec?.envelope ?? null;
+    });
+  };
+
+  const defaultResolvePolicyRevocationEnvelope = async ({ policySet, policyVersion }) => {
+    const rec = keyRepository.getSignedGovernanceEnvelope({
+      tenantId: policySet.tenant_id,
+      artifactType: "policy_revocation",
+      targetRef: policyVersion.policy_version_ref
+    });
+    return rec?.envelope ?? null;
+  };
+
+  const defaultResolveDecisionEnvelope = async (evidence) => {
+    const tenantId = evidence.tenant_scope ?? evidence.tenant_id;
+    const rec = keyRepository.getSignedGovernanceEnvelope({
+      tenantId,
+      artifactType: "decision_evidence",
+      targetRef: evidence.decision_id
+    });
+    return rec?.envelope ?? null;
+  };
+
+  const defaultResolveDecisionRevocationEnvelope = async (evidence) => {
+    const tenantId = evidence.tenant_scope ?? evidence.tenant_id;
+    const rec = keyRepository.getSignedGovernanceEnvelope({
+      tenantId,
+      artifactType: "decision_revocation",
+      targetRef: evidence.decision_id
+    });
+    return rec?.envelope ?? null;
+  };
+
+  const defaultResolveScope = async (evidence) => {
+    const tenantId = evidence.tenant_scope ?? evidence.tenant_id;
+    const institutionId = evidence.resource_owner_institution_scope ?? evidence.institution_scope ?? null;
+    if (nonEmptyString(institutionId)) {
+      return { tenantId, scopeType: "institution", institutionId, platformSystemScope: null };
+    }
+    return {
+      tenantId,
+      scopeType: "platform_system",
+      institutionId: null,
+      platformSystemScope: evidence.platform_system_scope ?? "default"
+    };
+  };
+
+  const pubEnvResolver = resolvePublicationEnvelope ?? defaultResolvePublicationEnvelope;
+  const appEnvResolver = resolveApprovalEnvelopes ?? defaultResolveApprovalEnvelopes;
+  const polRevocResolver = resolvePolicyRevocationEnvelope ?? defaultResolvePolicyRevocationEnvelope;
+  const decEnvResolver = resolveDecisionEnvelope ?? defaultResolveDecisionEnvelope;
+  const decRevocResolver = resolveDecisionRevocationEnvelope ?? defaultResolveDecisionRevocationEnvelope;
+  const scopeResolver = resolveScope ?? defaultResolveScope;
+
+  const resolvePolicyKey = reg("resolvePolicyKey", async (input) => {
+    if (typeof resolvePolicyKeyImpl === "function") {
+      return resolvePolicyKeyImpl(input);
+    }
+    return input?.policyKey ?? "default-institution-submission-policy";
+  });
+
   const verifyPublicationEvent = reg("verifyPublicationEvent", async (input) => {
     const { publicationEvents, policySet } = input ?? {};
     const latest = Array.isArray(publicationEvents) ? publicationEvents.at(-1) : null;
     if (!latest || !policySet) return { verified: false };
 
-    const envelope = await resolvePublicationEnvelope({ publicationEvent: latest, policySet });
+    const envelope = await pubEnvResolver({ publicationEvent: latest, policySet });
     const res = await verifySignedPolicyPublication({
       publicationEnvelope: envelope,
       policySet,
@@ -431,7 +522,7 @@ export function createCryptographicAuthorityVerifiers({
       return { verified: false, approved: false };
     }
 
-    const envelopes = await resolveApprovalEnvelopes({ approvals, policySet, policyVersion });
+    const envelopes = await appEnvResolver({ approvals, policySet, policyVersion });
     const res = await verifySignedPolicyApprovals({
       approvalEnvelopes: envelopes,
       policySet,
@@ -463,7 +554,7 @@ export function createCryptographicAuthorityVerifiers({
     if (!policySet || !policyVersion) return { verified: false, revoked: false };
 
     const expectedScope = scopeFromPolicySet(policySet);
-    const envelope = await resolvePolicyRevocationEnvelope({ policySet, policyVersion });
+    const envelope = await polRevocResolver({ policySet, policyVersion });
     const res = await verifySignedRevocationAssertion({
       revocationEnvelope: envelope,
       expectedTargetRef: policyVersion.policy_version_ref,
@@ -477,8 +568,8 @@ export function createCryptographicAuthorityVerifiers({
 
   const verifyAuthenticity = reg("verifyAuthenticity", async (evidence) => {
     if (!evidence || typeof evidence !== "object") return false;
-    const expectedScope = await resolveScope(evidence);
-    const envelope = await resolveDecisionEnvelope(evidence);
+    const expectedScope = await scopeResolver(evidence);
+    const envelope = await decEnvResolver(evidence);
     const res = await verifySignedDecisionEvidence({
       decisionEnvelope: envelope,
       expectedScope,
@@ -490,8 +581,8 @@ export function createCryptographicAuthorityVerifiers({
 
   const checkRevocation = reg("checkRevocation", async (evidence) => {
     if (!evidence || typeof evidence !== "object") return { verified: false, revoked: false };
-    const expectedScope = await resolveScope(evidence);
-    const envelope = await resolveDecisionRevocationEnvelope(evidence);
+    const expectedScope = await scopeResolver(evidence);
+    const envelope = await decRevocResolver(evidence);
     const res = await verifySignedRevocationAssertion({
       revocationEnvelope: envelope,
       expectedTargetRef: evidence.decision_id,
@@ -504,6 +595,7 @@ export function createCryptographicAuthorityVerifiers({
   });
 
   return Object.freeze({
+    resolvePolicyKey,
     verifyPublicationEvent,
     verifyApprovals,
     checkPolicyRevocation,

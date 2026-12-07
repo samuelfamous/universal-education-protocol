@@ -335,15 +335,84 @@ export function createSqliteKeyLifecycleRepository(database) {
     });
   }
 
+  const insertEnvelopeStmt = database.prepare(`
+    INSERT INTO governance_signed_envelopes (
+      envelope_ref, artifact_type, target_ref, tenant_id,
+      authority_ref, key_id, envelope_json, recorded_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const selectEnvelopeStmt = database.prepare(`
+    SELECT * FROM governance_signed_envelopes
+    WHERE tenant_id = ? AND artifact_type = ? AND target_ref = ?
+  `);
+
+  function recordSignedGovernanceEnvelope({
+    envelopeRef,
+    artifactType,
+    targetRef,
+    tenantId,
+    envelope,
+    recordedAt
+  }) {
+    if (
+      !nonEmptyString(envelopeRef) ||
+      !nonEmptyString(artifactType) ||
+      !nonEmptyString(targetRef) ||
+      !nonEmptyString(tenantId) ||
+      !envelope ||
+      typeof envelope !== "object" ||
+      !nonEmptyString(envelope.key_id) ||
+      !nonEmptyString(envelope.authority_ref) ||
+      !nonEmptyString(recordedAt)
+    ) {
+      throw new TypeError("Valid signed governance envelope metadata is required");
+    }
+
+    insertEnvelopeStmt.run(
+      envelopeRef,
+      artifactType,
+      targetRef,
+      tenantId,
+      envelope.authority_ref,
+      envelope.key_id,
+      JSON.stringify(envelope),
+      recordedAt
+    );
+
+    return getSignedGovernanceEnvelope({ tenantId, artifactType, targetRef });
+  }
+
+  function getSignedGovernanceEnvelope({ tenantId, artifactType, targetRef }) {
+    if (!nonEmptyString(tenantId) || !nonEmptyString(artifactType) || !nonEmptyString(targetRef)) {
+      return null;
+    }
+    const row = selectEnvelopeStmt.get(tenantId, artifactType, targetRef);
+    if (!row) return null;
+    return deepFreeze({
+      envelope_ref: row.envelope_ref,
+      artifact_type: row.artifact_type,
+      target_ref: row.target_ref,
+      tenant_id: row.tenant_id,
+      authority_ref: row.authority_ref,
+      key_id: row.key_id,
+      envelope: JSON.parse(row.envelope_json),
+      recorded_at: row.recorded_at
+    });
+  }
+
   return registerProductionProvenance(Object.freeze({
     getSigningKey,
     listSigningKeysByAuthority,
     listKeyLifecycleEvents,
     registerSigningKey,
     transitionSigningKey,
-    rotateSigningKey
+    rotateSigningKey,
+    recordSignedGovernanceEnvelope,
+    getSignedGovernanceEnvelope
   }), {
     kind: PROVENANCE_KIND.KEY_LIFECYCLE_REPOSITORY,
-    sourceModule: "src/persistence/sqlite-key-lifecycle.mjs"
+    sourceModule: "src/persistence/sqlite-key-lifecycle.mjs",
+    ownerToken: database
   });
 }
