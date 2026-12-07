@@ -1,5 +1,7 @@
 import { createRuntimeBootstrap } from "./bootstrap.mjs";
 import { createRuntimeConfig } from "./runtime-config.mjs";
+import { createDeploymentConfig } from "./production-config.mjs";
+import { sanitizeDiagnosticMessage } from "../security/diagnostic-sanitizer.mjs";
 import { createRuntimeReadiness } from "./runtime-readiness.mjs";
 import { createApplicationComposition } from "./application-composition.mjs";
 import { createDatabaseLifecycle } from "../persistence/database-lifecycle.mjs";
@@ -60,7 +62,19 @@ export function createServerRuntime({
     throw new TypeError("applicationCompositionFactory must be a function");
   }
 
-  const runtimeConfig = config ?? createRuntimeConfig(env);
+  const rawNodeEnv = config?.nodeEnv ?? env?.NODE_ENV;
+  if (rawNodeEnv === "production" && applicationCompositionOptions === null) {
+    const err = new TypeError(
+      "Production runtime requires explicit applicationCompositionOptions with complete security dependencies."
+    );
+    err.code = "missing_configuration";
+    throw err;
+  }
+
+  const deploymentConfig = config === undefined
+    ? createDeploymentConfig(env, { cwd })
+    : Object.freeze({ runtime: config, database: null, oidc: null });
+  const runtimeConfig = deploymentConfig.runtime;
   const isProduction = runtimeConfig.nodeEnv === "production";
   const enforceProvenance = strictProvenance ?? isProduction;
 
@@ -202,7 +216,7 @@ export function createServerRuntime({
           category,
           code: category,
           name: error?.name ?? "Error",
-          message: `Application composition failed: ${category}`
+          message: sanitizeDiagnosticMessage(`Application composition failed: ${category}`)
         });
 
         try {

@@ -51,11 +51,22 @@ export function createDatabaseConfig(
     throw new TypeError("Database working directory must be a non-empty string");
   }
 
+  const isProduction = env.NODE_ENV === "production";
+  const explicitPath = env.DATABASE_PATH;
+
+  if (isProduction && (explicitPath === undefined || explicitPath === "")) {
+    throw new TypeError("DATABASE_PATH must be explicitly configured in production");
+  }
+
   const configuredPath = readString(
     env,
     "DATABASE_PATH",
     DEFAULT_DATABASE_PATH
   );
+
+  if (isProduction && configuredPath === ":memory:") {
+    throw new TypeError("DATABASE_PATH cannot be :memory: in production");
+  }
 
   const databasePath = configuredPath === ":memory:"
     ? configuredPath
