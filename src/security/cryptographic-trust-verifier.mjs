@@ -22,6 +22,8 @@ export const CRYPTO_TRUST_FAILURE = Object.freeze({
   KEY_COMPROMISED: "key_compromised",
   SIGNATURE_INVALID: "signature_verification_failed",
   TRUST_PROVIDER_UNAVAILABLE: "trust_provider_unavailable",
+  PUBLICATION_EVENT_MISMATCH: "publication_event_mismatch",
+  GOVERNANCE_AUTHORITY_MISMATCH: "governance_authority_mismatch",
   GOVERNANCE_QUORUM_UNSATISFIED: "governance_quorum_unsatisfied",
   GOVERNANCE_REJECTION_PRESENT: "governance_rejection_present",
   SEPARATION_OF_DUTIES_VIOLATED: "separation_of_duties_violated",
@@ -74,6 +76,7 @@ export async function verifySignedArtifact({
   envelope,
   expectedRole,
   expectedScope,
+  expectedAuthorityRef = null,
   keyRepository,
   now = () => new Date(),
   historicalVerification = false
@@ -115,6 +118,9 @@ export async function verifySignedArtifact({
 
   if (!keyRecord) return fail(CRYPTO_TRUST_FAILURE.UNKNOWN_KEY);
   if (keyRecord.authority_ref !== envelope.authority_ref) return fail(CRYPTO_TRUST_FAILURE.KEY_OWNERSHIP_MISMATCH);
+  if (nonEmptyString(expectedAuthorityRef) && keyRecord.authority_ref !== expectedAuthorityRef) {
+    return fail(CRYPTO_TRUST_FAILURE.GOVERNANCE_AUTHORITY_MISMATCH);
+  }
   if (keyRecord.key_role !== expectedRole) return fail(CRYPTO_TRUST_FAILURE.KEY_ROLE_MISMATCH);
   if (keyRecord.algorithm !== envelope.algorithm) return fail(CRYPTO_TRUST_FAILURE.UNSUPPORTED_ALGORITHM);
   if (!matchesKeyScope(keyRecord, expectedScope)) return fail(CRYPTO_TRUST_FAILURE.KEY_SCOPE_MISMATCH);
@@ -209,16 +215,23 @@ function scopeFromPolicySet(policySet) {
 
 export async function verifySignedPolicyPublication({
   publicationEnvelope,
+  expectedPublicationEvent = null,
   policySet,
+  expectedAuthorityRef = null,
   keyRepository,
   now = () => new Date(),
   historicalVerification = true
 } = {}) {
   const expectedScope = scopeFromPolicySet(policySet);
+  const governingAuthorityRef =
+    expectedAuthorityRef ??
+    (nonEmptyString(policySet?.authority_ref) ? policySet.authority_ref : null);
+
   const sigResult = await verifySignedArtifact({
     envelope: publicationEnvelope,
     expectedRole: KEY_ROLES.POLICY_PUBLICATION,
     expectedScope,
+    expectedAuthorityRef: governingAuthorityRef,
     keyRepository,
     now,
     historicalVerification
@@ -226,8 +239,30 @@ export async function verifySignedPolicyPublication({
   if (!sigResult.verified) return sigResult;
 
   const payload = publicationEnvelope.payload;
-  if (!payload || payload.policy_set_ref !== policySet.policy_set_ref || payload.tenant_id !== policySet.tenant_id) {
+  if (
+    !payload ||
+    !nonEmptyString(payload.publication_event_ref) ||
+    !nonEmptyString(payload.policy_version_ref) ||
+    payload.policy_set_ref !== policySet.policy_set_ref ||
+    payload.tenant_id !== policySet.tenant_id
+  ) {
     return fail(CRYPTO_TRUST_FAILURE.KEY_SCOPE_MISMATCH);
+  }
+
+  if (expectedPublicationEvent) {
+    if (
+      typeof expectedPublicationEvent !== "object" ||
+      payload.publication_event_ref !== expectedPublicationEvent.publication_event_ref ||
+      payload.policy_version_ref !== expectedPublicationEvent.policy_version_ref ||
+      (nonEmptyString(expectedPublicationEvent.policy_set_ref) &&
+        payload.policy_set_ref !== expectedPublicationEvent.policy_set_ref) ||
+      (nonEmptyString(expectedPublicationEvent.tenant_id) &&
+        payload.tenant_id !== expectedPublicationEvent.tenant_id) ||
+      (nonEmptyString(expectedPublicationEvent.authority_ref) &&
+        sigResult.authority_ref !== expectedPublicationEvent.authority_ref)
+    ) {
+      return fail(CRYPTO_TRUST_FAILURE.PUBLICATION_EVENT_MISMATCH);
+    }
   }
 
   return deepFreeze({
@@ -241,6 +276,7 @@ export async function verifySignedPolicyApprovals({
   approvalEnvelopes,
   policySet,
   policyVersion,
+  expectedAuthorityRef = null,
   requiredQuorum = 1,
   keyRepository,
   now = () => new Date(),
@@ -251,6 +287,14 @@ export async function verifySignedPolicyApprovals({
   }
 
   const expectedScope = scopeFromPolicySet(policySet);
+  const governingAuthorityRef =
+    expectedAuthorityRef ??
+    (nonEmptyString(policyVersion?.authority_ref)
+      ? policyVersion.authority_ref
+      : nonEmptyString(policySet?.authority_ref)
+        ? policySet.authority_ref
+        : null);
+
   const verifiedReviewers = new Set();
   const verifiedApprovalRefs = [];
 
@@ -259,6 +303,7 @@ export async function verifySignedPolicyApprovals({
       envelope,
       expectedRole: KEY_ROLES.POLICY_APPROVAL,
       expectedScope,
+      expectedAuthorityRef: governingAuthorityRef,
       keyRepository,
       now,
       historicalVerification
@@ -312,6 +357,7 @@ export async function verifySignedRevocationAssertion({
   revocationEnvelope,
   expectedTargetRef,
   expectedScope,
+  expectedAuthorityRef = null,
   keyRepository,
   now = () => new Date()
 } = {}) {
@@ -319,6 +365,7 @@ export async function verifySignedRevocationAssertion({
     envelope: revocationEnvelope,
     expectedRole: KEY_ROLES.REVOCATION_ATTESTATION,
     expectedScope,
+    expectedAuthorityRef,
     keyRepository,
     now,
     historicalVerification: false
@@ -342,6 +389,7 @@ export async function verifySignedRevocationAssertion({
 export async function verifySignedDecisionEvidence({
   decisionEnvelope,
   expectedScope,
+  expectedAuthorityRef = null,
   keyRepository,
   now = () => new Date()
 } = {}) {
@@ -349,6 +397,7 @@ export async function verifySignedDecisionEvidence({
     envelope: decisionEnvelope,
     expectedRole: KEY_ROLES.DECISION_AUTHORITY,
     expectedScope,
+    expectedAuthorityRef,
     keyRepository,
     now,
     historicalVerification: false
@@ -358,6 +407,7 @@ export async function verifySignedDecisionEvidence({
 export async function verifySignedServiceIdentity({
   serviceIdentityEnvelope,
   expectedScope,
+  expectedAuthorityRef = null,
   keyRepository,
   now = () => new Date()
 } = {}) {
@@ -365,6 +415,7 @@ export async function verifySignedServiceIdentity({
     envelope: serviceIdentityEnvelope,
     expectedRole: KEY_ROLES.SERVICE_IDENTITY,
     expectedScope,
+    expectedAuthorityRef,
     keyRepository,
     now,
     historicalVerification: false
@@ -496,6 +547,7 @@ export function createCryptographicAuthorityVerifiers({
     const envelope = await pubEnvResolver({ publicationEvent: latest, policySet });
     const res = await verifySignedPolicyPublication({
       publicationEnvelope: envelope,
+      expectedPublicationEvent: latest,
       policySet,
       keyRepository,
       now,

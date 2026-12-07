@@ -21,6 +21,14 @@ export const KEY_STATUS = Object.freeze({
 
 export const ALLOWED_KEY_ALGORITHMS = Object.freeze(["RS256", "ES256", "EdDSA"]);
 
+const ARTIFACT_TYPE_REQUIRED_ROLE = Object.freeze({
+  policy_publication: KEY_ROLES.POLICY_PUBLICATION,
+  policy_approval: KEY_ROLES.POLICY_APPROVAL,
+  policy_revocation: KEY_ROLES.REVOCATION_ATTESTATION,
+  decision_evidence: KEY_ROLES.DECISION_AUTHORITY,
+  decision_revocation: KEY_ROLES.REVOCATION_ATTESTATION
+});
+
 const FORBIDDEN_PRIVATE_JWK_FIELDS = Object.freeze(["d", "p", "q", "dp", "dq", "qi", "oth", "k"]);
 
 const ALLOWED_TRANSITIONS = Object.freeze({
@@ -36,6 +44,17 @@ function nonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+function parseStrictUtcTimestamp(value, label = "timestamp") {
+  if (!nonEmptyString(value) || !value.endsWith("Z")) {
+    throw new TypeError(`${label} must be an ISO-8601 UTC timestamp ending in Z`);
+  }
+  const ts = Date.parse(value);
+  if (!Number.isFinite(ts)) {
+    throw new TypeError(`${label} must be a valid ISO-8601 UTC date`);
+  }
+  return ts;
+}
+
 function deepFreeze(value) {
   if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
     return value;
@@ -46,7 +65,7 @@ function deepFreeze(value) {
   return Object.freeze(value);
 }
 
-export function assertPublicJwkOnly(publicJwk) {
+export function assertPublicJwkOnly(publicJwk, expectedAlgorithm = null) {
   if (publicJwk === null || typeof publicJwk !== "object" || Array.isArray(publicJwk)) {
     throw new TypeError("publicJwk must be a JWK object");
   }
@@ -62,13 +81,45 @@ export function assertPublicJwkOnly(publicJwk) {
   if (!nonEmptyString(publicJwk.kty)) {
     throw new TypeError("publicJwk must declare a valid kty");
   }
+  if (publicJwk.kty === "OKP") {
+    if (publicJwk.crv !== "Ed25519" || !nonEmptyString(publicJwk.x)) {
+      throw new TypeError("OKP publicJwk must specify crv Ed25519 and x");
+    }
+    if (expectedAlgorithm && expectedAlgorithm !== "EdDSA") {
+      throw new TypeError(`OKP Ed25519 JWK is incompatible with algorithm ${expectedAlgorithm}`);
+    }
+  } else if (publicJwk.kty === "EC") {
+    if (publicJwk.crv !== "P-256" || !nonEmptyString(publicJwk.x) || !nonEmptyString(publicJwk.y)) {
+      throw new TypeError("EC publicJwk must specify crv P-256, x, and y");
+    }
+    if (expectedAlgorithm && expectedAlgorithm !== "ES256") {
+      throw new TypeError(`EC P-256 JWK is incompatible with algorithm ${expectedAlgorithm}`);
+    }
+  } else if (publicJwk.kty === "RSA") {
+    if (!nonEmptyString(publicJwk.n) || !nonEmptyString(publicJwk.e)) {
+      throw new TypeError("RSA publicJwk must specify n and e");
+    }
+    if (expectedAlgorithm && expectedAlgorithm !== "RS256") {
+      throw new TypeError(`RSA JWK is incompatible with algorithm ${expectedAlgorithm}`);
+    }
+  } else {
+    throw new TypeError(`Unsupported JWK key type: ${publicJwk.kty}`);
+  }
 }
 
 export function computePublicJwkThumbprint(publicJwk) {
   assertPublicJwkOnly(publicJwk);
-  const canonical = canonicalize(publicJwk);
+  let rfc7638Members;
+  if (publicJwk.kty === "OKP") {
+    rfc7638Members = { crv: publicJwk.crv, kty: publicJwk.kty, x: publicJwk.x };
+  } else if (publicJwk.kty === "EC") {
+    rfc7638Members = { crv: publicJwk.crv, kty: publicJwk.kty, x: publicJwk.x, y: publicJwk.y };
+  } else {
+    rfc7638Members = { e: publicJwk.e, kty: publicJwk.kty, n: publicJwk.n };
+  }
+  const canonical = canonicalize(rfc7638Members);
   if (typeof canonical !== "string") {
-    throw new TypeError("Unable to canonicalize publicJwk");
+    throw new TypeError("Unable to canonicalize RFC 7638 JWK members");
   }
   return `sha256:${createHash("sha256").update(canonical, "utf8").digest("hex")}`;
 }
@@ -149,7 +200,7 @@ export function createSqliteKeyLifecycleRepository(database) {
         compromise_revoked = ?,
         valid_until = COALESCE(?, valid_until),
         updated_at = ?
-    WHERE key_id = ?
+    WHERE key_id = ? AND status = ?
   `);
 
   function getSigningKey(keyId) {
@@ -171,7 +222,7 @@ export function createSqliteKeyLifecycleRepository(database) {
     return deepFreeze(selectEventsStmt.all(keyId).map(mapEventRow));
   }
 
-  function registerSigningKey({
+  function insertKeyAndAuditInCurrentTx({
     keyId,
     authorityRef,
     ownerActorRef,
@@ -188,47 +239,47 @@ export function createSqliteKeyLifecycleRepository(database) {
     reason = "Initial key enrollment",
     occurredAt
   }) {
-    if (!nonEmptyString(keyId) || !nonEmptyString(authorityRef) || !nonEmptyString(ownerActorRef)) {
-      throw new TypeError("keyId, authorityRef, and ownerActorRef are required");
-    }
-    if (!Object.values(KEY_ROLES).includes(keyRole)) {
-      throw new TypeError(`Unsupported keyRole: ${keyRole}`);
-    }
-    if (!ALLOWED_KEY_ALGORITHMS.includes(algorithm)) {
-      throw new TypeError(`Unsupported key algorithm: ${algorithm}`);
-    }
-    if (!nonEmptyString(tenantId) || !nonEmptyString(actorRef) || !nonEmptyString(occurredAt)) {
-      throw new TypeError("tenantId, actorRef, and occurredAt are required");
+    if (
+      !nonEmptyString(keyId) ||
+      !nonEmptyString(authorityRef) ||
+      !nonEmptyString(ownerActorRef) ||
+      !Object.values(KEY_ROLES).includes(keyRole) ||
+      !["tenant", "institution", "platform_system"].includes(scopeType) ||
+      !nonEmptyString(tenantId) ||
+      !ALLOWED_KEY_ALGORITHMS.includes(algorithm) ||
+      !nonEmptyString(actorRef) ||
+      !nonEmptyString(reason)
+    ) {
+      throw new TypeError("Valid signing key registration metadata is required");
     }
 
-    assertPublicJwkOnly(publicJwk);
+    const validFromTs = parseStrictUtcTimestamp(validFrom, "validFrom");
+    const validUntilTs = parseStrictUtcTimestamp(validUntil, "validUntil");
+    parseStrictUtcTimestamp(occurredAt, "occurredAt");
+    if (validUntilTs <= validFromTs) {
+      throw new RangeError("validUntil must be strictly greater than validFrom");
+    }
+
+    assertPublicJwkOnly(publicJwk, algorithm);
     const thumbprint = computePublicJwkThumbprint(publicJwk);
-    const publicJwkJson = JSON.stringify({ ...publicJwk, kid: keyId, alg: algorithm });
+    const publicJwkJson = canonicalize(publicJwk);
 
-    database.exec("BEGIN IMMEDIATE");
-    try {
-      insertKeyStmt.run(
-        keyId, authorityRef, ownerActorRef, keyRole,
-        scopeType, tenantId, institutionId, platformSystemScope,
-        algorithm, publicJwkJson, thumbprint,
-        KEY_STATUS.PENDING, validFrom, validUntil, occurredAt, occurredAt
-      );
-      insertEventStmt.run(
-        `key-evt:${randomUUID()}`, keyId, "registered", null, KEY_STATUS.PENDING,
-        actorRef, authorityRef, reason, occurredAt
-      );
-      database.exec("COMMIT");
-    } catch (error) {
-      database.exec("ROLLBACK");
-      throw error;
-    }
-
-    return getSigningKey(keyId);
+    insertKeyStmt.run(
+      keyId, authorityRef, ownerActorRef, keyRole,
+      scopeType, tenantId, institutionId, platformSystemScope,
+      algorithm, publicJwkJson, thumbprint,
+      KEY_STATUS.PENDING, validFrom, validUntil, occurredAt, occurredAt
+    );
+    insertEventStmt.run(
+      `key-evt:${randomUUID()}`, keyId, "registered", null, KEY_STATUS.PENDING,
+      actorRef, authorityRef, reason, occurredAt
+    );
   }
 
-  function transitionSigningKey({
+  function transitionKeyInCurrentTx({
     keyId,
     targetStatus,
+    expectedCurrentStatus = null,
     actorRef,
     authorityRef,
     reason,
@@ -236,9 +287,20 @@ export function createSqliteKeyLifecycleRepository(database) {
     compromise = false,
     newValidUntil = null
   }) {
+    if (!nonEmptyString(keyId) || !nonEmptyString(actorRef) || !nonEmptyString(authorityRef) || !nonEmptyString(reason)) {
+      throw new TypeError("Valid signing key transition metadata is required");
+    }
+    parseStrictUtcTimestamp(occurredAt, "occurredAt");
+    if (newValidUntil !== null) {
+      parseStrictUtcTimestamp(newValidUntil, "newValidUntil");
+    }
+
     const existing = getSigningKey(keyId);
     if (!existing) {
       throw new Error(`Unknown signing key: ${keyId}`);
+    }
+    if (expectedCurrentStatus !== null && existing.status !== expectedCurrentStatus) {
+      throw new Error(`Concurrent key state conflict for ${keyId}: expected ${expectedCurrentStatus}, found ${existing.status}`);
     }
     if (existing.authority_ref !== authorityRef) {
       throw new Error(`Authority ${authorityRef} does not own key ${keyId}`);
@@ -264,20 +326,46 @@ export function createSqliteKeyLifecycleRepository(database) {
       eventType = "compromise_revoked";
     }
 
+    const updateInfo = updateKeyStatusStmt.run(
+      targetStatus,
+      nextCompromise,
+      newValidUntil,
+      occurredAt,
+      keyId,
+      existing.status
+    );
+    if (!updateInfo || updateInfo.changes !== 1) {
+      throw new Error(`Concurrent modification detected while transitioning key ${keyId}`);
+    }
+
+    insertEventStmt.run(
+      `key-evt:${randomUUID()}`, keyId, eventType, existing.status, targetStatus,
+      actorRef, authorityRef, reason, occurredAt
+    );
+  }
+
+  function registerSigningKey(params) {
     database.exec("BEGIN IMMEDIATE");
     try {
-      updateKeyStatusStmt.run(targetStatus, nextCompromise, newValidUntil, occurredAt, keyId);
-      insertEventStmt.run(
-        `key-evt:${randomUUID()}`, keyId, eventType, existing.status, targetStatus,
-        actorRef, authorityRef, reason, occurredAt
-      );
+      insertKeyAndAuditInCurrentTx(params);
       database.exec("COMMIT");
     } catch (error) {
       database.exec("ROLLBACK");
       throw error;
     }
+    return getSigningKey(params.keyId);
+  }
 
-    return getSigningKey(keyId);
+  function transitionSigningKey(params) {
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      transitionKeyInCurrentTx(params);
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    return getSigningKey(params.keyId);
   }
 
   function rotateSigningKey({
@@ -286,51 +374,67 @@ export function createSqliteKeyLifecycleRepository(database) {
     actorRef,
     authorityRef,
     reason = "Scheduled key rotation",
-    occurredAt
+    occurredAt,
+    beforeCommitHook = null
   }) {
-    const existing = getSigningKey(currentKeyId);
-    if (!existing) {
-      throw new Error(`Unknown signing key: ${currentKeyId}`);
-    }
-    if (existing.authority_ref !== authorityRef) {
-      throw new Error(`Authority ${authorityRef} does not own key ${currentKeyId}`);
-    }
-    if (existing.status !== KEY_STATUS.ACTIVE) {
-      throw new Error(`Only an active key can be rotated (current status: ${existing.status})`);
-    }
-    if (!replacementKey || replacementKey.keyId === currentKeyId) {
+    if (!replacementKey || typeof replacementKey !== "object" || replacementKey.keyId === currentKeyId) {
       throw new TypeError("Replacement key must have a distinct keyId");
     }
 
-    registerSigningKey({
-      ...replacementKey,
-      authorityRef,
-      actorRef,
-      reason: `${reason} (replacement enrollment)`,
-      occurredAt
-    });
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = getSigningKey(currentKeyId);
+      if (!existing) {
+        throw new Error(`Unknown signing key: ${currentKeyId}`);
+      }
+      if (existing.authority_ref !== authorityRef) {
+        throw new Error(`Authority ${authorityRef} does not own key ${currentKeyId}`);
+      }
+      if (existing.status !== KEY_STATUS.ACTIVE) {
+        throw new Error(`Only an active key can be rotated (current status: ${existing.status})`);
+      }
 
-    transitionSigningKey({
-      keyId: replacementKey.keyId,
-      targetStatus: KEY_STATUS.ACTIVE,
-      actorRef,
-      authorityRef,
-      reason: `${reason} (replacement activation)`,
-      occurredAt
-    });
+      insertKeyAndAuditInCurrentTx({
+        ...replacementKey,
+        authorityRef,
+        actorRef,
+        reason: `${reason} (replacement enrollment)`,
+        occurredAt
+      });
 
-    const rotatedPrevious = transitionSigningKey({
-      keyId: currentKeyId,
-      targetStatus: KEY_STATUS.ROTATED,
-      actorRef,
-      authorityRef,
-      reason,
-      occurredAt,
-      newValidUntil: occurredAt
-    });
+      transitionKeyInCurrentTx({
+        keyId: replacementKey.keyId,
+        expectedCurrentStatus: KEY_STATUS.PENDING,
+        targetStatus: KEY_STATUS.ACTIVE,
+        actorRef,
+        authorityRef,
+        reason: `${reason} (replacement activation)`,
+        occurredAt
+      });
+
+      transitionKeyInCurrentTx({
+        keyId: currentKeyId,
+        expectedCurrentStatus: KEY_STATUS.ACTIVE,
+        targetStatus: KEY_STATUS.ROTATED,
+        actorRef,
+        authorityRef,
+        reason,
+        occurredAt,
+        newValidUntil: occurredAt
+      });
+
+      if (typeof beforeCommitHook === "function") {
+        beforeCommitHook();
+      }
+
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
 
     return deepFreeze({
-      previousKey: rotatedPrevious,
+      previousKey: getSigningKey(currentKeyId),
       activeKey: getSigningKey(replacementKey.keyId)
     });
   }
@@ -346,6 +450,56 @@ export function createSqliteKeyLifecycleRepository(database) {
     SELECT * FROM governance_signed_envelopes
     WHERE tenant_id = ? AND artifact_type = ? AND target_ref = ?
   `);
+
+  function validateEnvelopePersistenceIntegrity({
+    artifactType,
+    targetRef,
+    tenantId,
+    envelope
+  }) {
+    const requiredRole = ARTIFACT_TYPE_REQUIRED_ROLE[artifactType];
+    if (!requiredRole) {
+      throw new TypeError(`Unsupported governance artifact type: ${artifactType}`);
+    }
+    if (!envelope.payload || typeof envelope.payload !== "object" || Array.isArray(envelope.payload)) {
+      throw new TypeError("Signed governance envelope must contain an object payload");
+    }
+    if (nonEmptyString(envelope.artifact_type) && envelope.artifact_type !== artifactType) {
+      throw new Error(`Envelope artifact_type "${envelope.artifact_type}" does not match "${artifactType}"`);
+    }
+
+    const keyRecord = getSigningKey(envelope.key_id);
+    if (!keyRecord) {
+      throw new Error(`Unknown signing key referenced by envelope: ${envelope.key_id}`);
+    }
+    if (keyRecord.authority_ref !== envelope.authority_ref) {
+      throw new Error(`Envelope authority_ref "${envelope.authority_ref}" does not match key owner "${keyRecord.authority_ref}"`);
+    }
+    if (keyRecord.tenant_id !== tenantId) {
+      throw new Error(`Signing key tenant "${keyRecord.tenant_id}" does not match record tenant "${tenantId}"`);
+    }
+    if (keyRecord.key_role !== requiredRole) {
+      throw new Error(`Signing key role "${keyRecord.key_role}" cannot sign artifact type "${artifactType}"`);
+    }
+
+    const payload = envelope.payload;
+    if (nonEmptyString(payload.tenant_id) && payload.tenant_id !== tenantId) {
+      throw new Error(`Envelope payload tenant_id "${payload.tenant_id}" does not match "${tenantId}"`);
+    }
+    if (nonEmptyString(payload.tenant_scope) && payload.tenant_scope !== tenantId) {
+      throw new Error(`Envelope payload tenant_scope "${payload.tenant_scope}" does not match "${tenantId}"`);
+    }
+
+    const payloadTargetRef =
+      artifactType === "policy_publication" ? payload.publication_event_ref
+      : artifactType === "policy_approval" ? payload.approval_ref
+      : artifactType === "decision_evidence" ? payload.decision_id
+      : payload.target_ref;
+
+    if (payloadTargetRef !== targetRef) {
+      throw new Error(`Envelope payload target "${payloadTargetRef}" does not match targetRef "${targetRef}"`);
+    }
+  }
 
   function recordSignedGovernanceEnvelope({
     envelopeRef,
@@ -363,11 +517,18 @@ export function createSqliteKeyLifecycleRepository(database) {
       !envelope ||
       typeof envelope !== "object" ||
       !nonEmptyString(envelope.key_id) ||
-      !nonEmptyString(envelope.authority_ref) ||
-      !nonEmptyString(recordedAt)
+      !nonEmptyString(envelope.authority_ref)
     ) {
       throw new TypeError("Valid signed governance envelope metadata is required");
     }
+    parseStrictUtcTimestamp(recordedAt, "recordedAt");
+
+    validateEnvelopePersistenceIntegrity({
+      artifactType,
+      targetRef,
+      tenantId,
+      envelope
+    });
 
     insertEnvelopeStmt.run(
       envelopeRef,

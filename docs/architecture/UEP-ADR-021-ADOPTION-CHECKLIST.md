@@ -1,7 +1,7 @@
 # UEP-ADR-021 Governance Review & Adoption Sign-Off Checklist
 
 **Document Scope:** Formal verification and adoption record for **UEP-ADR-021** (*Production Trust Boundaries, Runtime Assurance, and Recovery Guarantees*).  
-**Baseline Commit:** `4920582` (`827/827` unit/integration tests passing, `14/14` protocol contract tests passing).  
+**Baseline Commit:** `HEAD` (`836/836` unit/integration tests passing, `14/14` protocol contract tests passing).  
 **Governance Principle:** Passing automated contract tests proves deterministic enforcement in code; it **does not** substitute for external institutional authority delegation, identity provider (OIDC/JWKS) custody, or production operational sign-off.
 
 ---
@@ -10,7 +10,7 @@
 
 These controls are verified deterministically via CI and local test execution (`npm test`, `npm run test:protocol`, `npm run verify:deployment`).
 
-- [x] **End-to-End Automated Test Suite (`npm test`):** All **827/827** unit, integration, concurrency, and adversarial tests pass with zero failures.
+- [x] **End-to-End Automated Test Suite (`npm test`):** All **836/836** unit, integration, concurrency, and adversarial tests pass with zero failures.
 - [x] **Protocol Envelope & Schema Conformance (`npm run test:protocol`):** All **14/14** JSON Schema Draft 2020-12 envelope tests pass without conflating structural validity with institutional authorization.
 - [x] **Deployment Reproducibility (`npm run verify:deployment`):** Verified Node.js `22.22.3`, lockfile v3 integrity, clean repository root, and bounded production dependency graph (`canonicalize`, `jose`).
 - [x] **Isolated SQLite Backup & Restore Drill (`restoreSqliteBackup`):**
@@ -21,6 +21,10 @@ These controls are verified deterministically via CI and local test execution (`
 - [x] **Prohibited-Secret & Diagnostic Sanitization Guards:**
   - [x] `parseProductionDeploymentConfig` fails closed when prohibited secret environment variables are present.
   - [x] `sanitizeDiagnosticMessage` and `redactSensitiveValue` strip bearer tokens, JWTs, URL credentials, and query strings from `/health/ready` diagnostics.
+- [x] **Governed Authority Signing Key Lifecycle & Cryptographic Verification:**
+  - [x] `createSigningKeyLifecycleService` enforces authenticated identity, trusted context resolution, tenant authority revision checks, PDP/PEP policy authorization, and single-use multi-approver trust-anchor bootstrap without self-elevation.
+  - [x] `createSqliteKeyLifecycleRepository` executes key rotation inside a single `BEGIN IMMEDIATE` transaction, enforces optimistic expected-status predicates on transitions, computes RFC 7638 JWK thumbprints, and validates envelope key ownership, role, tenant, and target binding before persistence.
+  - [x] `cryptographic-trust-verifier` binds publication events to expected publication/version/set/authority identity and enforces governing authority alignment across policy publication, reviewer approvals, and revocation assertions.
 - [x] **Single-Database Provenance & Fail-Closed Composition:**
   - [x] `strictProvenance` rejects unverified or permissive zero-argument security callbacks.
   - [x] Composition rejects split-brain SQLite connections across event ledger, identity authority, and policy authority repositories.
@@ -55,7 +59,7 @@ These controls **cannot** be satisfied by unit tests and must be attested by des
 
 | Role | Scope of Attestation | Owner | Status | Date |
 |---|---|---|---|---|
-| **Protocol / Runtime Lead** | Gate 1 automated conformance (`4920582`, 827/827 tests) | Samuel Famous | **Verified** | 2026-12-07 |
+| **Protocol / Runtime Lead** | Gate 1 automated conformance (836/836 unit/integration + 14/14 protocol tests) | Samuel Famous | **Verified** | 2026-12-07 |
 | **Security & Identity Owner** | OIDC/JWKS custody, key rotation, secret boundary audit | *Pending* | Pending | — |
 | **Platform / SRE Owner** | Persistent storage, TLS ingress, backup/restore drill | *Pending* | Pending | — |
 | **Institutional Governance Owner** | Tenant/institution authority grants & policy quorum sign-off | *Pending* | Pending | — |
