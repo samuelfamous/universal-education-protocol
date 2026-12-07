@@ -1,5 +1,7 @@
+
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,10 +21,50 @@ const trustedScope = Object.freeze({
   record_owner_institution_id: "school-A"
 });
 
+const AUTHORITY_REVISION = 1;
+
+function seedTenant(databasePath, tenantId = trustedScope.tenant_id) {
+  const database = new DatabaseSync(databasePath);
+
+  try {
+    const timestamp = "2026-11-20T05:00:00.000Z";
+
+    database.prepare(`
+      INSERT INTO tenants (
+        tenant_id,
+        display_name,
+        status,
+        created_at,
+        updated_at
+      ) VALUES (?, ?, 'active', ?, ?)
+    `).run(
+      tenantId,
+      "Test tenant",
+      timestamp,
+      timestamp
+    );
+
+    const revision = database.prepare(`
+      SELECT tenant_id, revision
+      FROM tenant_authority_revisions
+      WHERE tenant_id = ?
+    `).get(tenantId);
+
+   assert.ok(revision);
+assert.equal(revision.tenant_id, tenantId);
+assert.equal(revision.revision, 1);
+  } finally {
+    database.close();
+  }
+}
+
 function createDatabase() {
   const directory = mkdtempSync(join(tmpdir(), "uep-ledger-"));
   const databasePath = join(directory, "ledger.sqlite");
+
   applyEventLedgerMigrations(databasePath);
+  seedTenant(databasePath);
+
   return {
     databasePath,
     cleanup() {
@@ -38,6 +80,7 @@ function submission(overrides = {}) {
       event_id: "event-001",
       event_type: "student.record.updated",
       tenant_id: "tenant-001",
+      actor_ref: "actor-001",
       record_scope: "institution_scoped",
       record_owner_institution_id: "school-A"
     },
@@ -63,18 +106,139 @@ function transition(overrides = {}) {
   };
 }
 
+function decisionEvidence(
+  input,
+  {
+    tenantId = trustedScope.tenant_id,
+    revision = AUTHORITY_REVISION,
+    overrides = {}
+  } = {}
+) {
+  const evidence = {
+    evidence_schema_version: "0.4.0",
+    decision_id: `decision:${input.transition_id}`,
+    decision_request_id: `request:${input.transition_id}`,
+    actor_ref: input.actor_ref,
+    action: "event.disposition.transition",
+    resource_ref: input.submission_id,
+    tenant_scope: tenantId,
+    outcome: "PERMIT",
+    evaluated_at: "2026-11-20T05:00:30.000Z",
+    policy_references: ["policy:test-disposition"],
+    policy_version: "test-v1",
+    evidence_references: [input.authorization_evidence_ref],
+    enforcement_point_ref: "pep:test",
+    obligations: [],
+    validity: {
+      valid_from: "2026-11-20T05:00:00.000Z",
+      valid_until: "2027-11-20T05:00:00.000Z"
+    },
+    reason_code: "authorized",
+    dependencies: [],
+    principal: {
+      type: "person"
+    },
+    resource_scope: {
+      type: "institution_scoped",
+      requesting_institution_id:
+        trustedScope.record_owner_institution_id,
+      resource_owner_institution_id:
+        trustedScope.record_owner_institution_id
+    },
+    authority_revision: {
+      tenant_id: tenantId,
+      revision
+    },
+    operation_binding: {
+      type: "event_disposition_transition",
+      transition_id: input.transition_id,
+      submission_id: input.submission_id,
+      event_id: input.event_id,
+      from_disposition: input.from_disposition,
+      to_disposition: input.to_disposition,
+      reason: input.reason
+    }
+  };
+
+  return {
+    ...evidence,
+    ...overrides
+  };
+}
+
+function submissionDecisionEvidence(
+  input,
+  {
+    tenantId = trustedScope.tenant_id,
+    revision = AUTHORITY_REVISION,
+    resourceRef = "resource:submission-target-001",
+    overrides = {}
+  } = {}
+) {
+  return {
+    evidence_schema_version: "0.5.0",
+    decision_id: `decision:${input.submission_id}`,
+    decision_request_id: `request:${input.submission_id}`,
+    actor_ref: input.event.actor_ref,
+    action: "event.submission.create",
+    resource_ref: resourceRef,
+    tenant_scope: tenantId,
+    outcome: "PERMIT",
+    authority_revision: {
+      tenant_id: tenantId,
+      revision
+    },
+    ...overrides
+  };
+}
+
+function readAuthorityRevision(databasePath, tenantId = trustedScope.tenant_id) {
+  const database = new DatabaseSync(databasePath);
+
+  try {
+    return database.prepare(`
+      SELECT revision
+      FROM tenant_authority_revisions
+      WHERE tenant_id = ?
+    `).get(tenantId)?.revision;
+  } finally {
+    database.close();
+  }
+}
+
 test("persists submissions and lifecycle history across repository restarts", async () => {
   const fixture = createDatabase();
   let repository = createSqliteEventLedgerRepository(fixture.databasePath);
+
   try {
     await repository.appendSubmission(submission(), trustedScope);
-    await repository.appendDispositionTransition(transition(), trustedScope);
+
+    const accepted = transition();
+
+    await repository.appendDispositionTransition(
+      accepted,
+      trustedScope,
+      decisionEvidence(accepted)
+    );
+
     repository.close();
     repository = createSqliteEventLedgerRepository(fixture.databasePath);
 
-    const records = await repository.getSubmissionsByEventId("event-001", trustedScope);
-    const history = await repository.getDispositionHistory("submission-001", trustedScope);
-    const eligible = await repository.getEligibleAcceptedSubmissionsByEventId("event-001", trustedScope);
+    const records = await repository.getSubmissionsByEventId(
+      "event-001",
+      trustedScope
+    );
+
+    const history = await repository.getDispositionHistory(
+      "submission-001",
+      trustedScope
+    );
+
+    const eligible =
+      await repository.getEligibleAcceptedSubmissionsByEventId(
+        "event-001",
+        trustedScope
+      );
 
     assert.equal(records.length, 1);
     assert.equal(records[0].disposition, "PENDING");
@@ -93,30 +257,58 @@ test("persists submissions and lifecycle history across repository restarts", as
 test("records duplicate identity without accepting a second submission", async () => {
   const fixture = createDatabase();
   const repository = createSqliteEventLedgerRepository(fixture.databasePath);
-  try {
-    const first = await repository.appendSubmission(submission(), trustedScope);
-    const duplicate = await repository.appendSubmission(submission({
-      submission_id: "submission-002"
-    }), trustedScope);
 
-    assert.equal(first.identity_result, EVENT_LEDGER_REPOSITORY_RESULT.FIRST_SEEN);
-    assert.equal(duplicate.identity_result, EVENT_LEDGER_REPOSITORY_RESULT.DUPLICATE);
+  try {
+    const first = await repository.appendSubmission(
+      submission(),
+      trustedScope
+    );
+
+    const duplicate = await repository.appendSubmission(
+      submission({
+        submission_id: "submission-002"
+      }),
+      trustedScope
+    );
+
+    assert.equal(
+      first.identity_result,
+      EVENT_LEDGER_REPOSITORY_RESULT.FIRST_SEEN
+    );
+
+    assert.equal(
+      duplicate.identity_result,
+      EVENT_LEDGER_REPOSITORY_RESULT.DUPLICATE
+    );
+
     assert.equal(duplicate.disposition, "QUARANTINED");
 
-    await repository.appendDispositionTransition(transition({
+    const restorePending = transition({
       transition_id: "transition-duplicate-pending",
       submission_id: "submission-002",
       from_disposition: "QUARANTINED",
       to_disposition: "PENDING"
-    }), trustedScope);
+    });
+
+    await repository.appendDispositionTransition(
+      restorePending,
+      trustedScope,
+      decisionEvidence(restorePending)
+    );
+
+    const attemptAcceptance = transition({
+      transition_id: "transition-duplicate-accept",
+      submission_id: "submission-002",
+      from_disposition: "PENDING",
+      to_disposition: "ACCEPTED"
+    });
 
     await assert.rejects(
-      repository.appendDispositionTransition(transition({
-        transition_id: "transition-duplicate-accept",
-        submission_id: "submission-002",
-        from_disposition: "PENDING",
-        to_disposition: "ACCEPTED"
-      }), trustedScope),
+      repository.appendDispositionTransition(
+        attemptAcceptance,
+        trustedScope,
+        decisionEvidence(attemptAcceptance)
+      ),
       /Duplicate or conflicting event submissions cannot independently be accepted/
     );
   } finally {
@@ -128,24 +320,51 @@ test("records duplicate identity without accepting a second submission", async (
 test("integrity conflicts persist and suppress previously accepted eligibility", async () => {
   const fixture = createDatabase();
   let repository = createSqliteEventLedgerRepository(fixture.databasePath);
+
   try {
     await repository.appendSubmission(submission(), trustedScope);
-    await repository.appendDispositionTransition(transition(), trustedScope);
 
-    const conflict = await repository.appendSubmission(submission({
-      submission_id: "submission-conflict",
-      canonical_content: "{\"different\":true}"
-    }), trustedScope);
+    const accepted = transition();
 
-    assert.equal(conflict.identity_result, EVENT_LEDGER_REPOSITORY_RESULT.INTEGRITY_CONFLICT);
+    await repository.appendDispositionTransition(
+      accepted,
+      trustedScope,
+      decisionEvidence(accepted)
+    );
+
+    const conflict = await repository.appendSubmission(
+      submission({
+        submission_id: "submission-conflict",
+        canonical_content: "{\"different\":true}"
+      }),
+      trustedScope
+    );
+
+    assert.equal(
+      conflict.identity_result,
+      EVENT_LEDGER_REPOSITORY_RESULT.INTEGRITY_CONFLICT
+    );
+
     assert.equal(conflict.disposition, "QUARANTINED");
 
     repository.close();
     repository = createSqliteEventLedgerRepository(fixture.databasePath);
 
-    const identity = await repository.getEventIdentity("event-001", trustedScope);
-    const eligible = await repository.getEligibleAcceptedSubmissionsByEventId("event-001", trustedScope);
-    const history = await repository.getDispositionHistory("submission-001", trustedScope);
+    const identity = await repository.getEventIdentity(
+      "event-001",
+      trustedScope
+    );
+
+    const eligible =
+      await repository.getEligibleAcceptedSubmissionsByEventId(
+        "event-001",
+        trustedScope
+      );
+
+    const history = await repository.getDispositionHistory(
+      "submission-001",
+      trustedScope
+    );
 
     assert.equal(identity.integrity_conflict_detected, true);
     assert.deepEqual(eligible, []);
@@ -160,15 +379,29 @@ test("integrity conflicts persist and suppress previously accepted eligibility",
 test("rejects duplicate submission and transition identifiers", async () => {
   const fixture = createDatabase();
   const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+
   try {
     await repository.appendSubmission(submission(), trustedScope);
+
     await assert.rejects(
       repository.appendSubmission(submission(), trustedScope),
       /Submission identity already exists/
     );
-    await repository.appendDispositionTransition(transition(), trustedScope);
+
+    const accepted = transition();
+
+    await repository.appendDispositionTransition(
+      accepted,
+      trustedScope,
+      decisionEvidence(accepted)
+    );
+
     await assert.rejects(
-      repository.appendDispositionTransition(transition(), trustedScope),
+      repository.appendDispositionTransition(
+        accepted,
+        trustedScope,
+        decisionEvidence(accepted)
+      ),
       /Disposition transition identity already exists/
     );
   } finally {
@@ -177,23 +410,41 @@ test("rejects duplicate submission and transition identifiers", async () => {
   }
 });
 
-test("rejects stale transitions without changing accepted history", async () => {
+test("rejects stale disposition transitions without changing accepted history", async () => {
   const fixture = createDatabase();
   const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+
   try {
     await repository.appendSubmission(submission(), trustedScope);
-    await repository.appendDispositionTransition(transition(), trustedScope);
+
+    const accepted = transition();
+
+    await repository.appendDispositionTransition(
+      accepted,
+      trustedScope,
+      decisionEvidence(accepted)
+    );
+
+    const stale = transition({
+      transition_id: "transition-stale",
+      from_disposition: "PENDING",
+      to_disposition: "REJECTED"
+    });
 
     await assert.rejects(
-      repository.appendDispositionTransition(transition({
-        transition_id: "transition-stale",
-        from_disposition: "PENDING",
-        to_disposition: "REJECTED"
-      }), trustedScope),
+      repository.appendDispositionTransition(
+        stale,
+        trustedScope,
+        decisionEvidence(stale)
+      ),
       /Stale disposition transition/
     );
 
-    const history = await repository.getDispositionHistory("submission-001", trustedScope);
+    const history = await repository.getDispositionHistory(
+      "submission-001",
+      trustedScope
+    );
+
     assert.equal(history.length, 1);
     assert.equal(history[0].to_disposition, "ACCEPTED");
   } finally {
@@ -202,18 +453,408 @@ test("rejects stale transitions without changing accepted history", async () => 
   }
 });
 
+test("rejects stale authority revisions before appending transition history", async () => {
+  const fixture = createDatabase();
+  const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+
+  try {
+    await repository.appendSubmission(submission(), trustedScope);
+
+    const staleEvidenceTransition = transition();
+
+    const staleEvidence = decisionEvidence(staleEvidenceTransition, {
+      revision: 1
+    });
+
+    assert.equal(readAuthorityRevision(fixture.databasePath), 1);
+
+    // A tenant status mutation invokes the real authority revision trigger.
+    const database = new DatabaseSync(fixture.databasePath);
+
+    try {
+      database.prepare(`
+        UPDATE tenants
+        SET status = 'suspended',
+            updated_at = ?
+        WHERE tenant_id = ?
+      `).run(
+        "2026-11-20T05:02:00.000Z",
+        trustedScope.tenant_id
+      );
+    } finally {
+      database.close();
+    }
+
+    assert.equal(readAuthorityRevision(fixture.databasePath), 2);
+
+    await assert.rejects(
+      repository.appendDispositionTransition(
+        staleEvidenceTransition,
+        trustedScope,
+        staleEvidence
+      )
+    );
+
+    const history = await repository.getDispositionHistory(
+      "submission-001",
+      trustedScope
+    );
+
+    assert.equal(history.length, 0);
+  } finally {
+    repository.close();
+    fixture.cleanup();
+  }
+});
+
+test("rejects missing authorization evidence", async () => {
+  const fixture = createDatabase();
+  const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+
+  try {
+    await repository.appendSubmission(submission(), trustedScope);
+
+    await assert.rejects(
+      repository.appendDispositionTransition(
+        transition(),
+        trustedScope
+      ),
+      /requires authorization decision evidence/
+    );
+
+    const history = await repository.getDispositionHistory(
+      "submission-001",
+      trustedScope
+    );
+
+    assert.equal(history.length, 0);
+  } finally {
+    repository.close();
+    fixture.cleanup();
+  }
+});
+
+test("rejects mismatched authority tenant and operation binding", async () => {
+  const fixture = createDatabase();
+  const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+
+  try {
+    await repository.appendSubmission(submission(), trustedScope);
+
+    const input = transition();
+
+    const wrongTenantEvidence = decisionEvidence(input, {
+      tenantId: "tenant-other"
+    });
+
+    await assert.rejects(
+      repository.appendDispositionTransition(
+        input,
+        trustedScope,
+        wrongTenantEvidence
+      )
+    );
+
+    const wrongBindingEvidence = decisionEvidence(input, {
+      overrides: {
+        operation_binding: {
+          ...decisionEvidence(input).operation_binding,
+          transition_id: "transition-other"
+        }
+      }
+    });
+
+    await assert.rejects(
+      repository.appendDispositionTransition(
+        input,
+        trustedScope,
+        wrongBindingEvidence
+      )
+    );
+
+    const history = await repository.getDispositionHistory(
+      "submission-001",
+      trustedScope
+    );
+
+    assert.equal(history.length, 0);
+  } finally {
+    repository.close();
+    fixture.cleanup();
+  }
+});
+
+test("accepts a submission with matching authority-fenced evidence", async () => {
+  const fixture = createDatabase();
+  const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+
+  const input = submission({
+    submission_id: "submission-fenced-valid",
+    event: {
+      ...submission().event,
+      event_id: "event-fenced-valid"
+    }
+  });
+
+  const resourceRef = "resource:submission-target-001";
+
+  try {
+    assert.equal(readAuthorityRevision(fixture.databasePath), 1);
+
+    await repository.appendFencedSubmission(
+      input,
+      trustedScope,
+      submissionDecisionEvidence(input, { resourceRef }),
+      resourceRef
+    );
+
+    const identity = await repository.getEventIdentity(
+      input.event.event_id,
+      trustedScope
+    );
+
+    const records = await repository.getSubmissionsByEventId(
+      input.event.event_id,
+      trustedScope
+    );
+
+    assert.ok(identity);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].submission_id, input.submission_id);
+    assert.equal(records[0].event.actor_ref, input.event.actor_ref);
+  } finally {
+    repository.close();
+    fixture.cleanup();
+  }
+});
+
+test("rejects missing submission authorization evidence without writing", async () => {
+  const fixture = createDatabase();
+  const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+  const input = submission({
+    submission_id: "submission-fenced-missing",
+    event: {
+      ...submission().event,
+      event_id: "event-fenced-missing"
+    }
+  });
+
+  try {
+    await assert.rejects(
+      repository.appendFencedSubmission(
+        input,
+        trustedScope,
+        undefined,
+        "resource:submission-target-001"
+      ),
+      /requires authorization decision evidence/
+    );
+
+    assert.equal(
+      await repository.getEventIdentity(input.event.event_id, trustedScope),
+      null
+    );
+
+    assert.equal(
+      (await repository.getSubmissionsByEventId(
+        input.event.event_id,
+        trustedScope
+      )).length,
+      0
+    );
+  } finally {
+    repository.close();
+    fixture.cleanup();
+  }
+});
+
+test("rejects mismatched submission authorization evidence without writing", async () => {
+  const fixture = createDatabase();
+  const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+  const resourceRef = "resource:submission-target-001";
+
+  const cases = [
+    {
+      name: "wrong action",
+      overrides: { action: "event.disposition.transition" }
+    },
+    {
+      name: "wrong tenant",
+      overrides: { tenant_scope: "tenant-other" }
+    },
+    {
+      name: "wrong actor",
+      overrides: { actor_ref: "actor-other" }
+    },
+    {
+      name: "wrong resource",
+      overrides: { resource_ref: "resource-other" }
+    },
+    {
+      name: "wrong authority tenant",
+      overrides: {
+        authority_revision: {
+          tenant_id: "tenant-other",
+          revision: 1
+        }
+      }
+    },
+    {
+      name: "invalid authority revision",
+      overrides: {
+        authority_revision: {
+          tenant_id: trustedScope.tenant_id,
+          revision: 0
+        }
+      }
+    }
+  ];
+
+  try {
+    for (const [index, scenario] of cases.entries()) {
+      const input = submission({
+        submission_id: `submission-fenced-mismatch-${index}`,
+        event: {
+          ...submission().event,
+          event_id: `event-fenced-mismatch-${index}`
+        }
+      });
+
+      const evidence = submissionDecisionEvidence(input, {
+        resourceRef,
+        overrides: scenario.overrides
+      });
+
+      await assert.rejects(
+        repository.appendFencedSubmission(
+          input,
+          trustedScope,
+          evidence,
+          resourceRef
+        ),
+        undefined,
+        scenario.name
+      );
+
+      assert.equal(
+        await repository.getEventIdentity(input.event.event_id, trustedScope),
+        null,
+        `${scenario.name}: identity must not be written`
+      );
+
+      assert.equal(
+        (await repository.getSubmissionsByEventId(
+          input.event.event_id,
+          trustedScope
+        )).length,
+        0,
+        `${scenario.name}: submission must not be written`
+      );
+    }
+  } finally {
+    repository.close();
+    fixture.cleanup();
+  }
+});
+
+test("rejects stale submission authority revision before writing identity or submission", async () => {
+  const fixture = createDatabase();
+  const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+  const input = submission({
+    submission_id: "submission-fenced-stale",
+    event: {
+      ...submission().event,
+      event_id: "event-fenced-stale"
+    }
+  });
+
+  const resourceRef = "resource:submission-target-001";
+  const staleEvidence = submissionDecisionEvidence(input, {
+    revision: 1,
+    resourceRef
+  });
+
+  try {
+    assert.equal(readAuthorityRevision(fixture.databasePath), 1);
+
+    // This real tenant mutation advances the authority revision through
+    // the database trigger, invalidating the previously issued evidence.
+    const database = new DatabaseSync(fixture.databasePath);
+
+    try {
+      database.prepare(`
+        UPDATE tenants
+        SET status = 'suspended',
+updated_at = ?
+WHERE tenant_id = ?
+`).run(
+"2026-11-20T05:02:00.000Z",
+trustedScope.tenant_id
+);
+} finally {
+database.close();
+}
+
+assert.equal(readAuthorityRevision(fixture.databasePath), 2);
+
+await assert.rejects(
+repository.appendFencedSubmission(
+input,
+trustedScope,
+staleEvidence,
+resourceRef
+),
+/Stale authorization evidence/
+);
+
+assert.equal(
+await repository.getEventIdentity(input.event.event_id, trustedScope),
+null
+);
+
+assert.equal(
+(await repository.getSubmissionsByEventId(
+input.event.event_id,
+trustedScope
+)).length,
+0
+);
+} finally {
+repository.close();
+fixture.cleanup();
+}
+});
+
 test("returns empty immutable collections for unknown records", async () => {
   const fixture = createDatabase();
   const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+
   try {
-    assert.equal(await repository.getEventIdentity("missing-event", trustedScope), null);
-    const records = await repository.getSubmissionsByEventId("missing-event", trustedScope);
-    const eligible = await repository.getEligibleAcceptedSubmissionsByEventId("missing-event", trustedScope);
-    const history = await repository.getDispositionHistory("missing-submission", trustedScope);
+    assert.equal(
+      await repository.getEventIdentity("missing-event", trustedScope),
+      null
+    );
+
+    const records = await repository.getSubmissionsByEventId(
+      "missing-event",
+      trustedScope
+    );
+
+    const eligible =
+      await repository.getEligibleAcceptedSubmissionsByEventId(
+        "missing-event",
+        trustedScope
+      );
+
+    const history = await repository.getDispositionHistory(
+      "missing-submission",
+      trustedScope
+    );
 
     assert.deepEqual(records, []);
     assert.deepEqual(eligible, []);
     assert.deepEqual(history, []);
+
     assert.equal(Object.isFrozen(records), true);
     assert.equal(Object.isFrozen(eligible), true);
     assert.equal(Object.isFrozen(history), true);

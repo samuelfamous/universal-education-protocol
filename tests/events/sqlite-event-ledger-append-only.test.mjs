@@ -21,10 +21,46 @@ const TRUSTED_SCOPE = Object.freeze({
   record_owner_institution_id: "institution-001"
 });
 
+function seedTenant(databasePath) {
+  const database = new DatabaseSync(databasePath);
+
+  try {
+    const timestamp = "2026-11-20T05:00:00.000Z";
+
+    database.prepare(`
+      INSERT INTO tenants (
+        tenant_id,
+        display_name,
+        status,
+        created_at,
+        updated_at
+      ) VALUES (?, ?, 'active', ?, ?)
+    `).run(
+      TRUSTED_SCOPE.tenant_id,
+      "Append-only test tenant",
+      timestamp,
+      timestamp
+    );
+
+    const revision = database.prepare(`
+      SELECT revision
+      FROM tenant_authority_revisions
+      WHERE tenant_id = ?
+    `).get(TRUSTED_SCOPE.tenant_id);
+
+    assert.equal(revision?.revision, 1);
+  } finally {
+    database.close();
+  }
+}
+
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "uep-append-only-"));
   const path = join(directory, "ledger.sqlite");
+
   applyEventLedgerMigrations(path);
+  seedTenant(path);
+
   return {
     path,
     cleanup() {
@@ -63,16 +99,69 @@ function acceptedTransition() {
   };
 }
 
+function decisionEvidence(input) {
+  return {
+    evidence_schema_version: "0.4.0",
+    decision_id: `decision:${input.transition_id}`,
+    decision_request_id: `request:${input.transition_id}`,
+    actor_ref: input.actor_ref,
+    action: "event.disposition.transition",
+    resource_ref: input.submission_id,
+    tenant_scope: TRUSTED_SCOPE.tenant_id,
+    outcome: "PERMIT",
+    evaluated_at: "2026-11-20T04:59:30.000Z",
+    policy_references: ["policy:test-append-only"],
+    policy_version: "test-v1",
+    evidence_references: [input.authorization_evidence_ref],
+    enforcement_point_ref: "pep:test",
+    obligations: [],
+    validity: {
+      valid_from: "2026-11-20T04:00:00.000Z",
+      valid_until: "2027-11-20T04:00:00.000Z"
+    },
+    reason_code: "authorized",
+    dependencies: [],
+    principal: {
+      type: "person"
+    },
+    resource_scope: {
+      type: "institution_scoped",
+      requesting_institution_id:
+        TRUSTED_SCOPE.record_owner_institution_id,
+      resource_owner_institution_id:
+        TRUSTED_SCOPE.record_owner_institution_id
+    },
+    authority_revision: {
+      tenant_id: TRUSTED_SCOPE.tenant_id,
+      revision: 1
+    },
+    operation_binding: {
+      type: "event_disposition_transition",
+      transition_id: input.transition_id,
+      submission_id: input.submission_id,
+      event_id: input.event_id,
+      from_disposition: input.from_disposition,
+      to_disposition: input.to_disposition,
+      reason: input.reason
+    }
+  };
+}
+
 test("database prevents submission and transition updates and deletes", async () => {
   const data = fixture();
   const repository = createSqliteEventLedgerRepository(data.path);
 
   try {
     await repository.appendSubmission(submission(), TRUSTED_SCOPE);
+
+    const accepted = acceptedTransition();
+
     await repository.appendDispositionTransition(
-      acceptedTransition(),
-      TRUSTED_SCOPE
+      accepted,
+      TRUSTED_SCOPE,
+      decisionEvidence(accepted)
     );
+
     repository.close();
 
     const database = new DatabaseSync(data.path);

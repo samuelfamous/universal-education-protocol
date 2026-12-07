@@ -53,7 +53,7 @@ export async function verifyAuthorizationDecisionEvidence({
   if (
     !Number.isFinite(validFrom) ||
     !Number.isFinite(validUntil) ||
-    validFrom > validUntil
+    validFrom >= validUntil
   ) {
     return result(
       DECISION_EVIDENCE_STATUS.INVALID,
@@ -98,7 +98,7 @@ export async function verifyAuthorizationDecisionEvidence({
     );
   }
 
-  if (currentTime > validUntil) {
+  if (currentTime >= validUntil) {
     return result(
       DECISION_EVIDENCE_STATUS.EXPIRED,
       DECISION_EVIDENCE_FAILURE.INVALID_VALIDITY_INTERVAL

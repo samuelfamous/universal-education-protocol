@@ -1,3 +1,4 @@
+
 import {
   TRUSTED_CONTEXT_STATUS,
   resolveTrustedAuthorizationContext
@@ -24,7 +25,6 @@ const REQUIRED_INPUT_FIELDS = Object.freeze([
   "submission_id",
   "event_id",
   "tenant_context",
-  "institution_context",
   "from_disposition",
   "to_disposition",
   "actor_ref",
@@ -42,12 +42,76 @@ const REQUIRED_AUTHORIZATION_DEPENDENCIES = Object.freeze([
   "now"
 ]);
 
+const REQUIRED_TRUSTED_CONTEXT_PROVIDERS = Object.freeze([
+  "resolveAuthenticatedActor",
+  "resolveTenantContext",
+  "resolveTenantAuthorityRevision",
+  "resolveResource"
+]);
+
+const REQUIRED_INFORMATION_PROVIDERS = Object.freeze([
+  "permissions",
+  "relationships",
+  "restrictions",
+  "delegations",
+  "policyMetadata"
+]);
+
 function isObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  return value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value);
 }
 
 function nonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+function isValidAuthorityRevision(value, tenantId) {
+  return (
+    isObject(value) &&
+    value.tenant_id === tenantId &&
+    Number.isSafeInteger(value.revision) &&
+    value.revision > 0
+  );
+}
+
+function assertTrustedAuthorityRevision(trustedContext) {
+  const tenantId = trustedContext?.tenant?.tenant_id;
+  const revision = trustedContext?.authority_revision;
+
+  if (
+    !nonEmptyString(tenantId) ||
+    !isValidAuthorityRevision(revision, tenantId)
+  ) {
+    throw new Error(
+      "Disposition transition is not authorized: trusted tenant authority revision is unavailable or invalid."
+    );
+  }
+
+  return Object.freeze({
+    tenant_id: revision.tenant_id,
+    revision: revision.revision
+  });
+}
+
+function assertExecutionAuthorityRevision(
+  executionContext,
+  trustedAuthorityRevision
+) {
+  const executionRevision = executionContext?.authority_revision;
+
+  if (
+    !isValidAuthorityRevision(
+      executionRevision,
+      trustedAuthorityRevision.tenant_id
+    ) ||
+    executionRevision.revision !== trustedAuthorityRevision.revision
+  ) {
+    throw new Error(
+      "Disposition transition is not authorized: enforcement authority revision does not match the trusted revision."
+    );
+  }
 }
 
 function validateInput(input) {
@@ -88,14 +152,53 @@ function validateAuthorizationDependencies(dependencies) {
     }
   }
 
-  const trustedProviderNames = [
-    "resolveAuthenticatedActor",
-    "resolveTenantContext",
-    "resolveInstitutionMembership",
-    "resolveResource"
-  ];
+  if (
+    dependencies.policyAuthorityResolver !== undefined &&
+    (!isObject(dependencies.policyAuthorityResolver) ||
+      typeof dependencies.policyAuthorityResolver.resolve !== "function")
+  ) {
+    throw new TypeError(
+      "Authorization dependency policyAuthorityResolver must provide a resolve function when supplied."
+    );
+  }
 
-  for (const name of trustedProviderNames) {
+  if (
+    dependencies.verifyDependencySnapshot !== undefined &&
+    typeof dependencies.verifyDependencySnapshot !== "function"
+  ) {
+    throw new TypeError(
+      "Authorization dependency verifyDependencySnapshot must be a function when supplied."
+    );
+  }
+
+  if (
+    dependencies.verifyPolicyAuthorityCurrent !== undefined &&
+    typeof dependencies.verifyPolicyAuthorityCurrent !== "function"
+  ) {
+    throw new TypeError(
+      "Authorization dependency verifyPolicyAuthorityCurrent must be a function when supplied."
+    );
+  }
+
+  if (
+    dependencies.verifyObligations !== undefined &&
+    typeof dependencies.verifyObligations !== "function"
+  ) {
+    throw new TypeError(
+      "Authorization dependency verifyObligations must be a function when supplied."
+    );
+  }
+
+  if (
+    dependencies.idFactory !== undefined &&
+    typeof dependencies.idFactory !== "function"
+  ) {
+    throw new TypeError(
+      "Authorization dependency idFactory must be a function when supplied."
+    );
+  }
+
+  for (const name of REQUIRED_TRUSTED_CONTEXT_PROVIDERS) {
     if (typeof dependencies.trustedContextProviders[name] !== "function") {
       throw new TypeError(
         `Authorization dependencies require trustedContextProviders.${name}.`
@@ -103,15 +206,7 @@ function validateAuthorizationDependencies(dependencies) {
     }
   }
 
-  const informationProviderNames = [
-    "permissions",
-    "relationships",
-    "restrictions",
-    "delegations",
-    "policyMetadata"
-  ];
-
-  for (const name of informationProviderNames) {
+  for (const name of REQUIRED_INFORMATION_PROVIDERS) {
     if (
       typeof dependencies.policyInformationProviders[name] !== "function"
     ) {
@@ -135,15 +230,102 @@ function readClock(now) {
 }
 
 function trustedLedgerScope(trustedContext) {
-  const scope = Object.freeze({
-    tenant_id: trustedContext.tenant.tenant_id,
-    record_scope: EVENT_LEDGER_RECORD_SCOPE.INSTITUTION,
-    record_owner_institution_id:
-      trustedContext.resource.record_owner_institution_id
-  });
+  const resource = trustedContext.resource;
+  let scope;
+
+  if (resource.record_scope === EVENT_LEDGER_RECORD_SCOPE.INSTITUTION) {
+    if (!trustedContext.institutional_membership) {
+      throw new Error(
+        "Institution-scoped disposition requires trusted institutional membership."
+      );
+    }
+
+    scope = Object.freeze({
+      tenant_id: trustedContext.tenant.tenant_id,
+      record_scope: EVENT_LEDGER_RECORD_SCOPE.INSTITUTION,
+      record_owner_institution_id: resource.record_owner_institution_id
+    });
+  } else if (
+    resource.record_scope === EVENT_LEDGER_RECORD_SCOPE.PLATFORM_SYSTEM
+  ) {
+    const authority = trustedContext.platform_system_authority;
+
+    if (
+      !authority ||
+      authority.actor_ref !== trustedContext.actor.actor_ref ||
+      authority.tenant_id !== trustedContext.tenant.tenant_id ||
+      authority.platform_system_scope !== resource.platform_system_scope ||
+      authority.action !== EVENT_DISPOSITION_TRANSITION_ACTION ||
+      !nonEmptyString(authority.authority_ref) ||
+      !nonEmptyString(authority.accountable_owner_ref)
+    ) {
+      throw new Error(
+        "Platform disposition requires matching trusted platform authority."
+      );
+    }
+
+    scope = Object.freeze({
+      tenant_id: trustedContext.tenant.tenant_id,
+      record_scope: EVENT_LEDGER_RECORD_SCOPE.PLATFORM_SYSTEM,
+      platform_system_scope: resource.platform_system_scope
+    });
+  } else {
+    throw new Error("Trusted resource has an unsupported ledger scope.");
+  }
 
   assertTrustedLedgerScope(scope);
   return scope;
+}
+
+function trustedEnforcementResourceScope(trustedContext) {
+  if (
+    trustedContext.resource.record_scope ===
+    EVENT_LEDGER_RECORD_SCOPE.INSTITUTION
+  ) {
+    const membership = trustedContext.institutional_membership;
+
+    if (!membership) {
+      throw new Error(
+        "Institution-scoped enforcement requires trusted institutional membership."
+      );
+    }
+
+    return Object.freeze({
+      type: EVENT_LEDGER_RECORD_SCOPE.INSTITUTION,
+      requesting_institution_id: membership.institution_id,
+      resource_owner_institution_id:
+        trustedContext.resource.record_owner_institution_id
+    });
+  }
+
+  if (
+    trustedContext.resource.record_scope ===
+    EVENT_LEDGER_RECORD_SCOPE.PLATFORM_SYSTEM
+  ) {
+    const authority = trustedContext.platform_system_authority;
+
+    if (!authority) {
+      throw new Error(
+        "Platform-scoped enforcement requires trusted platform authority."
+      );
+    }
+
+    return Object.freeze({
+      type: EVENT_LEDGER_RECORD_SCOPE.PLATFORM_SYSTEM,
+      platform_system_scope: trustedContext.resource.platform_system_scope,
+      authority_ref: authority.authority_ref,
+      accountable_owner_ref: authority.accountable_owner_ref
+    });
+  }
+
+  throw new Error("Trusted resource has an unsupported enforcement scope.");
+}
+
+function matchesTrustedExecutionScope(actual, expected) {
+  return (
+    isObject(actual) &&
+    Object.entries(expected).every(([key, value]) => actual[key] === value)
+  );
 }
 
 function assertDecisionEvidenceReference(decision, suppliedReference) {
@@ -159,6 +341,47 @@ function assertDecisionEvidenceReference(decision, suppliedReference) {
   }
 }
 
+function assertDispositionDecisionEvidence(
+  decision,
+  trustedAuthorityRevision,
+  operationBinding,
+  transition
+) {
+  const evidence = decision?.decision_evidence;
+
+  if (
+    !isObject(evidence) ||
+    !["0.4.0", "0.5.0"].includes(evidence.evidence_schema_version) ||
+    evidence.outcome !== AUTHORIZATION_OUTCOME.PERMIT ||
+    evidence.action !== EVENT_DISPOSITION_TRANSITION_ACTION ||
+    evidence.tenant_scope !== trustedAuthorityRevision.tenant_id ||
+    evidence.actor_ref !== transition.actor_ref ||
+    evidence.resource_ref !== transition.submission_id ||
+    !isValidAuthorityRevision(
+      evidence.authority_revision,
+      trustedAuthorityRevision.tenant_id
+    ) ||
+    evidence.authority_revision.revision !==
+      trustedAuthorityRevision.revision ||
+    !isObject(evidence.operation_binding)
+  ) {
+    throw new Error(
+      "Disposition transition is not authorized: decision evidence is incomplete or does not match the trusted authority revision."
+    );
+  }
+
+  const expectedBinding = operationBinding;
+  const actualBinding = evidence.operation_binding;
+
+  for (const [key, value] of Object.entries(expectedBinding)) {
+    if (actualBinding[key] !== value) {
+      throw new Error(
+        "Disposition transition is not authorized: decision evidence operation binding does not match the requested transition."
+      );
+    }
+  }
+}
+
 function assertPermitStillValid(decision, now) {
   const validity = decision?.decision_evidence?.validity;
   const currentTime = readClock(now);
@@ -169,7 +392,7 @@ function assertPermitStillValid(decision, now) {
     !Number.isFinite(validFrom) ||
     !Number.isFinite(validUntil) ||
     currentTime.getTime() < validFrom ||
-    currentTime.getTime() > validUntil
+    currentTime.getTime() >= validUntil
   ) {
     throw new Error(
       "Authorization permit is not authorized and persisted: permit is outside its validity window."
@@ -179,8 +402,14 @@ function assertPermitStillValid(decision, now) {
 
 /**
  * Applies a disposition transition only after trusted context resolution,
- * policy evaluation and PEP verification. Ledger scope is derived exclusively
- * from the trusted tenant and resource-owner authorities.
+ * policy evaluation and PEP verification.
+ *
+ * The tenant authority revision is resolved from trusted authority providers,
+ * bound into authorization evidence, verified again by the PEP execution
+ * context, and passed to the repository for commit-time validation.
+ *
+ * The repository must independently compare that evidence revision with the
+ * current database revision inside its write transaction.
  */
 export async function transitionEventDisposition(
   input,
@@ -194,9 +423,12 @@ export async function transitionEventDisposition(
   const {
     trustedContextProviders,
     policyInformationProviders,
+    policyAuthorityResolver,
     policyEvaluator,
     verifyAuthenticity,
     checkRevocation,
+    verifyDependencySnapshot,
+    verifyPolicyAuthorityCurrent,
     verifyObligations,
     now
   } = authorizationDependencies;
@@ -207,7 +439,8 @@ export async function transitionEventDisposition(
     {
       tenant_context: input.tenant_context,
       institution_context: input.institution_context,
-      resource_ref: input.submission_id
+      resource_ref: input.submission_id,
+      action: EVENT_DISPOSITION_TRANSITION_ACTION
     },
     trustedContextProviders
   );
@@ -220,6 +453,9 @@ export async function transitionEventDisposition(
       "Disposition transition is not authorized: trusted context could not be resolved."
     );
   }
+
+  const trustedAuthorityRevision =
+    assertTrustedAuthorityRevision(trustedContext);
 
   if (input.actor_ref !== trustedContext.actor.actor_ref) {
     throw new Error(
@@ -278,6 +514,7 @@ export async function transitionEventDisposition(
     },
     trustedContext,
     policyInformationProviders,
+    ...(policyAuthorityResolver !== undefined ? { policyAuthorityResolver } : {}),
     policyEvaluator,
     ...(typeof authorizationDependencies.idFactory === "function"
       ? { idFactory: authorizationDependencies.idFactory }
@@ -296,6 +533,13 @@ export async function transitionEventDisposition(
     input.authorization_evidence_ref
   );
 
+  assertDispositionDecisionEvidence(
+    decision,
+    trustedAuthorityRevision,
+    operationBinding,
+    transition
+  );
+
   const enforcement = await enforceAuthorizationDecision({
     decision,
     operationContext: {
@@ -303,31 +547,51 @@ export async function transitionEventDisposition(
       action: EVENT_DISPOSITION_TRANSITION_ACTION,
       resource_ref: transition.submission_id,
       tenant_id: trustedContext.tenant.tenant_id,
-      institution_id:
-        trustedContext.institutional_membership.institution_id,
-      resource_owner_institution_id:
-        trustedContext.resource.record_owner_institution_id,
+      resource_scope: trustedEnforcementResourceScope(trustedContext),
+      principal:
+        trustedContext.actor.actor_type === "service"
+          ? {
+              type: "service",
+              service_principal_ref:
+                trustedContext.service_principal.service_principal_ref,
+              accountable_owner_ref:
+                trustedContext.service_principal.accountable_owner_ref
+            }
+          : { type: "person" },
       operation_binding: operationBinding
     },
     verifyAuthenticity,
     checkRevocation,
+    ...(verifyDependencySnapshot ? { verifyDependencySnapshot } : {}),
+    ...(verifyPolicyAuthorityCurrent ? { verifyPolicyAuthorityCurrent } : {}),
     ...(verifyObligations ? { verifyObligations } : {}),
     now,
     executeOperation: async (executionContext) => {
       if (
         executionContext.actor_ref !== trustedContext.actor.actor_ref ||
         executionContext.tenant_id !== scope.tenant_id ||
-        executionContext.resource_owner_institution_id !==
-          scope.record_owner_institution_id
+        !matchesTrustedExecutionScope(
+          executionContext.resource_scope,
+          trustedEnforcementResourceScope(trustedContext)
+        )
       ) {
         throw new Error(
           "Enforcement context does not match the trusted ledger scope."
         );
       }
 
+      assertExecutionAuthorityRevision(
+        executionContext,
+        trustedAuthorityRevision
+      );
+
       assertPermitStillValid(decision, now);
 
-      await repository.appendDispositionTransition(transition, scope);
+      await repository.appendDispositionTransition(
+        transition,
+        scope,
+        decision.decision_evidence
+      );
     }
   });
 

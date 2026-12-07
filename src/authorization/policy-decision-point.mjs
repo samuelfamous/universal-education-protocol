@@ -1,3 +1,4 @@
+
 import { randomUUID } from "node:crypto";
 import { TRUSTED_CONTEXT_STATUS } from "./trusted-context.mjs";
 import {
@@ -11,6 +12,11 @@ import {
   validateAuthorizationDecisionEvidence
 } from "./authorization-evidence-validators.mjs";
 
+const AUTHORITY_REVISION_FENCED_ACTIONS = new Set([
+  "event.disposition.transition",
+  "event.submission.create"
+]);
+
 export const AUTHORIZATION_OUTCOME = Object.freeze({
   PERMIT: "PERMIT",
   DENY: "DENY",
@@ -21,6 +27,7 @@ export const AUTHORIZATION_OUTCOME = Object.freeze({
 export const PDP_FAILURE = Object.freeze({
   TRUSTED_CONTEXT_UNAVAILABLE: "trusted_context_unavailable",
   CONTEXT_RESOURCE_MISMATCH: "context_resource_mismatch",
+  AUTHORITY_REVISION_UNAVAILABLE: "authority_revision_unavailable",
   RESOURCE_OWNER_UNRESOLVED: "resource_owner_unresolved",
   POLICY_INFORMATION_UNAVAILABLE: "policy_information_unavailable",
   POLICY_INFORMATION_CONTEXT_MISMATCH: "policy_information_context_mismatch",
@@ -64,7 +71,144 @@ function indeterminate(reason) {
   });
 }
 
-function policyInformationMatchesTrustedContext(information, trustedContext, request) {
+function resolveTrustedAuthorityRevision(trustedContext, action) {
+  if (!AUTHORITY_REVISION_FENCED_ACTIONS.has(action)) {
+    return { valid: true, authorityRevision: null };
+  }
+
+  const candidate = trustedContext.authority_revision;
+
+  if (
+    !isObject(candidate) ||
+    candidate.tenant_id !== trustedContext.tenant.tenant_id ||
+    !Number.isSafeInteger(candidate.revision) ||
+    candidate.revision < 1
+  ) {
+    return { valid: false, authorityRevision: null };
+  }
+
+  return {
+    valid: true,
+    authorityRevision: {
+      tenant_id: candidate.tenant_id,
+      revision: candidate.revision
+    }
+  };
+}
+
+function resolveDecisionScope(context, action) {
+  const resource = context.resource;
+  const actor = context.actor;
+  const tenant = context.tenant;
+  const scopeType = resource.record_scope ??
+    (nonEmptyString(resource.record_owner_institution_id)
+      ? "institution_scoped"
+      : null);
+
+  if (scopeType === "institution_scoped") {
+    const membership = context.institutional_membership;
+
+    if (
+      !isObject(membership) ||
+      !nonEmptyString(resource.record_owner_institution_id) ||
+      nonEmptyString(resource.platform_system_scope) ||
+      membership.actor_ref !== actor.actor_ref ||
+      membership.tenant_id !== tenant.tenant_id ||
+      !nonEmptyString(membership.institution_id)
+    ) return null;
+
+    if (actor.actor_type === "service") {
+      const service = context.service_principal;
+
+      if (
+        !isObject(service) ||
+        service.actor_ref !== actor.actor_ref ||
+        service.tenant_id !== tenant.tenant_id ||
+        service.institution_id !== membership.institution_id ||
+        !Array.isArray(service.permitted_actions) ||
+        !service.permitted_actions.includes(action)
+      ) return null;
+    }
+
+    return {
+      type: "institution_scoped",
+      requesting_institution_id: membership.institution_id,
+      resource_owner_institution_id: resource.record_owner_institution_id
+    };
+  }
+
+  if (scopeType === "platform_system_scoped") {
+    const authority = context.platform_system_authority;
+
+    if (
+      !nonEmptyString(resource.platform_system_scope) ||
+      nonEmptyString(resource.record_owner_institution_id) ||
+      !isObject(authority) ||
+      authority.actor_ref !== actor.actor_ref ||
+      authority.tenant_id !== tenant.tenant_id ||
+      authority.platform_system_scope !== resource.platform_system_scope ||
+      !nonEmptyString(authority.authority_ref) ||
+      !nonEmptyString(authority.accountable_owner_ref) ||
+      !Array.isArray(authority.permitted_actions) ||
+      !authority.permitted_actions.includes(action)
+    ) return null;
+
+    if (actor.actor_type === "service") {
+      const service = context.service_principal;
+
+      if (
+        !isObject(service) ||
+        service.actor_ref !== actor.actor_ref ||
+        service.tenant_id !== tenant.tenant_id ||
+        service.platform_system_scope !== resource.platform_system_scope ||
+        !Array.isArray(service.permitted_actions) ||
+        !service.permitted_actions.includes(action)
+      ) return null;
+    }
+
+    return {
+      type: "platform_system_scoped",
+      platform_system_scope: resource.platform_system_scope,
+      authority_ref: authority.authority_ref,
+      accountable_owner_ref: authority.accountable_owner_ref
+    };
+  }
+
+  return null;
+}
+
+function resolveDecisionPrincipal(context) {
+  const actor = context.actor;
+
+  if (actor.actor_type === "person") {
+    return { type: "person" };
+  }
+
+  if (actor.actor_type === "service") {
+    const service = context.service_principal;
+
+    if (
+      !isObject(service) ||
+      !nonEmptyString(service.service_principal_ref) ||
+      !nonEmptyString(service.accountable_owner_ref)
+    ) return null;
+
+    return {
+      type: "service",
+      service_principal_ref: service.service_principal_ref,
+      accountable_owner_ref: service.accountable_owner_ref
+    };
+  }
+
+  return null;
+}
+
+function policyInformationMatchesTrustedContext(
+  information,
+  trustedContext,
+  request,
+  resourceScope
+) {
   if (
     !isObject(information) ||
     information.status !== PIP_STATUS.RESOLVED ||
@@ -75,31 +219,148 @@ function policyInformationMatchesTrustedContext(information, trustedContext, req
     !isObject(information.evidence) ||
     !nonEmptyString(information.evaluated_at) ||
     !Number.isFinite(Date.parse(information.evaluated_at))
+  ) return false;
+
+  const context = information.context;
+  const resource = trustedContext.resource;
+
+  if (
+    context.actor_ref !== trustedContext.actor.actor_ref ||
+    context.actor_type !== trustedContext.actor.actor_type ||
+    context.tenant_id !== trustedContext.tenant.tenant_id ||
+    context.resource_ref !== resource.resource_ref ||
+    context.action !== request.action ||
+    context.request_time !== request.request_time ||
+    (context.purpose ?? undefined) !== (request.purpose ?? undefined) ||
+    context.record_scope !== resourceScope.type
+  ) return false;
+
+  if (resourceScope.type === "institution_scoped") {
+    if (
+      context.institution_id !== resourceScope.requesting_institution_id ||
+      context.resource_owner_institution_id !==
+        resourceScope.resource_owner_institution_id
+    ) return false;
+  } else if (
+    context.platform_system_scope !== resourceScope.platform_system_scope ||
+    context.platform_authority_ref !== resourceScope.authority_ref ||
+    context.platform_authority_owner_ref !== resourceScope.accountable_owner_ref
   ) {
     return false;
   }
 
-  const context = information.context;
-  const membership = trustedContext.institutional_membership;
-  const resource = trustedContext.resource;
+  if (trustedContext.actor.actor_type === "service") {
+    const service = trustedContext.service_principal;
 
-  return (
-    context.actor_ref === trustedContext.actor.actor_ref &&
-    context.tenant_id === trustedContext.tenant.tenant_id &&
-    context.institution_id === membership.institution_id &&
-    context.resource_ref === resource.resource_ref &&
-    context.resource_owner_institution_id ===
-      resource.record_owner_institution_id &&
-    context.action === request.action &&
-    context.request_time === request.request_time &&
-    (context.purpose ?? undefined) === (request.purpose ?? undefined)
-  );
+    return (
+      context.service_principal_ref === service.service_principal_ref &&
+      context.service_authority_owner_ref === service.accountable_owner_ref
+    );
+  }
+
+  return true;
+}
+
+function resolveEvidencePolicyAuthority(policyAuthority, trustedContext, resourceScope) {
+  if (
+    !isObject(policyAuthority) ||
+    policyAuthority.status !== "RESOLVED" ||
+    policyAuthority.resolved !== true ||
+    policyAuthority.authorization_granted !== false ||
+    !nonEmptyString(policyAuthority.policy_set_ref) ||
+    !nonEmptyString(policyAuthority.policy_key) ||
+    !nonEmptyString(policyAuthority.policy_version_ref) ||
+    !nonEmptyString(policyAuthority.policy_version) ||
+    !/^sha256:[0-9a-f]{64}$/.test(
+      policyAuthority.policy_content_digest ?? ""
+    ) ||
+    !nonEmptyString(policyAuthority.publication_event_ref) ||
+    !(
+      nonEmptyString(policyAuthority.publication_history_revision) ||
+      (
+        Number.isSafeInteger(policyAuthority.publication_history_revision) &&
+        policyAuthority.publication_history_revision > 0
+      )
+    ) ||
+    !Array.isArray(policyAuthority.approval_refs) ||
+    !policyAuthority.approval_refs.every(nonEmptyString) ||
+    new Set(policyAuthority.approval_refs).size !==
+      policyAuthority.approval_refs.length ||
+    !stringArray(policyAuthority.policy_references) ||
+    !nonEmptyString(policyAuthority.governance_policy_ref) ||
+    !nonEmptyString(policyAuthority.governance_policy_version) ||
+    !isObject(policyAuthority.policy_document)
+  ) {
+    return null;
+  }
+
+  const scope = policyAuthority.scope;
+  const tenantId = trustedContext.tenant.tenant_id;
+
+  if (
+    !isObject(scope) ||
+    scope.tenantId !== tenantId
+  ) {
+    return null;
+  }
+
+  let evidenceScope;
+
+  if (resourceScope.type === "institution_scoped") {
+    if (
+      scope.scopeType !== "institution" ||
+      scope.institutionId !==
+        resourceScope.resource_owner_institution_id ||
+      scope.platformSystemScope !== null
+    ) {
+      return null;
+    }
+
+    evidenceScope = {
+      type: "institution_scoped",
+      tenant_id: scope.tenantId,
+      institution_id: scope.institutionId
+    };
+  } else if (resourceScope.type === "platform_system_scoped") {
+    if (
+      scope.scopeType !== "platform_system" ||
+      scope.institutionId !== null ||
+      scope.platformSystemScope !==
+        resourceScope.platform_system_scope
+    ) {
+      return null;
+    }
+
+    evidenceScope = {
+      type: "platform_system_scoped",
+      tenant_id: scope.tenantId,
+      platform_system_scope: scope.platformSystemScope
+    };
+  } else {
+    return null;
+  }
+
+  return deepFreeze({
+    policy_set_ref: policyAuthority.policy_set_ref,
+    policy_key: policyAuthority.policy_key,
+    policy_version_ref: policyAuthority.policy_version_ref,
+    policy_content_digest: policyAuthority.policy_content_digest,
+    publication_event_ref: policyAuthority.publication_event_ref,
+    publication_history_revision:
+      policyAuthority.publication_history_revision,
+    approval_refs: [...policyAuthority.approval_refs],
+    governance_policy_ref: policyAuthority.governance_policy_ref,
+    governance_policy_version:
+      policyAuthority.governance_policy_version,
+    scope: evidenceScope
+  });
 }
 
 export async function evaluateAuthorizationDecision({
   request,
   trustedContext,
   policyInformationProviders,
+  policyAuthorityResolver,
   policyEvaluator,
   idFactory = randomUUID,
   now = () => new Date()
@@ -118,8 +379,8 @@ export async function evaluateAuthorizationDecision({
     !nonEmptyString(trustedContext.actor.actor_ref) ||
     !isObject(trustedContext.tenant) ||
     !nonEmptyString(trustedContext.tenant.tenant_id) ||
-    !isObject(trustedContext.institutional_membership) ||
     !isObject(trustedContext.resource) ||
+    !["person", "service"].includes(trustedContext.actor.actor_type) ||
     !nonEmptyString(request.decision_request_id) ||
     !nonEmptyString(request.action) ||
     !nonEmptyString(request.resource_ref) ||
@@ -136,19 +397,37 @@ export async function evaluateAuthorizationDecision({
     return indeterminate(PDP_FAILURE.CONTEXT_RESOURCE_MISMATCH);
   }
 
+  const revisionResult = resolveTrustedAuthorityRevision(
+    trustedContext,
+    request.action
+  );
+
+  if (!revisionResult.valid) {
+    return indeterminate(
+      PDP_FAILURE.AUTHORITY_REVISION_UNAVAILABLE
+    );
+  }
+
+  const authorityRevision = revisionResult.authorityRevision;
+
+  const resource = trustedContext.resource;
+
   if (
-    !nonEmptyString(trustedContext.resource.record_owner_institution_id)
+    resource.record_scope !== "platform_system_scoped" &&
+    !nonEmptyString(resource.platform_system_scope) &&
+    !nonEmptyString(resource.record_owner_institution_id)
   ) {
     return indeterminate(PDP_FAILURE.RESOURCE_OWNER_UNRESOLVED);
   }
 
-  if (
-    trustedContext.institutional_membership.tenant_id !==
-      trustedContext.tenant.tenant_id ||
-    trustedContext.institutional_membership.actor_ref !==
-      trustedContext.actor.actor_ref ||
-    !nonEmptyString(trustedContext.institutional_membership.institution_id)
-  ) {
+  const resourceScope = resolveDecisionScope(
+    trustedContext,
+    request.action
+  );
+
+  const principal = resolveDecisionPrincipal(trustedContext);
+
+  if (!resourceScope || !principal) {
     return indeterminate(PDP_FAILURE.TRUSTED_CONTEXT_UNAVAILABLE);
   }
 
@@ -165,6 +444,7 @@ export async function evaluateAuthorizationDecision({
       purpose: request.purpose,
       requestTime: request.request_time,
       providers: policyInformationProviders,
+      policyAuthorityResolver,
       now
     });
   } catch {
@@ -175,13 +455,26 @@ export async function evaluateAuthorizationDecision({
     !policyInformationMatchesTrustedContext(
       policyInformation,
       trustedContext,
-      request
+      request,
+      resourceScope
     )
   ) {
     return indeterminate(
       policyInformation?.status === PIP_STATUS.RESOLVED
         ? PDP_FAILURE.POLICY_INFORMATION_CONTEXT_MISMATCH
         : PDP_FAILURE.POLICY_INFORMATION_UNAVAILABLE
+    );
+  }
+
+  const evidencePolicyAuthority = resolveEvidencePolicyAuthority(
+    policyInformation.policy_authority,
+    trustedContext,
+    resourceScope
+  );
+
+  if (!evidencePolicyAuthority) {
+    return indeterminate(
+      PDP_FAILURE.POLICY_INFORMATION_UNAVAILABLE
     );
   }
 
@@ -221,13 +514,23 @@ export async function evaluateAuthorizationDecision({
   try {
     evaluation = await policyEvaluator(Object.freeze({
       actor: trustedContext.actor,
+      principal,
       tenant: trustedContext.tenant,
-      institutional_membership: trustedContext.institutional_membership,
       resource: trustedContext.resource,
-      requesting_institution_id:
-        trustedContext.institutional_membership.institution_id,
-      resource_owner_institution_id:
-        trustedContext.resource.record_owner_institution_id,
+      resource_scope: resourceScope,
+      ...(resourceScope.type === "institution_scoped"
+        ? {
+            institutional_membership: trustedContext.institutional_membership,
+            requesting_institution_id: resourceScope.requesting_institution_id,
+            resource_owner_institution_id:
+              resourceScope.resource_owner_institution_id
+          }
+        : {
+            platform_system_authority: trustedContext.platform_system_authority
+          }),
+      ...(principal.type === "service"
+        ? { service_principal: trustedContext.service_principal }
+        : {}),
       action: request.action,
       purpose: request.purpose,
       request_time: request.request_time,
@@ -250,13 +553,32 @@ export async function evaluateAuthorizationDecision({
   }
 
   if (
+    !Array.isArray(evaluation.policy_references) ||
+    !stringArray(evaluation.policy_references) ||
+    !nonEmptyString(evaluation.policy_version) ||
+    evaluation.policy_version !== policyInformation.policy_authority.policy_version ||
+    JSON.stringify([...evaluation.policy_references].sort()) !==
+      JSON.stringify([
+        ...policyInformation.policy_authority.policy_references
+      ].sort())
+  ) {
+    return indeterminate(PDP_FAILURE.INVALID_POLICY_RESULT);
+  }
+
+  if (
     evaluation.outcome === AUTHORIZATION_OUTCOME.PERMIT &&
     (
       !stringArray(evaluation.policy_references) ||
       !nonEmptyString(evaluation.policy_version) ||
       !stringArray(evaluation.evidence_references) ||
       !nonEmptyString(evaluation.enforcement_point_ref) ||
-      !isObject(evaluation.validity)
+      !isObject(evaluation.validity) ||
+      !nonEmptyString(evaluation.validity.valid_from) ||
+      !nonEmptyString(evaluation.validity.valid_until) ||
+      !Number.isFinite(Date.parse(evaluation.validity.valid_from)) ||
+      !Number.isFinite(Date.parse(evaluation.validity.valid_until)) ||
+      Date.parse(evaluation.validity.valid_from) >=
+        Date.parse(evaluation.validity.valid_until)
     )
   ) {
     return indeterminate(PDP_FAILURE.INVALID_POLICY_RESULT);
@@ -293,8 +615,21 @@ export async function evaluateAuthorizationDecision({
     return indeterminate(PDP_FAILURE.INVALID_DECISION_METADATA);
   }
 
+  if (
+    evaluation.outcome === AUTHORIZATION_OUTCOME.PERMIT &&
+    Date.parse(evaluation.validity.valid_until) <= evaluatedAt.getTime()
+  ) {
+    return indeterminate(PDP_FAILURE.INVALID_POLICY_RESULT);
+  }
+
   const decisionEvidence = {
-    evidence_schema_version: "0.2.0",
+    evidence_schema_version: "0.5.0",
+    principal: structuredClone(principal),
+    resource_scope: structuredClone(resourceScope),
+    ...(authorityRevision
+      ? { authority_revision: structuredClone(authorityRevision) }
+      : {}),
+    policy_authority: structuredClone(evidencePolicyAuthority),
     dependencies: structuredClone(dependencySnapshot.dependencies),
     ...(request.operation_binding === undefined
       ? {}
@@ -305,13 +640,12 @@ export async function evaluateAuthorizationDecision({
     action: request.action,
     resource_ref: trustedContext.resource.resource_ref,
     tenant_scope: trustedContext.tenant.tenant_id,
-    institution_scope: trustedContext.institutional_membership.institution_id,
-    resource_owner_institution_scope:
-      trustedContext.resource.record_owner_institution_id,
     outcome: evaluation.outcome,
     evaluated_at: evaluatedAt.toISOString(),
-    policy_references: [...evaluation.policy_references],
-    policy_version: evaluation.policy_version ?? "not-applicable",
+    policy_references: [
+      ...policyInformation.policy_authority.policy_references
+    ],
+    policy_version: policyInformation.policy_authority.policy_version,
     evidence_references: [...evaluation.evidence_references],
     enforcement_point_ref: evaluation.enforcement_point_ref,
     obligations: structuredClone(evaluation.obligations),

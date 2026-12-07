@@ -7,6 +7,44 @@ import {
 } from "../../src/authorization/policy-decision-point.mjs";
 import { TRUSTED_CONTEXT_STATUS } from "../../src/authorization/trusted-context.mjs";
 
+const pdpPolicyAuthorityResolver = {
+  async resolve({ trustedContext: ctx }) {
+    const res = ctx.resource;
+    const isPlatform = res.record_scope === "platform_system_scoped" || Boolean(res.platform_system_scope);
+    return {
+      status: "RESOLVED",
+      resolved: true,
+      authorization_granted: false,
+      policy_set_ref: "policy-set-001",
+      policy_key: "learner-record-access",
+      policy_version_ref: "policy-version-001",
+      policy_version: "policy-set-v1",
+      policy_content_digest: "sha256:" + "b".repeat(64),
+      policy_references: ["policy-001"],
+      approval_refs: ["approval-001"],
+      publication_event_ref: "pub-event-001",
+      publication_history_revision: "pub-rev-001",
+      governance_policy_ref: "gov-policy-001",
+      governance_policy_version: "gov-v1",
+      policy_document: { rules: [] },
+      scope: {
+        tenantId: ctx.tenant.tenant_id,
+        scopeType: isPlatform ? "platform_system" : "institution",
+        institutionId: isPlatform ? null : res.record_owner_institution_id,
+        platformSystemScope: isPlatform ? res.platform_system_scope : null
+      }
+    };
+  }
+};
+
+function withResolver(opts) {
+  return {
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
+    ...opts
+  };
+}
+
+
 const request = {
   decision_request_id: "decision-request-001",
   actor_ref: "untrusted-actor-claim",
@@ -92,6 +130,7 @@ function policyInformationProviders() {
 
 test("returns permit only when the policy evaluator explicitly permits", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -104,7 +143,11 @@ test("returns permit only when the policy evaluator explicitly permits", async (
   assert.equal(result.decision_evidence.decision_id, "decision-001");
   assert.equal(result.decision_evidence.actor_ref, "authenticated-actor");
   assert.equal(result.decision_evidence.tenant_scope, "tenant-001");
-  assert.equal(result.decision_evidence.institution_scope, "institution-001");
+  assert.deepEqual(result.decision_evidence.resource_scope, {
+    type: "institution_scoped",
+    requesting_institution_id: "institution-001",
+    resource_owner_institution_id: "institution-002"
+  });
   assert.equal(result.decision_evidence.resource_ref, "resource-001");
   assert.equal(result.decision_evidence.policy_version, "policy-set-v1");
   assert.equal(result.decision_evidence.enforcement_point_ref, "pep-001");
@@ -112,10 +155,52 @@ test("returns permit only when the policy evaluator explicitly permits", async (
   assert.equal(result.decision_evidence.evaluated_at, "2026-11-19T15:00:00.000Z");
 });
 
+test("does not issue a permit when policy validity ends at the evaluation time", async () => {
+  const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
+    request,
+    trustedContext,
+    policyInformationProviders: policyInformationProviders(),
+    policyEvaluator: permitEvaluator({
+      validity: {
+        valid_from: "2026-11-19T14:00:00.000Z",
+        valid_until: "2026-11-19T15:00:00.000Z"
+      }
+    }),
+    idFactory: () => "decision-expired-at-evaluation",
+    now: () => new Date("2026-11-19T15:00:00.000Z")
+  });
+
+  assert.equal(result.outcome, AUTHORIZATION_OUTCOME.INDETERMINATE);
+  assert.equal(result.reason, PDP_FAILURE.INVALID_POLICY_RESULT);
+  assert.equal(result.decision_evidence, undefined);
+});
+
+test("rejects a zero-length policy validity interval", async () => {
+  const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
+    request,
+    trustedContext,
+    policyInformationProviders: policyInformationProviders(),
+    policyEvaluator: permitEvaluator({
+      validity: {
+        valid_from: "2026-11-19T15:00:00.000Z",
+        valid_until: "2026-11-19T15:00:00.000Z"
+      }
+    }),
+    idFactory: () => "decision-zero-length",
+    now: () => new Date("2026-11-19T15:00:00.000Z")
+  });
+
+  assert.equal(result.outcome, AUTHORIZATION_OUTCOME.INDETERMINATE);
+  assert.equal(result.reason, PDP_FAILURE.INVALID_POLICY_RESULT);
+});
+
 test("rejects a decision timestamp earlier than the authorization request", async () => {
   let clockCalls = 0;
 
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -139,6 +224,7 @@ test("rejects a decision timestamp earlier than PIP evidence evaluation", async 
   let clockCalls = 0;
 
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -160,6 +246,7 @@ test("rejects a decision timestamp earlier than PIP evidence evaluation", async 
 
 test("does not trust the actor reference supplied in the request", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -175,6 +262,7 @@ test("keeps requesting institution separate from resource owner institution", as
   let receivedContext;
 
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -192,12 +280,16 @@ test("keeps requesting institution separate from resource owner institution", as
   assert.equal(result.outcome, AUTHORIZATION_OUTCOME.PERMIT);
   assert.equal(receivedContext.requesting_institution_id, "institution-001");
   assert.equal(receivedContext.resource_owner_institution_id, "institution-002");
-  assert.equal(result.decision_evidence.institution_scope, "institution-001");
-  assert.equal(result.decision_evidence.resource_owner_institution_scope, "institution-002");
+  assert.deepEqual(result.decision_evidence.resource_scope, {
+    type: "institution_scoped",
+    requesting_institution_id: "institution-001",
+    resource_owner_institution_id: "institution-002"
+  });
 });
 
 test("returns deny when policy explicitly denies", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -213,6 +305,7 @@ test("returns deny when policy explicitly denies", async () => {
 
 test("returns step-up required when policy requires additional verification", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -232,6 +325,7 @@ test("returns step-up required when policy requires additional verification", as
 
 test("returns indeterminate when trusted context is missing", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     policyEvaluator: permitEvaluator()
   });
@@ -242,6 +336,7 @@ test("returns indeterminate when trusted context is missing", async () => {
 
 test("returns indeterminate when trusted context is not resolved", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext: {
       status: TRUSTED_CONTEXT_STATUS.INDETERMINATE,
@@ -255,6 +350,7 @@ test("returns indeterminate when trusted context is not resolved", async () => {
 
 test("returns indeterminate when resource and request do not match", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request: { ...request, resource_ref: "resource-002" },
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -266,6 +362,7 @@ test("returns indeterminate when resource and request do not match", async () =>
 
 test("returns indeterminate when resource tenant differs from trusted tenant", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext: {
       ...trustedContext,
@@ -282,6 +379,7 @@ test("returns indeterminate when resource tenant differs from trusted tenant", a
 
 test("returns indeterminate when resource owner institution is unresolved", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext: {
       ...trustedContext,
@@ -298,6 +396,7 @@ test("returns indeterminate when resource owner institution is unresolved", asyn
 
 test("returns indeterminate when membership actor does not match trusted actor", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext: {
       ...trustedContext,
@@ -314,6 +413,7 @@ test("returns indeterminate when membership actor does not match trusted actor",
 
 test("returns indeterminate when policy evaluator is missing", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext
   });
@@ -323,6 +423,7 @@ test("returns indeterminate when policy evaluator is missing", async () => {
 
 test("returns indeterminate when policy evaluation throws", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -336,6 +437,7 @@ test("returns indeterminate when policy evaluation throws", async () => {
 
 test("returns indeterminate for an unknown policy outcome", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -349,6 +451,7 @@ test("returns indeterminate for an unknown policy outcome", async () => {
 
 test("returns indeterminate for a permit without policy references", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -362,6 +465,7 @@ test("returns indeterminate for a permit without policy references", async () =>
 
 test("returns indeterminate for a permit without evidence references", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -375,6 +479,7 @@ test("returns indeterminate for a permit without evidence references", async () 
 
 test("returns indeterminate when policy version is missing", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -388,6 +493,7 @@ test("returns indeterminate when policy version is missing", async () => {
 
 test("returns indeterminate when enforcement point identity is missing", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -401,6 +507,7 @@ test("returns indeterminate when enforcement point identity is missing", async (
 
 test("returns indeterminate when policy validity is missing", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -414,6 +521,7 @@ test("returns indeterminate when policy validity is missing", async () => {
 
 test("returns indeterminate for malformed policy results", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -428,6 +536,7 @@ test("returns indeterminate for malformed policy results", async () => {
 
 test("decision evidence and nested collections are immutable", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -446,6 +555,7 @@ test("decision evidence and nested collections are immutable", async () => {
 
 test("decision evidence preserves correlation identifier", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -458,6 +568,7 @@ test("decision evidence preserves correlation identifier", async () => {
 
 test("does not produce decision evidence when decision metadata is invalid", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -473,6 +584,7 @@ test("does not produce decision evidence when decision metadata is invalid", asy
 
 test("does not claim to execute or accept an institutional operation", async () => {
   const result = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
     request,
     trustedContext,
     policyInformationProviders: policyInformationProviders(),
@@ -483,3 +595,90 @@ test("does not claim to execute or accept an institutional operation", async () 
   assert.equal(result.executed, undefined);
   assert.equal(result.accepted, undefined);
 });
+
+function v03PlatformTrustedContext(actorType = "person") {
+  const context = structuredClone(trustedContext);
+  context.actor = { actor_ref: "platform-actor-001", actor_type: actorType };
+  delete context.institutional_membership;
+  context.resource = {
+    resource_ref: "resource-001",
+    tenant_id: "tenant-001",
+    record_scope: "platform_system_scoped",
+    platform_system_scope: "platform.audit"
+  };
+  context.platform_system_authority = {
+    actor_ref: "platform-actor-001",
+    tenant_id: "tenant-001",
+    platform_system_scope: "platform.audit",
+    authority_ref: "platform-authority-001",
+    accountable_owner_ref: "platform-owner-001",
+    permitted_actions: ["learner.record.read"]
+  };
+  if (actorType === "service") {
+    context.service_principal = {
+      actor_ref: "platform-actor-001",
+      tenant_id: "tenant-001",
+      platform_system_scope: "platform.audit",
+      service_principal_ref: "service-principal-001",
+      accountable_owner_ref: "service-owner-001",
+      permitted_actions: ["learner.record.read"]
+    };
+  }
+  return context;
+}
+
+async function evaluateV03PlatformContext(context) {
+  return evaluateAuthorizationDecision({
+    policyAuthorityResolver: pdpPolicyAuthorityResolver,
+    request,
+    trustedContext: context,
+    policyInformationProviders: policyInformationProviders(),
+    policyEvaluator: permitEvaluator(),
+    idFactory: () => "decision-v03-platform-001",
+    now: () => new Date("2026-11-19T15:00:00.000Z")
+  });
+}
+
+test("v0.3.0 PDP permits a person with exact platform authority", async () => {
+  const result = await evaluateV03PlatformContext(v03PlatformTrustedContext());
+  assert.equal(result.outcome, AUTHORIZATION_OUTCOME.PERMIT);
+  assert.deepEqual(result.decision_evidence.principal, { type: "person" });
+  assert.deepEqual(result.decision_evidence.resource_scope, {
+    type: "platform_system_scoped",
+    platform_system_scope: "platform.audit",
+    authority_ref: "platform-authority-001",
+    accountable_owner_ref: "platform-owner-001"
+  });
+});
+
+test("v0.3.0 PDP permits an independently authorized service principal", async () => {
+  const result = await evaluateV03PlatformContext(v03PlatformTrustedContext("service"));
+  assert.equal(result.outcome, AUTHORIZATION_OUTCOME.PERMIT);
+  assert.deepEqual(result.decision_evidence.principal, {
+    type: "service",
+    service_principal_ref: "service-principal-001",
+    accountable_owner_ref: "service-owner-001"
+  });
+});
+
+const v03PdpInvalidCases = [
+  ["platform authority actor", (c) => { c.platform_system_authority.actor_ref = "other-actor"; }, "person"],
+  ["platform authority tenant", (c) => { c.platform_system_authority.tenant_id = "tenant-999"; }, "person"],
+  ["platform authority scope", (c) => { c.platform_system_authority.platform_system_scope = "platform.other"; }, "person"],
+  ["platform authority action", (c) => { c.platform_system_authority.permitted_actions = ["learner.record.write"]; }, "person"],
+  ["missing platform accountable owner", (c) => { delete c.platform_system_authority.accountable_owner_ref; }, "person"],
+  ["service principal tenant", (c) => { c.service_principal.tenant_id = "tenant-999"; }, "service"],
+  ["service principal scope", (c) => { c.service_principal.platform_system_scope = "platform.other"; }, "service"],
+  ["service principal action", (c) => { c.service_principal.permitted_actions = ["learner.record.write"]; }, "service"],
+  ["missing service accountable owner", (c) => { delete c.service_principal.accountable_owner_ref; }, "service"]
+];
+
+for (const [label, mutate, actorType] of v03PdpInvalidCases) {
+  test("v0.3.0 PDP fails closed for " + label + " mismatch", async () => {
+    const context = v03PlatformTrustedContext(actorType);
+    mutate(context);
+    const result = await evaluateV03PlatformContext(context);
+    assert.equal(result.outcome, AUTHORIZATION_OUTCOME.INDETERMINATE);
+    assert.equal(result.decision_evidence, undefined);
+  });
+}

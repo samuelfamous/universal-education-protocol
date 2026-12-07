@@ -47,7 +47,6 @@ function input(overrides = {}) {
   return {
     submission_id: "submission-001",
     event,
-    canonical_content: JSON.stringify(event),
     received_at: "2026-11-19T10:00:02Z",
     ...overrides
   };
@@ -69,7 +68,6 @@ test("derives quarantine disposition for explicitly unverifiable provenance", as
 
   const result = await ingest(input({
     event,
-    canonical_content: JSON.stringify(event)
   }), repository);
 
   assert.equal(result.ledger_record.disposition, "QUARANTINED");
@@ -81,7 +79,6 @@ test("derives rejected disposition for structurally invalid events", async () =>
 
   const result = await ingest(input({
     event,
-    canonical_content: JSON.stringify(event)
   }), repository);
 
   assert.equal(result.assessment.disposition, "REJECTED");
@@ -112,14 +109,18 @@ test("records duplicate submissions without creating another first-seen identity
   );
 });
 
-test("records changed canonical content as an integrity conflict", async () => {
+test("records changed event content as an integrity conflict", async () => {
   const repository = createInMemoryEventLedgerRepository();
 
   await ingest(input(), repository);
 
+  const changedEvent = validEvent({
+    payload: { learner_ref: "learner-002", status: "present" }
+  });
+
   const result = await ingest(input({
     submission_id: "submission-002",
-    canonical_content: "{different canonical content}"
+    event: changedEvent
   }), repository);
 
   assert.equal(
@@ -147,9 +148,13 @@ test("reports integrity conflict and quarantine consistently in final assessment
   const repository = createInMemoryEventLedgerRepository();
 
   await ingest(input(), repository);
+  const changedEvent = validEvent({
+    payload: { learner_ref: "learner-002", status: "present" }
+  });
+
   const result = await ingest(input({
     submission_id: "submission-conflict",
-    canonical_content: "{different canonical content}"
+    event: changedEvent
   }), repository);
 
   assert.equal(result.final_assessment.decision, "INTEGRITY_CONFLICT");
@@ -164,7 +169,6 @@ test("preserves structural rejection in the final assessment", async () => {
 
   const result = await ingest(input({
     event,
-    canonical_content: JSON.stringify(event)
   }), repository);
 
   assert.equal(result.assessment.disposition, "REJECTED");
@@ -178,13 +182,16 @@ test("preserves structural rejection while retaining an identity conflict", asyn
 
   await ingest(input({
     event,
-    canonical_content: JSON.stringify(event)
   }), repository);
+
+  const changedEvent = validEvent({
+    occurred_at: "not-a-date-time",
+    payload: { learner_ref: "learner-002", status: "present" }
+  });
 
   const result = await ingest(input({
     submission_id: "submission-conflict",
-    event,
-    canonical_content: "{different canonical content}"
+    event: changedEvent
   }), repository);
 
   assert.equal(result.ledger_record.identity_result, "INTEGRITY_CONFLICT");
@@ -194,7 +201,7 @@ test("preserves structural rejection while retaining an identity conflict", asyn
   assert.equal(result.final_assessment.identity_result, "INTEGRITY_CONFLICT");
   assert.ok(
     result.final_assessment.reasons.some((reason) =>
-      reason.includes("Different canonical content")
+      reason.includes("Different canonical identity content")
     )
   );
 });
@@ -210,14 +217,12 @@ test("rejects submissions without an event identity", async () => {
   );
 });
 
-test("rejects missing canonical content", async () => {
+test("rejects caller-supplied canonical content", async () => {
   const repository = createInMemoryEventLedgerRepository();
-  const supplied = input();
-  delete supplied.canonical_content;
 
   await assert.rejects(
-    ingest(supplied, repository),
-    /canonical_content/
+    ingest(input({ canonical_content: "caller-controlled" }), repository),
+    /Caller-supplied canonical_content is not accepted/
   );
 });
 
@@ -254,7 +259,6 @@ test("does not allow event tenant claims to override trusted tenant scope", asyn
   await assert.rejects(
     ingest(input({
       event,
-      canonical_content: JSON.stringify(event)
     }), repository)
   );
 
@@ -273,7 +277,6 @@ test("does not allow event ownership claims to override trusted institution scop
   await assert.rejects(
     ingest(input({
       event,
-      canonical_content: JSON.stringify(event)
     }), repository)
   );
 

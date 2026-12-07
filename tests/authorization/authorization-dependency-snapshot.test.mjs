@@ -154,6 +154,27 @@ test("rejects expired evidence", () => {
   assert.equal(result.valid, false);
 });
 
+test("rejects dependency evidence at its exact expiry boundary", () => {
+  const result = normalizeAuthorizationDependencySnapshot(
+    [dependency({ valid_until: "2026-11-25T14:00:00.000Z" })],
+    { now: NOW },
+  );
+
+  assert.equal(result.valid, false);
+});
+
+test("rejects a zero-length dependency validity interval", () => {
+  const result = normalizeAuthorizationDependencySnapshot(
+    [dependency({
+      valid_from: "2026-11-25T14:00:00.000Z",
+      valid_until: "2026-11-25T14:00:00.000Z"
+    })],
+    { now: NOW },
+  );
+
+  assert.equal(result.valid, false);
+});
+
 test("rejects an inverted validity interval", () => {
   const result = normalizeAuthorizationDependencySnapshot(
     [
@@ -198,6 +219,49 @@ test("returns deeply immutable normalized snapshots", () => {
   assert.equal(Object.isFrozen(result.dependencies[0].dependency_scope), true);
 });
 
+test("rejects null and primitive dependency entries", () => {
+  for (const entry of [null, "dependency", 42, true]) {
+    const result = normalizeAuthorizationDependencySnapshot([entry], { now: NOW });
+    assert.equal(result.valid, false);
+    assert.deepEqual(result.dependencies, []);
+  }
+});
+test("rejects unsupported dependency fields", () => {
+  const result = normalizeAuthorizationDependencySnapshot([dependency({ extra: true })], { now: NOW });
+  assert.equal(result.valid, false);
+  assert.ok(result.errors.some((error) => error.includes("unsupported dependency field")));
+});
+test("rejects invalid dependency scope shapes and values", () => {
+  const scopes = [{}, { "Tenant": "tenant-001" }, { tenant_id: "" }, { tenant_id: 42 }];
+  for (const dependency_scope of scopes) {
+    const result = normalizeAuthorizationDependencySnapshot([dependency({ dependency_scope })], { now: NOW });
+    assert.equal(result.valid, false);
+    assert.deepEqual(result.dependencies, []);
+  }
+});
+test("rejects dependency scopes exceeding 32 properties", () => {
+  const dependency_scope = {};
+  for (let index = 0; index < 33; index += 1) dependency_scope["scope_" + index] = "value";
+  const result = normalizeAuthorizationDependencySnapshot([dependency({ dependency_scope })], { now: NOW });
+  assert.equal(result.valid, false);
+  assert.ok(result.errors.some((error) => error.includes("between 1 and 32")));
+});
+test("rejects missing required fields and malformed timestamps", () => {
+  const missing = dependency();
+  delete missing.evidence_ref;
+  const missingResult = normalizeAuthorizationDependencySnapshot([missing], { now: NOW });
+  assert.equal(missingResult.valid, false);
+  assert.ok(missingResult.errors.some((error) => error.includes("evidence_ref")));
+  const timestampResult = normalizeAuthorizationDependencySnapshot([dependency({ observed_at: "not-a-timestamp" })], { now: NOW });
+  assert.equal(timestampResult.valid, false);
+  assert.ok(timestampResult.errors.some((error) => error.includes("observed_at")));
+});
+test("rejects the entire snapshot when one dependency is invalid", () => {
+  const result = normalizeAuthorizationDependencySnapshot([dependency(), dependency({ authority_ref: "" })], { now: NOW });
+  assert.equal(result.valid, false);
+  assert.deepEqual(result.dependencies, []);
+  assert.ok(result.errors.length > 0);
+});
 test("does not grant authorization", () => {
   const result = normalizeAuthorizationDependencySnapshot(
     [dependency()],

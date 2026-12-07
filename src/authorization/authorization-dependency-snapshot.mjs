@@ -1,5 +1,7 @@
 const DEPENDENCY_TYPES = new Set([
   "institutional_membership",
+  "platform_system_authority",
+  "service_principal_authority",
   "relationship",
   "delegation",
   "policy",
@@ -163,7 +165,7 @@ function validateDependency(dependency, index, now) {
     validFrom !== null &&
     validUntil !== null
   ) {
-    if (validFrom > validUntil) {
+    if (validFrom >= validUntil) {
       errors.push(`${prefix}: valid_from must not exceed valid_until`);
     }
 
@@ -242,11 +244,14 @@ export function collectAuthorizationDependencyDescriptors(providerEvidence) {
       }
     }
 
+    const provenance = Object.hasOwn(envelope, "provenance") ? envelope.provenance : envelope;
+
     if (
-      !nonEmptyString(envelope.source_ref) ||
-      !nonEmptyString(envelope.observed_at) ||
-      !nonEmptyString(envelope.valid_from) ||
-      !nonEmptyString(envelope.valid_until)
+      !isObject(provenance) ||
+      !nonEmptyString(provenance.source_ref) ||
+      !nonEmptyString(provenance.observed_at) ||
+      !nonEmptyString(provenance.valid_from) ||
+      !nonEmptyString(provenance.valid_until)
     ) {
       errors.push(
         `${providerName}: dependency provenance and validity must come from a complete provider evidence envelope`,
@@ -259,10 +264,10 @@ export function collectAuthorizationDependencyDescriptors(providerEvidence) {
       dependency_type: descriptor.dependency_type,
       dependency_scope: descriptor.dependency_scope,
       revision: descriptor.revision,
-      observed_at: envelope.observed_at,
-      valid_from: envelope.valid_from,
-      valid_until: envelope.valid_until,
-      evidence_ref: envelope.source_ref,
+      observed_at: provenance.observed_at,
+      valid_from: provenance.valid_from,
+      valid_until: provenance.valid_until,
+      evidence_ref: provenance.source_ref,
     });
   }
 

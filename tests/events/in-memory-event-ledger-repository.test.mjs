@@ -404,3 +404,82 @@ test("concurrent conflicting submissions preserve one identity baseline", async 
   assert.equal(typeof identity.canonical_content, "string");
   assert.equal(identity.first_submission_id, "submission-0");
 });
+
+test("in-memory adapter validates fenced submission authorization evidence", async () => {
+  const repository = createInMemoryEventLedgerRepository();
+  const trustedScope = {
+    tenant_id: "tenant-001",
+    record_scope: "institution_scoped",
+    record_owner_institution_id: "institution-002"
+  };
+  const resourceRef = "resource-001";
+  const item = submission({
+    submission_id: "submission-fenced-001",
+    event: {
+      event_id: "event-fenced-001",
+      event_type: "student.record.updated",
+      tenant_id: "tenant-001",
+      actor_ref: "actor-001",
+      record_scope: "institution_scoped",
+      record_owner_institution_id: "institution-002"
+    }
+  });
+
+  const validEvidence = {
+    evidence_schema_version: "0.5.0",
+    decision_id: "decision-001",
+    decision_request_id: "request-001",
+    actor_ref: "actor-001",
+    action: "event.submission.create",
+    resource_ref: resourceRef,
+    tenant_scope: "tenant-001",
+    outcome: "PERMIT",
+    authority_revision: {
+      tenant_id: "tenant-001",
+      revision: 1
+    }
+  };
+
+  await assert.rejects(
+    repository.appendFencedSubmission(item, trustedScope, null, resourceRef),
+    /Authorization evidence is required/
+  );
+
+  await assert.rejects(
+    repository.appendFencedSubmission(
+      item,
+      trustedScope,
+      { ...validEvidence, evidence_schema_version: "0.4.0" },
+      resourceRef
+    ),
+    /schema v0\.5\.0/
+  );
+
+  await assert.rejects(
+    repository.appendFencedSubmission(
+      item,
+      trustedScope,
+      { ...validEvidence, resource_ref: "resource-wrong" },
+      resourceRef
+    ),
+    /authorization evidence is invalid/
+  );
+
+  assert.equal(
+    (await repository.getSubmissionsByEventId("event-fenced-001", trustedScope)).length,
+    0
+  );
+
+  const stored = await repository.appendFencedSubmission(
+    item,
+    trustedScope,
+    validEvidence,
+    resourceRef
+  );
+
+  assert.equal(stored.submission_id, "submission-fenced-001");
+  assert.equal(
+    (await repository.getSubmissionsByEventId("event-fenced-001", trustedScope)).length,
+    1
+  );
+});

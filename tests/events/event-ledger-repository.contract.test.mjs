@@ -1,6 +1,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +18,8 @@ const trustedScope = Object.freeze({
   record_owner_institution_id: "institution-001"
 });
 
+const AUTHORITY_REVISION = 1;
+
 const scopedMethods = new Set([
   "appendSubmission",
   "getEventIdentity",
@@ -26,6 +29,54 @@ const scopedMethods = new Set([
   "getDispositionHistory"
 ]);
 
+function authorizationEvidence(input) {
+  return {
+    evidence_schema_version: "0.4.0",
+    decision_id: `decision-${input.transition_id}`,
+    decision_request_id: `request-${input.transition_id}`,
+    actor_ref: input.actor_ref,
+    action: "event.disposition.transition",
+    resource_ref: input.submission_id,
+    tenant_scope: trustedScope.tenant_id,
+    outcome: "PERMIT",
+    evaluated_at: "2026-11-20T05:01:00.000Z",
+    policy_references: ["policy:event-disposition"],
+    policy_version: "test-policy-v1",
+    evidence_references: [input.authorization_evidence_ref],
+    enforcement_point_ref: "pep:event-disposition",
+    obligations: [],
+    validity: {
+      valid_from: "2026-11-20T05:00:00.000Z",
+      valid_until: "2026-11-20T06:00:00.000Z"
+    },
+    reason_code: "authorized_disposition_transition",
+    dependencies: [],
+    principal: {
+      type: "person"
+    },
+    resource_scope: {
+      type: "institution_scoped",
+      requesting_institution_id:
+        trustedScope.record_owner_institution_id,
+      resource_owner_institution_id:
+        trustedScope.record_owner_institution_id
+    },
+    authority_revision: {
+      tenant_id: trustedScope.tenant_id,
+      revision: AUTHORITY_REVISION
+    },
+    operation_binding: {
+      type: "event_disposition_transition",
+      transition_id: input.transition_id,
+      submission_id: input.submission_id,
+      event_id: input.event_id,
+      from_disposition: input.from_disposition,
+      to_disposition: input.to_disposition,
+      reason: input.reason
+    }
+  };
+}
+
 function withTrustedScope(repository) {
   return new Proxy(repository, {
     get(target, property) {
@@ -33,6 +84,22 @@ function withTrustedScope(repository) {
 
       if (typeof value !== "function") {
         return value;
+      }
+
+      if (property === "appendDispositionTransition") {
+        return (...args) => {
+          const input = args[0];
+          const suppliedScope = args[1] ?? trustedScope;
+          const decisionEvidence =
+            args[2] ?? authorizationEvidence(input);
+
+          return value.call(
+            target,
+            input,
+            suppliedScope,
+            decisionEvidence
+          );
+        };
       }
 
       if (scopedMethods.has(property)) {
@@ -58,7 +125,8 @@ function submission(overrides = {}) {
       payload: { status: "present" },
       tenant_id: trustedScope.tenant_id,
       record_scope: trustedScope.record_scope,
-      record_owner_institution_id: trustedScope.record_owner_institution_id,
+      record_owner_institution_id:
+        trustedScope.record_owner_institution_id,
       platform_system_scope: null,
       ...eventOverrides
     },
@@ -97,16 +165,62 @@ function inMemoryFixture() {
 function sqliteFixture() {
   const directory = mkdtempSync(join(tmpdir(), "uep-ledger-contract-"));
   const databasePath = join(directory, "ledger.sqlite");
-  applyEventLedgerMigrations(databasePath);
 
-  return {
-    repository: withTrustedScope(
-      createSqliteEventLedgerRepository(databasePath)
-    ),
-    cleanup() {
-      rmSync(directory, { recursive: true, force: true });
+  try {
+    applyEventLedgerMigrations(databasePath);
+
+    const database = new DatabaseSync(databasePath);
+
+    try {
+      database.prepare(`
+        INSERT INTO tenants (
+          tenant_id,
+          display_name,
+          status,
+          created_at,
+          updated_at
+        ) VALUES (?, ?, ?, ?, ?)
+      `).run(
+        trustedScope.tenant_id,
+        "Event Ledger Contract Tenant",
+        "active",
+        "2026-11-20T05:00:00.000Z",
+        "2026-11-20T05:00:00.000Z"
+      );
+
+      const authorityRevision = database.prepare(`
+        SELECT tenant_id, revision
+        FROM tenant_authority_revisions
+        WHERE tenant_id = ?
+      `).get(trustedScope.tenant_id);
+
+      // SQLite DatabaseSync returns null-prototype row objects.
+      // Compare the actual fields instead of object prototypes.
+      assert.equal(
+        authorityRevision?.tenant_id,
+        trustedScope.tenant_id
+      );
+
+      assert.equal(
+        authorityRevision?.revision,
+        AUTHORITY_REVISION
+      );
+    } finally {
+      database.close();
     }
-  };
+
+    return {
+      repository: withTrustedScope(
+        createSqliteEventLedgerRepository(databasePath)
+      ),
+      cleanup() {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    };
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function defineContract(adapterName, createFixture) {
@@ -163,6 +277,30 @@ function defineContract(adapterName, createFixture) {
     assert.equal(conflict.disposition, "QUARANTINED");
     assert.equal(identity.first_submission_id, "submission-001");
     assert.equal(identity.integrity_conflict_detected, true);
+  });
+
+  scenario("classifies an identity profile change as an integrity conflict", async (repository) => {
+    const first = await repository.appendSubmission(submission());
+
+    const changedProfile = await repository.appendSubmission(submission({
+      submission_id: "submission-profile-change",
+      identity_profile: "uep-event-identity-jcs-v1"
+    }));
+
+    const identity = await repository.getEventIdentity("event-001");
+    const records = await repository.getSubmissionsByEventId("event-001");
+
+    assert.equal(first.identity_profile, "legacy-unversioned-v0");
+    assert.equal(changedProfile.identity_profile, "uep-event-identity-jcs-v1");
+    assert.equal(
+      changedProfile.identity_result,
+      EVENT_LEDGER_REPOSITORY_RESULT.INTEGRITY_CONFLICT
+    );
+    assert.equal(changedProfile.disposition, "QUARANTINED");
+    assert.equal(identity.identity_profile, "legacy-unversioned-v0");
+    assert.equal(identity.integrity_conflict_detected, true);
+    assert.equal(records.length, 2);
+    assert.equal(records[1].identity_profile, "uep-event-identity-jcs-v1");
   });
 
   scenario("records acceptance without mutating the original submission", async (repository) => {

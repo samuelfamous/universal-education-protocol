@@ -30,6 +30,45 @@ const request = {
 
 const now = () => new Date("2026-11-19T16:00:00.000Z");
 
+const testPolicyAuthorityResolver = {
+  async resolve({ trustedContext: ctx }) {
+    const res = ctx.resource;
+    const isPlatform = res.record_scope === "platform_system_scoped" || Boolean(res.platform_system_scope);
+    return {
+      status: "RESOLVED",
+      resolved: true,
+      authorization_granted: false,
+      policy_set_ref: "policy-set-001",
+      policy_key: "default-policy-key",
+      policy_version_ref: "policy-version-001",
+      policy_version: "policy-set-v1",
+      policy_content_digest: "sha256:" + "b".repeat(64),
+      policy_references: ["policy-001"],
+      approval_refs: ["approval-001"],
+      publication_event_ref: "pub-event-001",
+      publication_history_revision: "pub-rev-001",
+      governance_policy_ref: "gov-policy-001",
+      governance_policy_version: "gov-v1",
+      policy_document: { rules: [] },
+      scope: {
+        tenantId: ctx.tenant.tenant_id,
+        scopeType: isPlatform ? "platform_system" : "institution",
+        institutionId: isPlatform ? null : res.record_owner_institution_id,
+        platformSystemScope: isPlatform ? res.platform_system_scope : null
+      }
+    };
+  }
+};
+
+async function verifyTestPolicyAuthorityCurrent({ policyAuthority }) {
+  return {
+    verified: true,
+    current: true,
+    ...structuredClone(policyAuthority)
+  };
+}
+
+
 function trustedProviders(overrides = {}) {
   return {
     resolveAuthenticatedActor: async () => ({
@@ -121,6 +160,7 @@ test("trusted context through PIP, PDP and PEP executes only the explicitly perm
 
   let evaluatorContext;
   const decision = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: testPolicyAuthorityResolver,
     request,
     trustedContext: trusted,
     policyInformationProviders: policyProviders(),
@@ -139,16 +179,24 @@ test("trusted context through PIP, PDP and PEP executes only the explicitly perm
   assert.equal(evaluatorContext.requesting_institution_id, "institution-001");
   assert.equal(evaluatorContext.resource_owner_institution_id, "institution-002");
   assert.equal(decision.decision_evidence.actor_ref, "authenticated-actor");
-  assert.equal(decision.decision_evidence.institution_scope, "institution-001");
-  assert.equal(decision.decision_evidence.resource_owner_institution_scope, "institution-002");
+  assert.deepEqual(decision.decision_evidence.resource_scope, {
+    type: "institution_scoped",
+    requesting_institution_id: "institution-001",
+    resource_owner_institution_id: "institution-002"
+  });
+  assert.deepEqual(decision.decision_evidence.principal, { type: "person" });
 
   const operationContext = {
     actor_ref: trusted.actor.actor_ref,
     action: request.action,
     resource_ref: trusted.resource.resource_ref,
     tenant_id: trusted.tenant.tenant_id,
-    institution_id: trusted.institutional_membership.institution_id,
-    resource_owner_institution_id: trusted.resource.record_owner_institution_id
+    resource_scope: {
+      type: "institution_scoped",
+      requesting_institution_id: trusted.institutional_membership.institution_id,
+      resource_owner_institution_id: trusted.resource.record_owner_institution_id
+    },
+    principal: { type: "person" }
   };
 
   let executions = 0;
@@ -157,12 +205,17 @@ test("trusted context through PIP, PDP and PEP executes only the explicitly perm
     operationContext,
     verifyAuthenticity: async () => true,
     checkRevocation: async () => ({ verified: true, revoked: false }),
+    verifyPolicyAuthorityCurrent: verifyTestPolicyAuthorityCurrent,
     now,
     executeOperation: async (context) => {
       executions += 1;
       assert.equal(context.actor_ref, "authenticated-actor");
-      assert.equal(context.institution_id, "institution-001");
-      assert.equal(context.resource_owner_institution_id, "institution-002");
+      assert.deepEqual(context.resource_scope, {
+        type: "institution_scoped",
+        requesting_institution_id: "institution-001",
+        resource_owner_institution_id: "institution-002"
+      });
+      assert.deepEqual(context.principal, { type: "person" });
       return { operation_id: "integration-operation-001" };
     }
   });
@@ -188,6 +241,7 @@ test("cross-tenant resource ownership prevents policy evaluation", async () => {
   let evaluatorCalls = 0;
   if (trusted.status === TRUSTED_CONTEXT_STATUS.RESOLVED) {
     await evaluateAuthorizationDecision({
+    policyAuthorityResolver: testPolicyAuthorityResolver,
       request,
       trustedContext: trusted,
       policyInformationProviders: policyProviders(),
@@ -252,6 +306,7 @@ test("expired policy information prevents PDP permission", async () => {
 
   let evaluatorCalls = 0;
   const decision = await evaluateAuthorizationDecision({
+    policyAuthorityResolver: testPolicyAuthorityResolver,
     request,
     trustedContext: trusted,
     policyInformationProviders: expiredProviders,

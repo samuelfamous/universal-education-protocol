@@ -12,6 +12,18 @@ const SCHEMA_VERSIONS = Object.freeze({
     "../../schemas/authorization/v0.2.0/authorization-decision-evidence.schema.json",
     import.meta.url,
   ),
+  "0.3.0": new URL(
+    "../../schemas/authorization/v0.3.0/authorization-decision-evidence.schema.json",
+    import.meta.url,
+  ),
+  "0.4.0": new URL(
+    "../../schemas/authorization/v0.4.0/authorization-decision-evidence.schema.json",
+    import.meta.url,
+  ),
+  "0.5.0": new URL(
+    "../../schemas/authorization/v0.5.0/authorization-decision-evidence.schema.json",
+    import.meta.url,
+  ),
 });
 
 const DEFAULT_SCHEMA_VERSION = "0.1.0";

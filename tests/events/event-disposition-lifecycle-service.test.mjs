@@ -49,7 +49,8 @@ function withTrustedScope(repository) {
         return value.call(
           target,
           args[0],
-          suppliedScope ?? TRUSTED_SCOPE
+          suppliedScope ?? TRUSTED_SCOPE,
+          ...args.slice(2)
         );
       };
     }
@@ -106,11 +107,19 @@ function trustedProviders(overrides = {}) {
       actor_ref: "actor-001",
       actor_type: "person"
     }),
+
     resolveTenantContext: async () => ({
       verified: true,
       active: true,
       tenant_id: "tenant-001"
     }),
+
+    resolveTenantAuthorityRevision: async ({ trustedTenant }) => ({
+      verified: true,
+      tenant_id: trustedTenant.tenant_id,
+      revision: 1
+    }),
+
     resolveInstitutionMembership: async () => ({
       verified: true,
       active: true,
@@ -119,12 +128,14 @@ function trustedProviders(overrides = {}) {
       institution_id: "institution-001",
       membership_ref: "membership-001"
     }),
+
     resolveResource: async () => ({
       verified: true,
       resource_ref: "submission-001",
       tenant_id: "tenant-001",
       record_owner_institution_id: "institution-002"
     }),
+
     ...overrides
   };
 }
@@ -147,15 +158,19 @@ function policyProviders(overrides = {}) {
         [{ permission: "event.disposition.transition" }],
         "permission-source-001"
       ),
+
     relationships: async () =>
       evidence(
         [{ relationship: "institution_member" }],
         "relationship-source-001"
       ),
+
     restrictions: async () =>
       evidence([], "restriction-source-001"),
+
     delegations: async () =>
       evidence([], "delegation-source-001"),
+
     policyMetadata: async () =>
       evidence(
         {
@@ -164,6 +179,7 @@ function policyProviders(overrides = {}) {
         },
         "policy-source-001"
       ),
+
     ...overrides
   };
 }
@@ -185,24 +201,75 @@ function policyResult(overrides = {}) {
   };
 }
 
+const testPolicyAuthorityResolver = {
+  async resolve({ trustedContext: ctx }) {
+    const res = ctx.resource;
+    const isPlatform = res.record_scope === "platform_system_scoped" || Boolean(res.platform_system_scope);
+    return {
+      status: "RESOLVED",
+      resolved: true,
+      authorization_granted: false,
+      policy_set_ref: "policy-set-001",
+      policy_key: "default-policy-key",
+      policy_version_ref: "policy-version-001",
+      policy_version: "policy-set-v1",
+      policy_content_digest: "sha256:" + "b".repeat(64),
+      policy_references: ["policy-001"],
+      approval_refs: ["approval-001"],
+      publication_event_ref: "pub-event-001",
+      publication_history_revision: "pub-rev-001",
+      governance_policy_ref: "gov-policy-001",
+      governance_policy_version: "gov-v1",
+      policy_document: { rules: [] },
+      scope: {
+        tenantId: ctx.tenant.tenant_id,
+        scopeType: isPlatform ? "platform_system" : "institution",
+        institutionId: isPlatform ? null : res.record_owner_institution_id,
+        platformSystemScope: isPlatform ? res.platform_system_scope : null
+      }
+    };
+  }
+};
+
+async function verifyTestPolicyAuthorityCurrent({ policyAuthority }) {
+  return {
+    verified: true,
+    current: true,
+    ...structuredClone(policyAuthority)
+  };
+}
+
 function authorizationDependencies(overrides = {}) {
   return {
     trustedContextProviders: trustedProviders(
       overrides.trustedContextProviders
     ),
+
     policyInformationProviders: policyProviders(
       overrides.policyInformationProviders
     ),
+
+    policyAuthorityResolver:
+      overrides.policyAuthorityResolver ?? testPolicyAuthorityResolver,
+
     policyEvaluator:
       overrides.policyEvaluator ??
       (async () => policyResult()),
+
     idFactory: () => "decision-001",
+
     verifyAuthenticity:
       overrides.verifyAuthenticity ?? (async () => true),
+
     checkRevocation:
       overrides.checkRevocation ??
       (async () => ({ verified: true, revoked: false })),
+
     now: overrides.now ?? (() => new Date(FIXED_TIME)),
+
+    verifyPolicyAuthorityCurrent:
+      overrides.verifyPolicyAuthorityCurrent ?? verifyTestPolicyAuthorityCurrent,
+
     verifyObligations: overrides.verifyObligations
   };
 }
@@ -235,12 +302,14 @@ test("persists a transition only after trusted authorization and enforcement", a
   assert.equal(result.transition.transition_id, "transition-001");
   assert.equal(result.transition.to_disposition, "ACCEPTED");
   assert.equal(result.transition.actor_ref, "actor-001");
+
   assert.equal(
     result.transition.authorization_evidence_ref,
     "evidence-001"
   );
 
   const history = await repository.getDispositionHistory("submission-001");
+
   assert.equal(history.length, 1);
   assert.equal(history[0].actor_ref, "actor-001");
   assert.equal(history[0].to_disposition, "ACCEPTED");
@@ -467,6 +536,7 @@ test("does not persist when the repository rejects a stale transition", async ()
   );
 
   const history = await repository.getDispositionHistory("submission-001");
+
   assert.equal(history.length, 1);
   assert.equal(history[0].to_disposition, "QUARANTINED");
 });
@@ -474,6 +544,7 @@ test("does not persist when the repository rejects a stale transition", async ()
 test("rejects malformed lifecycle input before authorization providers run", async () => {
   const repository = await repositoryWithSubmission();
   let providerCalled = false;
+
   const invalid = input();
   delete invalid.tenant_context;
 
@@ -485,6 +556,7 @@ test("rejects malformed lifecycle input before authorization providers run", asy
         trustedContextProviders: {
           resolveAuthenticatedActor: async () => {
             providerCalled = true;
+
             return {
               verified: true,
               active: true,
@@ -526,6 +598,7 @@ test("requires the complete authorization dependency set", async () => {
 
 test("does not persist when a permit expires between PDP evaluation and PEP enforcement", async () => {
   const repository = await repositoryWithSubmission();
+
   const times = [
     "2026-11-19T16:00:00.000Z",
     "2026-11-19T16:00:00.000Z",
@@ -533,6 +606,7 @@ test("does not persist when a permit expires between PDP evaluation and PEP enfo
     "2026-11-19T16:00:00.000Z",
     "2026-11-19T18:00:00.000Z"
   ];
+
   let clockCalls = 0;
 
   const dependencies = authorizationDependencies({
@@ -548,18 +622,51 @@ test("does not persist when a permit expires between PDP evaluation and PEP enfo
     /not authorized and persisted/
   );
 
+  assert.equal(clockCalls, 5);
+  await assertNoTransition(repository);
+});
+
+test("does not persist when the lifecycle guard reaches the exact permit expiry boundary", async () => {
+  const repository = await repositoryWithSubmission();
+
+  const times = [
+    "2026-11-19T16:00:00.000Z",
+    "2026-11-19T16:00:00.000Z",
+    "2026-11-19T16:00:00.000Z",
+    "2026-11-19T16:00:00.000Z",
+    "2026-11-19T16:00:00.000Z",
+    "2026-11-19T17:00:00.000Z"
+  ];
+
+  let clockCalls = 0;
+
+  const dependencies = authorizationDependencies({
+    now: () => {
+      const value = times[Math.min(clockCalls, times.length - 1)];
+      clockCalls += 1;
+      return new Date(value);
+    }
+  });
+
+  await assert.rejects(
+    transitionEventDisposition(input(), repository, dependencies),
+    /Disposition transition is not authorized and persisted/
+  );
+
   assert.equal(clockCalls, 6);
   await assertNoTransition(repository);
 });
 
 test("does not persist when the live authorization clock returns an invalid time", async () => {
   const repository = await repositoryWithSubmission();
+
   const times = [
     new Date(FIXED_TIME),
     new Date(FIXED_TIME),
     new Date(FIXED_TIME),
     "not-a-valid-timestamp"
   ];
+
   let clockCalls = 0;
 
   const dependencies = authorizationDependencies({
@@ -573,4 +680,180 @@ test("does not persist when the live authorization clock returns an invalid time
 
   assert.equal(clockCalls, 4);
   await assertNoTransition(repository);
+});
+
+// PLATFORM_DISPOSITION_LIFECYCLE_TESTS
+
+const PLATFORM_DISPOSITION_SCOPE = Object.freeze({
+  tenant_id: "tenant-001",
+  record_scope: EVENT_LEDGER_RECORD_SCOPE.PLATFORM_SYSTEM,
+  platform_system_scope: "assessment-platform"
+});
+
+async function platformDispositionHarness({
+  actorType = "person",
+  authorityOverrides = {},
+  serviceOverrides = {},
+  omitPlatformAuthority = false
+} = {}) {
+  const repository = createInMemoryEventLedgerRepository();
+
+  await repository.appendSubmission({
+    submission_id: "submission-001",
+    event: {
+      event_id: "event-001",
+      tenant_id: "tenant-001",
+      record_scope: EVENT_LEDGER_RECORD_SCOPE.PLATFORM_SYSTEM,
+      platform_system_scope: "assessment-platform",
+      payload: { status: "present" }
+    },
+    canonical_content: JSON.stringify({
+      event_id: "event-001",
+      status: "present"
+    }),
+    disposition: "PENDING"
+  }, PLATFORM_DISPOSITION_SCOPE);
+
+  const providers = trustedProviders();
+
+  delete providers.resolveInstitutionMembership;
+
+  providers.resolveAuthenticatedActor = async () => ({
+    verified: true,
+    active: true,
+    actor_ref: "actor-001",
+    actor_type: actorType
+  });
+
+  providers.resolveResource = async () => ({
+    verified: true,
+    resource_ref: "submission-001",
+    tenant_id: "tenant-001",
+    record_scope: EVENT_LEDGER_RECORD_SCOPE.PLATFORM_SYSTEM,
+    platform_system_scope: "assessment-platform"
+  });
+
+  if (omitPlatformAuthority) {
+    delete providers.resolvePlatformSystemAuthority;
+  } else {
+    providers.resolvePlatformSystemAuthority = async (request) => ({
+      verified: true,
+      active: true,
+      authority_ref: "platform-grant-001",
+      actor_ref: "actor-001",
+      tenant_id: "tenant-001",
+      platform_system_scope: "assessment-platform",
+      action: request.action,
+      permitted_actions: [request.action],
+      accountable_owner_ref: "platform-owner-001",
+      ...authorityOverrides
+    });
+  }
+
+  if (actorType === "service") {
+    providers.resolveServicePrincipal = async (request) => ({
+      verified: true,
+      active: true,
+      service_principal_ref: "service-001",
+      actor_ref: "actor-001",
+      tenant_id: "tenant-001",
+      platform_system_scope: "assessment-platform",
+      accountable_owner_ref: "service-owner-001",
+      permitted_actions: [request.action],
+      ...serviceOverrides
+    });
+  }
+
+  const dependencies = authorizationDependencies();
+  dependencies.trustedContextProviders = providers;
+
+  return { repository, dependencies };
+}
+
+test("platform-scoped disposition permits a person with exact platform authority", async () => {
+  const harness = await platformDispositionHarness();
+
+  const result = await transitionEventDisposition(
+    input({ institution_context: undefined }),
+    harness.repository,
+    harness.dependencies
+  );
+
+  assert.equal(result.status, "executed");
+
+  const history = await harness.repository.getDispositionHistory(
+    "submission-001",
+    PLATFORM_DISPOSITION_SCOPE
+  );
+
+  assert.equal(history.length, 1);
+  assert.equal(history[0].to_disposition, "ACCEPTED");
+});
+
+test("platform-scoped disposition permits an independently authorized service principal", async () => {
+  const harness = await platformDispositionHarness({
+    actorType: "service"
+  });
+
+  const result = await transitionEventDisposition(
+    input({ institution_context: undefined }),
+    harness.repository,
+    harness.dependencies
+  );
+
+  assert.equal(result.status, "executed");
+
+  const history = await harness.repository.getDispositionHistory(
+    "submission-001",
+    PLATFORM_DISPOSITION_SCOPE
+  );
+
+  assert.equal(history.length, 1);
+  assert.equal(history[0].to_disposition, "ACCEPTED");
+});
+
+test("platform-scoped disposition fails closed when platform authority is unavailable", async () => {
+  const harness = await platformDispositionHarness({
+    omitPlatformAuthority: true
+  });
+
+  await assert.rejects(
+    transitionEventDisposition(
+      input({ institution_context: undefined }),
+      harness.repository,
+      harness.dependencies
+    )
+  );
+
+  assert.deepEqual(
+    await harness.repository.getDispositionHistory(
+      "submission-001",
+      PLATFORM_DISPOSITION_SCOPE
+    ),
+    []
+  );
+});
+
+test("platform-scoped disposition fails closed when authority scope does not match the resource", async () => {
+  const harness = await platformDispositionHarness({
+    authorityOverrides: {
+      platform_system_scope: "different-platform"
+    }
+  });
+
+  await assert.rejects(
+    transitionEventDisposition(
+      input({ institution_context: undefined }),
+      harness.repository,
+      harness.dependencies
+    )
+  );
+
+  assert.deepEqual(
+    await harness.repository.getDispositionHistory(
+      "submission-001",
+      PLATFORM_DISPOSITION_SCOPE
+    ),
+    []
+  );
 });

@@ -1,9 +1,13 @@
+import { markTestFixture } from "../security/production-provenance.mjs";
 import {
   EVENT_LEDGER_REPOSITORY_RESULT,
   EVENT_LEDGER_RECORD_SCOPE,
   assertTrustedLedgerScope,
   assertEventLedgerRepository
 } from "./event-ledger-repository.mjs";
+
+const IDENTITY_PROFILES = new Set(["legacy-unversioned-v0", "uep-event-identity-jcs-v1"]);
+const LEGACY_IDENTITY_PROFILE = "legacy-unversioned-v0";
 
 const INITIAL_DISPOSITIONS = new Set([
   "PENDING",
@@ -145,6 +149,11 @@ function validateSubmission(input) {
     throw new TypeError("Submission requires canonical_content as a string.");
   }
 
+  const identityProfile = input.identity_profile ?? LEGACY_IDENTITY_PROFILE;
+  if (typeof identityProfile !== "string" || !IDENTITY_PROFILES.has(identityProfile)) {
+    throw new TypeError("Submission contains an unsupported identity_profile.");
+  }
+
   if (!INITIAL_DISPOSITIONS.has(input.disposition)) {
     throw new TypeError(
       "Initial disposition must be PENDING, REJECTED, or QUARANTINED."
@@ -204,10 +213,48 @@ function validateTransition(input) {
  * immutable. An integrity conflict blocks acceptance for the affected
  * tenant-scoped event identity.
  *
- * This adapter does not provide durable persistence, cross-process
- * coordination, cryptographic canonicalization, authentication, or
- * authorization.
+ * This adapter structurally validates fenced submission evidence, but it
+ * does not provide transactional authority-revision freshness or
+ * cross-process concurrency guarantees; those guarantees belong to the
+ * SQLite implementation.
+ *
+ * This adapter also does not provide durable persistence, cryptographic
+ * canonicalization, authentication, or authorization.
  */
+function validateFencedSubmissionEvidence(
+  input,
+  scope,
+  evidence,
+  trustedResourceRef
+) {
+  if (
+    evidence === null ||
+    typeof evidence !== "object" ||
+    Array.isArray(evidence)
+  ) {
+    throw new TypeError("Authorization evidence is required.");
+  }
+
+  if (evidence.evidence_schema_version !== "0.5.0") {
+    throw new Error("Event submission requires authorization evidence schema v0.5.0.");
+  }
+
+  if (
+    evidence.outcome !== "PERMIT" ||
+    evidence.action !== "event.submission.create" ||
+    evidence.tenant_scope !== scope.tenant_id ||
+    evidence.actor_ref !== input.event.actor_ref ||
+    typeof trustedResourceRef !== "string" ||
+    !trustedResourceRef.trim() ||
+    evidence.resource_ref !== trustedResourceRef ||
+    evidence.authority_revision?.tenant_id !== scope.tenant_id ||
+    !Number.isSafeInteger(evidence.authority_revision?.revision) ||
+    evidence.authority_revision.revision <= 0
+  ) {
+    throw new Error("Event submission authorization evidence is invalid.");
+  }
+}
+
 export function createInMemoryEventLedgerRepository() {
   const identities = new Map();
   const submissions = new Map();
@@ -227,6 +274,26 @@ export function createInMemoryEventLedgerRepository() {
   }
 
   const repository = {
+    async appendFencedSubmission(
+      input,
+      trustedScope,
+      decisionEvidence,
+      trustedResourceRef
+    ) {
+      validateSubmission(input);
+
+      const scope = normalizeScope(trustedScope);
+
+      validateFencedSubmissionEvidence(
+        input,
+        scope,
+        decisionEvidence,
+        trustedResourceRef
+      );
+
+      return repository.appendSubmission(input, scope);
+    },
+
     async appendSubmission(input, trustedScope) {
       validateSubmission(input);
 
@@ -238,6 +305,7 @@ export function createInMemoryEventLedgerRepository() {
       }
 
       const eventId = input.event.event_id;
+      const identityProfile = input.identity_profile ?? LEGACY_IDENTITY_PROFILE;
       const key = identityKey(scope.tenant_id, eventId);
       const existingIdentity = identities.get(key);
 
@@ -252,6 +320,7 @@ export function createInMemoryEventLedgerRepository() {
           record_scope: scope.record_scope,
           record_owner_institution_id: scope.record_owner_institution_id,
           platform_system_scope: scope.platform_system_scope,
+          identity_profile: identityProfile,
           canonical_content: input.canonical_content,
           first_submission_id: input.submission_id,
           integrity_conflict_detected: false
@@ -266,6 +335,7 @@ export function createInMemoryEventLedgerRepository() {
 
         if (
           sameOwnershipScope &&
+          existingIdentity.identity_profile === identityProfile &&
           existingIdentity.canonical_content === input.canonical_content
         ) {
           identityResult = EVENT_LEDGER_REPOSITORY_RESULT.DUPLICATE;
@@ -286,6 +356,7 @@ export function createInMemoryEventLedgerRepository() {
         submission_id: input.submission_id,
         event_id: eventId,
         event: input.event,
+        identity_profile: identityProfile,
         canonical_content: input.canonical_content,
         disposition: effectiveDisposition,
         identity_result: identityResult,
@@ -476,5 +547,5 @@ export function createInMemoryEventLedgerRepository() {
     }
   };
 
-  return assertEventLedgerRepository(repository);
+  return markTestFixture(assertEventLedgerRepository(repository), "in_memory_event_ledger_repository");
 }
