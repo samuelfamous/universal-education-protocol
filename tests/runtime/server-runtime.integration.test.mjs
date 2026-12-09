@@ -599,11 +599,16 @@ test("HTTP-to-SQLite cryptographic key lifecycle & signed governance end-to-end"
       database.prepare("INSERT INTO authorization_permission_assignments (assignment_ref, permission_key, tenant_id, actor_ref, scope_type, institution_id, platform_system_scope, resource_ref, purpose, status, valid_from, valid_until, granted_by_actor_ref, authority_ref, reason, created_at, updated_at) VALUES (?, ?, ?, ?, 'institution', ?, NULL, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)").run("pa-key-rot", "perm.key.rotate", "tenant-e2e-001", "actor-001", "inst-e2e-001", "signing-key:key-pub-1", "signing_key_lifecycle", "2026-01-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z", "actor-reviewer-1", "auth-001", "Authorized key rotation", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
       const ts = "2026-01-01T00:00:00.000Z";
 
+      const initialRevision = database.prepare(
+        "SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?"
+      ).get("tenant-e2e-001").revision;
+
       const enrollActive = (spec) => {
         keyLifecycleRepository.registerSigningKey({
           ...spec,
           tenantId: "tenant-e2e-001",
           institutionId: "inst-e2e-001",
+          expectedAuthorityRevision: initialRevision,
           actorRef: "actor-001",
           reason: "Seed initial governance key",
           occurredAt: ts
@@ -611,6 +616,8 @@ test("HTTP-to-SQLite cryptographic key lifecycle & signed governance end-to-end"
         keyLifecycleRepository.transitionSigningKey({
           keyId: spec.keyId,
           targetStatus: KEY_STATUS.ACTIVE,
+          tenantId: "tenant-e2e-001",
+          expectedAuthorityRevision: initialRevision,
           actorRef: "actor-001",
           authorityRef: spec.authorityRef,
           reason: "Activate initial governance key",

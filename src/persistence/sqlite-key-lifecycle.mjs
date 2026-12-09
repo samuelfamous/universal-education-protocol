@@ -344,9 +344,50 @@ export function createSqliteKeyLifecycleRepository(database) {
     );
   }
 
+  function assertCurrentTenantAuthorityRevision({
+    tenantId,
+    expectedAuthorityRevision
+  }) {
+    if (
+      !nonEmptyString(tenantId) ||
+      !Number.isSafeInteger(expectedAuthorityRevision) ||
+      expectedAuthorityRevision < 1
+    ) {
+      throw new TypeError(
+        "A tenant ID and positive expected authority revision are required"
+      );
+    }
+
+    const current = database.prepare(`
+      SELECT tenant_id, revision
+      FROM tenant_authority_revisions
+      WHERE tenant_id = ?
+    `).get(tenantId);
+
+    if (!current) {
+      throw new Error(
+        `Tenant authority revision is missing for ${tenantId}`
+      );
+    }
+
+    if (
+      current.tenant_id !== tenantId ||
+      !Number.isSafeInteger(current.revision) ||
+      current.revision !== expectedAuthorityRevision
+    ) {
+      throw new Error(
+        `Stale or invalid tenant authority revision for ${tenantId}: expected ${expectedAuthorityRevision}, found ${current.revision}`
+      );
+    }
+  }
+
   function registerSigningKey(params) {
     database.exec("BEGIN IMMEDIATE");
     try {
+      assertCurrentTenantAuthorityRevision({
+        tenantId: params.tenantId,
+        expectedAuthorityRevision: params.expectedAuthorityRevision
+      });
       insertKeyAndAuditInCurrentTx(params);
       database.exec("COMMIT");
     } catch (error) {
@@ -359,6 +400,10 @@ export function createSqliteKeyLifecycleRepository(database) {
   function transitionSigningKey(params) {
     database.exec("BEGIN IMMEDIATE");
     try {
+      assertCurrentTenantAuthorityRevision({
+        tenantId: params.tenantId,
+        expectedAuthorityRevision: params.expectedAuthorityRevision
+      });
       transitionKeyInCurrentTx(params);
       database.exec("COMMIT");
     } catch (error) {
@@ -368,7 +413,63 @@ export function createSqliteKeyLifecycleRepository(database) {
     return getSigningKey(params.keyId);
   }
 
+  function bootstrapSigningKey(params) {
+    const {
+      tenantId,
+      expectedAuthorityRevision,
+      authorityRef,
+      keyId,
+      actorRef,
+      reason = "Governed trust-anchor bootstrap",
+      occurredAt
+    } = params;
+
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      // Must remain the first database operation in this transaction.
+      assertCurrentTenantAuthorityRevision({
+        tenantId,
+        expectedAuthorityRevision
+      });
+
+      const existingKeys = listSigningKeysByAuthority({
+        tenantId,
+        authorityRef
+      });
+
+      if (existingKeys.length > 0) {
+        throw new Error(
+          `Authority ${authorityRef} already has enrolled signing keys; bootstrap is single-use`
+        );
+      }
+
+      insertKeyAndAuditInCurrentTx({
+        ...params,
+        reason: `${reason} (bootstrap enrollment)`
+      });
+
+      transitionKeyInCurrentTx({
+        keyId,
+        expectedCurrentStatus: KEY_STATUS.PENDING,
+        targetStatus: KEY_STATUS.ACTIVE,
+        actorRef,
+        authorityRef,
+        reason: `${reason} (bootstrap activation)`,
+        occurredAt
+      });
+
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+
+    return getSigningKey(keyId);
+  }
+
   function rotateSigningKey({
+    tenantId,
+    expectedAuthorityRevision,
     currentKeyId,
     replacementKey,
     actorRef,
@@ -383,15 +484,58 @@ export function createSqliteKeyLifecycleRepository(database) {
 
     database.exec("BEGIN IMMEDIATE");
     try {
+      assertCurrentTenantAuthorityRevision({
+        tenantId,
+        expectedAuthorityRevision
+      });
       const existing = getSigningKey(currentKeyId);
       if (!existing) {
         throw new Error(`Unknown signing key: ${currentKeyId}`);
       }
+      if (existing.tenant_id !== tenantId) {
+        throw new Error(
+          `Signing key ${currentKeyId} does not belong to tenant ${tenantId}`
+        );
+      }
+
       if (existing.authority_ref !== authorityRef) {
         throw new Error(`Authority ${authorityRef} does not own key ${currentKeyId}`);
       }
+
       if (existing.status !== KEY_STATUS.ACTIVE) {
-        throw new Error(`Only an active key can be rotated (current status: ${existing.status})`);
+        throw new Error(
+          `Only an active key can be rotated (current status: ${existing.status})`
+        );
+      }
+
+      if (replacementKey.tenantId !== tenantId) {
+        throw new Error(
+          "Replacement signing key must belong to the fenced tenant"
+        );
+      }
+
+      if (replacementKey.scopeType !== existing.scope_type) {
+        throw new Error(
+          "Replacement signing key must preserve the existing key scope type"
+        );
+      }
+
+      if ((replacementKey.institutionId ?? null) !== (existing.institution_id ?? null)) {
+        throw new Error(
+          "Replacement signing key must preserve the existing institution scope"
+        );
+      }
+
+      if ((replacementKey.platformSystemScope ?? null) !== (existing.platform_system_scope ?? null)) {
+        throw new Error(
+          "Replacement signing key must preserve the existing platform-system scope"
+        );
+      }
+
+      if (replacementKey.keyRole !== existing.key_role) {
+        throw new Error(
+          "Replacement signing key must preserve the existing key role"
+        );
       }
 
       insertKeyAndAuditInCurrentTx({
@@ -566,6 +710,7 @@ export function createSqliteKeyLifecycleRepository(database) {
     getSigningKey,
     listSigningKeysByAuthority,
     listKeyLifecycleEvents,
+    bootstrapSigningKey,
     registerSigningKey,
     transitionSigningKey,
     rotateSigningKey,

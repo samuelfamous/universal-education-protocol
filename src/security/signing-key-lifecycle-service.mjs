@@ -133,7 +133,8 @@ export function createSigningKeyLifecycleService({
       execute: async () => {
         mutationResult = await executeMutation({
           verifiedActorRef: trustedContext.actor.actor_ref,
-          occurredAt
+          occurredAt,
+          tenantAuthorityRevision: currentRevision
         });
         return mutationResult;
       }
@@ -182,12 +183,11 @@ export function createSigningKeyLifecycleService({
       authorityRef,
       resourceRef: `signing-key:${keySpec?.keyId ?? "unknown"}`,
       expectedAuthorityRevision,
-      executeMutation: async ({ verifiedActorRef, occurredAt }) => {
-        const existingKeys = keyRepository.listSigningKeysByAuthority({ tenantId, authorityRef });
-        if (existingKeys.length > 0) {
-          throw new Error(`Authority ${authorityRef} already has enrolled signing keys; bootstrap is single-use`);
-        }
-
+      executeMutation: async ({
+        verifiedActorRef,
+        occurredAt,
+        tenantAuthorityRevision
+      }) => {
         const bootstrapCheck = await verifyGovernanceBootstrap({
           applicantActorRef: verifiedActorRef,
           authorityRef,
@@ -199,32 +199,34 @@ export function createSigningKeyLifecycleService({
         });
 
         if (!bootstrapCheck || bootstrapCheck.verified !== true || bootstrapCheck.approved !== true) {
-          throw new Error(`Trust-anchor bootstrap governance verification failed (${bootstrapCheck?.reason ?? "unverified"})`);
+          throw new Error(
+            `Trust-anchor bootstrap governance verification failed (${bootstrapCheck?.reason ?? "unverified"})`
+          );
         }
 
-        const approvers = Array.isArray(bootstrapCheck.approver_actor_refs) ? bootstrapCheck.approver_actor_refs : [];
-        if (approvers.includes(verifiedActorRef) || approvers.includes(keySpec.ownerActorRef)) {
-          throw new Error("Trust-anchor bootstrap forbids self-elevation by applicant or key owner");
+        const approvers = Array.isArray(bootstrapCheck.approver_actor_refs)
+          ? bootstrapCheck.approver_actor_refs
+          : [];
+
+        if (
+          approvers.includes(verifiedActorRef) ||
+          approvers.includes(keySpec.ownerActorRef)
+        ) {
+          throw new Error(
+            "Trust-anchor bootstrap forbids self-elevation by applicant or key owner"
+          );
         }
 
-        keyRepository.registerSigningKey({
+        return keyRepository.bootstrapSigningKey({
           ...keySpec,
-          authorityRef,
           tenantId,
           institutionId,
           platformSystemScope,
-          actorRef: verifiedActorRef,
-          reason: `${reason} (bootstrap enrollment)`,
-          occurredAt
-        });
-
-        return keyRepository.transitionSigningKey({
-          keyId: keySpec.keyId,
-          targetStatus: KEY_STATUS.ACTIVE,
-          actorRef: verifiedActorRef,
           authorityRef,
-          reason: `${reason} (bootstrap activation)`,
-          occurredAt
+          actorRef: verifiedActorRef,
+          reason,
+          occurredAt,
+          expectedAuthorityRevision: tenantAuthorityRevision
         });
       }
     });
@@ -249,7 +251,11 @@ export function createSigningKeyLifecycleService({
       authorityRef,
       resourceRef: `signing-key:${keySpec?.keyId ?? "unknown"}`,
       expectedAuthorityRevision,
-      executeMutation: async ({ verifiedActorRef, occurredAt }) =>
+      executeMutation: async ({
+        verifiedActorRef,
+        occurredAt,
+        tenantAuthorityRevision
+      }) =>
         keyRepository.registerSigningKey({
           ...keySpec,
           authorityRef,
@@ -258,7 +264,8 @@ export function createSigningKeyLifecycleService({
           platformSystemScope,
           actorRef: verifiedActorRef,
           reason,
-          occurredAt
+          occurredAt,
+          expectedAuthorityRevision: tenantAuthorityRevision
         })
     });
   }
@@ -297,7 +304,11 @@ export function createSigningKeyLifecycleService({
       authorityRef,
       resourceRef: `signing-key:${keyId}`,
       expectedAuthorityRevision,
-      executeMutation: async ({ verifiedActorRef, occurredAt }) =>
+      executeMutation: async ({
+        verifiedActorRef,
+        occurredAt,
+        tenantAuthorityRevision
+      }) =>
         keyRepository.transitionSigningKey({
           keyId,
           targetStatus,
@@ -306,7 +317,9 @@ export function createSigningKeyLifecycleService({
           reason,
           occurredAt,
           compromise,
-          newValidUntil
+          newValidUntil,
+          tenantId,
+          expectedAuthorityRevision: tenantAuthorityRevision
         })
     });
   }
@@ -332,7 +345,11 @@ export function createSigningKeyLifecycleService({
       authorityRef,
       resourceRef: `signing-key:${currentKeyId}`,
       expectedAuthorityRevision,
-      executeMutation: async ({ verifiedActorRef, occurredAt }) =>
+      executeMutation: async ({
+        verifiedActorRef,
+        occurredAt,
+        tenantAuthorityRevision
+      }) =>
         keyRepository.rotateSigningKey({
           currentKeyId,
           replacementKey: {
@@ -341,6 +358,8 @@ export function createSigningKeyLifecycleService({
             institutionId,
             platformSystemScope
           },
+          tenantId,
+          expectedAuthorityRevision: tenantAuthorityRevision,
           actorRef: verifiedActorRef,
           authorityRef,
           reason,

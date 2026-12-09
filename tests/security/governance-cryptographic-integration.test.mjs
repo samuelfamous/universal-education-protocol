@@ -54,6 +54,18 @@ test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves 
   const keyRepo = createSqliteKeyLifecycleRepository(db);
   const policyRepo = createSqlitePolicyAuthorityRepository(db);
 
+  // Seed tenant and institution before registering keys so tenant_authority_revisions exists
+  db.prepare("INSERT INTO tenants (tenant_id, display_name, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)")
+    .run("tenant-1", "Tenant One", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+  db.prepare("INSERT INTO institutions (institution_id, display_name, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)")
+    .run("inst-1", "Institution One", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+  db.prepare("INSERT INTO tenant_institutions (tenant_id, institution_id, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)")
+    .run("tenant-1", "inst-1", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+
+  const tenantRev = db.prepare(
+    "SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?"
+  ).get("tenant-1").revision;
+
   const pubKey = generateRsaKey("key-gov-pub-1");
   const rev1Key = generateRsaKey("key-gov-rev-1");
   const rev2Key = generateRsaKey("key-gov-rev-2");
@@ -66,6 +78,7 @@ test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves 
       scopeType: "institution",
       tenantId: "tenant-1",
       institutionId: "inst-1",
+      expectedAuthorityRevision: tenantRev,
       algorithm: "RS256",
       validFrom: "2026-01-01T00:00:00.000Z",
       validUntil: "2027-01-01T00:00:00.000Z",
@@ -75,6 +88,8 @@ test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves 
     keyRepo.transitionSigningKey({
       keyId: cfg.keyId,
       targetStatus: KEY_STATUS.ACTIVE,
+      tenantId: "tenant-1",
+      expectedAuthorityRevision: tenantRev,
       actorRef: "actor-sec-admin",
       authorityRef: cfg.authorityRef,
       reason: "Active for institution governance",
@@ -117,14 +132,6 @@ test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves 
     keyRole: KEY_ROLES.REVOCATION_ATTESTATION,
     publicJwk: revocKey.publicJwk
   });
-
-  // Seed tenant, institution, actors, policy set, policy version, approvals, and publication
-  db.prepare("INSERT INTO tenants (tenant_id, display_name, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)")
-    .run("tenant-1", "Tenant One", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
-  db.prepare("INSERT INTO institutions (institution_id, display_name, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)")
-    .run("inst-1", "Institution One", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
-  db.prepare("INSERT INTO tenant_institutions (tenant_id, institution_id, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)")
-    .run("tenant-1", "inst-1", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
 
   for (const actorId of ["actor-policy-author", "actor-reviewer-1", "actor-reviewer-2", "actor-publisher"]) {
     db.prepare("INSERT INTO actors (actor_ref, actor_type, status, created_at, updated_at) VALUES (?, 'person', 'active', ?, ?)")
@@ -325,9 +332,15 @@ test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves 
   assert.equal(verified.current, true);
 
   // 3. Emergency compromise revocation of publication key immediately invalidates verification
+  const currentTenantRev = db.prepare(
+    "SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?"
+  ).get("tenant-1").revision;
+
   keyRepo.transitionSigningKey({
     keyId: "key-gov-pub-1",
     targetStatus: KEY_STATUS.REVOKED,
+    tenantId: "tenant-1",
+    expectedAuthorityRevision: currentTenantRev,
     actorRef: "actor-sec-admin",
     authorityRef: "inst-pub-authority",
     reason: "Compromised publication key",

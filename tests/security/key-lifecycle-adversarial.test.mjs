@@ -48,11 +48,30 @@ async function signDetached({ privateKey, kid, authorityRef, signedAt, payload }
 function setupRepo() {
   const db = openSqliteDatabase({ driver: "sqlite", databasePath: ":memory:", busyTimeoutMs: 5000 });
   runSqliteMigrations(db, SQLITE_MIGRATIONS);
-  return { db, repo: createSqliteKeyLifecycleRepository(db) };
+  db.prepare(
+    "INSERT INTO tenants (tenant_id, display_name, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)"
+  ).run("tenant-1", "Tenant One", "2026-12-07T00:00:00.000Z", "2026-12-07T00:00:00.000Z");
+  const bumpTenant1 = db.prepare(
+    "UPDATE tenant_authority_revisions SET revision = revision + 1, updated_at = ? WHERE tenant_id = ?"
+  );
+  bumpTenant1.run("2026-12-07T00:00:00.000Z", "tenant-1");
+  bumpTenant1.run("2026-12-07T00:00:00.000Z", "tenant-1");
+  bumpTenant1.run("2026-12-07T00:00:00.000Z", "tenant-1");
+
+  db.prepare(
+    "INSERT INTO tenants (tenant_id, display_name, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)"
+  ).run("t-1", "Tenant T1", "2026-12-07T00:00:00.000Z", "2026-12-07T00:00:00.000Z");
+
+  return {
+    db,
+    repo: createSqliteKeyLifecycleRepository(db),
+    tenant1Revision: db.prepare("SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?").get("tenant-1").revision,
+    t1Revision: db.prepare("SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?").get("t-1").revision
+  };
 }
 
 test("Finding 1 & Trust-Anchor Bootstrap: rejects unauthorized actors, stale revisions, and self-elevation, while permitting governed lifecycle operations", async () => {
-  const { db, repo } = setupRepo();
+  const { db, repo, tenant1Revision } = setupRepo();
   try {
     let currentRevision = 4;
     const key1 = await createEd25519KeyMaterial("key-root-1");
@@ -185,6 +204,7 @@ test("Finding 1 & Trust-Anchor Bootstrap: rejects unauthorized actors, stale rev
       authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
       tenantId: "tenant-1",
       institutionId: "inst-1",
+      expectedAuthorityRevision: tenant1Revision,
       authorityRef: "auth:inst-1",
       expectedAuthorityRevision: 4,
       governanceAttestation: { approvers: ["actor:dean-1", "actor:dean-2"] },
@@ -206,6 +226,7 @@ test("Finding 1 & Trust-Anchor Bootstrap: rejects unauthorized actors, stale rev
       authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
       tenantId: "tenant-1",
       institutionId: "inst-1",
+      expectedAuthorityRevision: tenant1Revision,
       authorityRef: "auth:inst-1",
       currentKeyId: "key-root-1",
       expectedAuthorityRevision: 4,
@@ -228,7 +249,7 @@ test("Finding 1 & Trust-Anchor Bootstrap: rejects unauthorized actors, stale rev
 });
 
 test("Finding 2 & 3: rotation is atomic on partial failure and transitions enforce optimistic state predicate", async () => {
-  const { db, repo } = setupRepo();
+  const { db, repo, t1Revision } = setupRepo();
   try {
     const k1 = await createEd25519KeyMaterial("k-1");
     const k2 = await createEd25519KeyMaterial("k-2");
@@ -240,6 +261,7 @@ test("Finding 2 & 3: rotation is atomic on partial failure and transitions enfor
       keyRole: KEY_ROLES.POLICY_PUBLICATION,
       scopeType: "tenant",
       tenantId: "t-1",
+      expectedAuthorityRevision: t1Revision,
       algorithm: "EdDSA",
       publicJwk: k1.publicJwk,
       validFrom: "2026-12-07T00:00:00.000Z",
@@ -249,6 +271,8 @@ test("Finding 2 & 3: rotation is atomic on partial failure and transitions enfor
     });
     repo.transitionSigningKey({
       keyId: "k-1",
+      tenantId: "t-1",
+      expectedAuthorityRevision: t1Revision,
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor:admin",
       authorityRef: "auth:1",
@@ -259,6 +283,8 @@ test("Finding 2 & 3: rotation is atomic on partial failure and transitions enfor
     assert.throws(
       () =>
         repo.rotateSigningKey({
+          tenantId: "t-1",
+          expectedAuthorityRevision: t1Revision,
           currentKeyId: "k-1",
           replacementKey: {
             keyId: "k-2",
@@ -293,7 +319,7 @@ test("Finding 2 & 3: rotation is atomic on partial failure and transitions enfor
 });
 
 test("Finding 4 & 5: rejects substituted publication events, governance authority mismatch, and envelope metadata poisoning", async () => {
-  const { db, repo } = setupRepo();
+  const { db, repo, tenant1Revision } = setupRepo();
   try {
     const pubKey = await createEd25519KeyMaterial("pub-key-1");
     const appKey = await createEd25519KeyMaterial("app-key-1");
@@ -306,6 +332,7 @@ test("Finding 4 & 5: rejects substituted publication events, governance authorit
       scopeType: "institution",
       tenantId: "tenant-1",
       institutionId: "inst-1",
+      expectedAuthorityRevision: tenant1Revision,
       algorithm: "EdDSA",
       publicJwk: pubKey.publicJwk,
       validFrom: "2026-12-07T00:00:00.000Z",
@@ -315,6 +342,8 @@ test("Finding 4 & 5: rejects substituted publication events, governance authorit
     });
     repo.transitionSigningKey({
       keyId: "pub-key-1",
+      tenantId: "tenant-1",
+      expectedAuthorityRevision: tenant1Revision,
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor:admin",
       authorityRef: "auth:inst-1",
@@ -330,6 +359,7 @@ test("Finding 4 & 5: rejects substituted publication events, governance authorit
       scopeType: "institution",
       tenantId: "tenant-1",
       institutionId: "inst-1",
+      expectedAuthorityRevision: tenant1Revision,
       algorithm: "EdDSA",
       publicJwk: appKey.publicJwk,
       validFrom: "2026-12-07T00:00:00.000Z",
@@ -339,6 +369,8 @@ test("Finding 4 & 5: rejects substituted publication events, governance authorit
     });
     repo.transitionSigningKey({
       keyId: "app-key-1",
+      tenantId: "tenant-1",
+      expectedAuthorityRevision: tenant1Revision,
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor:admin",
       authorityRef: "auth:inst-1",
@@ -430,6 +462,345 @@ test("Finding 4 & 5: rejects substituted publication events, governance authorit
         }),
       /cannot sign artifact type/
     );
+  } finally {
+    db.close();
+  }
+});
+
+test("Commit-time authority fence: rejects key mutation when tenant authority revision advances after PEP evaluation before repository commit", async () => {
+  const { db, repo, tenant1Revision } = setupRepo();
+  try {
+    const keyRace = await createEd25519KeyMaterial("key-race-1");
+    let currentRevision = tenant1Revision;
+
+    const service = createSigningKeyLifecycleService({
+      keyRepository: repo,
+      trustedClock: () => "2026-12-07T09:00:00.000Z",
+      resolveTenantAuthorityRevision: async () => currentRevision,
+      resolveTrustedContext: async ({ authenticatedIdentity, tenantId, institutionId }) => ({
+        resolved: true,
+        actor: { actor_ref: authenticatedIdentity.actor_ref, type: "person" },
+        tenant: { tenant_id: tenantId },
+        institution: institutionId ? { institution_id: institutionId } : null
+      }),
+      evaluatePolicy: async ({ operationContext }) => ({
+        outcome: "PERMIT",
+        operationContext
+      }),
+      enforceDecision: async ({ execute }) => {
+        // Simulate a concurrent authority change occurring after PEP evaluation
+        // and immediately before the protected repository transaction opens.
+        db.prepare(
+          "UPDATE tenant_authority_revisions SET revision = revision + 1, updated_at = ? WHERE tenant_id = ?"
+        ).run("2026-12-07T09:00:00.500Z", "tenant-1");
+        const value = await execute();
+        return { status: ENFORCEMENT_STATUS.EXECUTED, executed: true, value };
+      }
+    });
+
+    await assert.rejects(
+      () =>
+        service.enrollKey({
+          authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
+          tenantId: "tenant-1",
+          institutionId: "inst-1",
+          authorityRef: "auth:inst-1",
+          expectedAuthorityRevision: tenant1Revision,
+          keySpec: {
+            keyId: "key-race-1",
+            ownerActorRef: "actor:pub-1",
+            keyRole: KEY_ROLES.POLICY_PUBLICATION,
+            scopeType: "institution",
+            algorithm: "EdDSA",
+            publicJwk: keyRace.publicJwk,
+            validFrom: "2026-12-07T00:00:00.000Z",
+            validUntil: "2027-12-07T00:00:00.000Z"
+          }
+        }),
+      /Stale or invalid tenant authority revision/
+    );
+
+    // No key row or lifecycle audit event may be persisted on fence rejection.
+    assert.equal(repo.getSigningKey("key-race-1"), null);
+    assert.equal(repo.listKeyLifecycleEvents("key-race-1").length, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, platform-system scope, and key role changes without partial writes", async () => {
+  const { db, repo, tenant1Revision, t1Revision } = setupRepo();
+  try {
+    const instOrig = await createEd25519KeyMaterial("key-inst-orig");
+    const instReplBadTenant = await createEd25519KeyMaterial("key-inst-bad-tenant");
+    const instReplBadInst = await createEd25519KeyMaterial("key-inst-bad-inst");
+    const instReplBadRole = await createEd25519KeyMaterial("key-inst-bad-role");
+    const instReplServiceBypass = await createEd25519KeyMaterial("key-inst-svc-bypass");
+
+    const platOrig = await createEd25519KeyMaterial("key-plat-orig");
+    const platReplBadScope = await createEd25519KeyMaterial("key-plat-bad-scope");
+
+    // Seed active institution-scoped key on tenant-1 / inst-1
+    repo.registerSigningKey({
+      keyId: "key-inst-orig",
+      authorityRef: "auth:inst-1",
+      ownerActorRef: "actor:pub-1",
+      keyRole: KEY_ROLES.POLICY_PUBLICATION,
+      scopeType: "institution",
+      tenantId: "tenant-1",
+      institutionId: "inst-1",
+      expectedAuthorityRevision: tenant1Revision,
+      algorithm: "EdDSA",
+      publicJwk: instOrig.publicJwk,
+      validFrom: "2026-12-07T00:00:00.000Z",
+      validUntil: "2027-12-07T00:00:00.000Z",
+      actorRef: "actor:admin",
+      occurredAt: "2026-12-07T01:00:00.000Z"
+    });
+    repo.transitionSigningKey({
+      keyId: "key-inst-orig",
+      tenantId: "tenant-1",
+      expectedAuthorityRevision: tenant1Revision,
+      targetStatus: KEY_STATUS.ACTIVE,
+      actorRef: "actor:admin",
+      authorityRef: "auth:inst-1",
+      reason: "activate institution key",
+      occurredAt: "2026-12-07T01:05:00.000Z"
+    });
+
+    // Seed active platform-scoped key on t-1 / platform_audit
+    repo.registerSigningKey({
+      keyId: "key-plat-orig",
+      authorityRef: "auth:plat-1",
+      ownerActorRef: "actor:plat-1",
+      keyRole: KEY_ROLES.DECISION_AUTHORITY,
+      scopeType: "platform_system",
+      tenantId: "t-1",
+      platformSystemScope: "platform_audit",
+      expectedAuthorityRevision: t1Revision,
+      algorithm: "EdDSA",
+      publicJwk: platOrig.publicJwk,
+      validFrom: "2026-12-07T00:00:00.000Z",
+      validUntil: "2027-12-07T00:00:00.000Z",
+      actorRef: "actor:admin",
+      occurredAt: "2026-12-07T01:00:00.000Z"
+    });
+    repo.transitionSigningKey({
+      keyId: "key-plat-orig",
+      tenantId: "t-1",
+      expectedAuthorityRevision: t1Revision,
+      targetStatus: KEY_STATUS.ACTIVE,
+      actorRef: "actor:admin",
+      authorityRef: "auth:plat-1",
+      reason: "activate platform key",
+      occurredAt: "2026-12-07T01:05:00.000Z"
+    });
+
+    const assertRejectedRotationUnchanged = ({
+      fn,
+      expectedError,
+      originalKeyId,
+      rejectedKeyId,
+      expectedOriginalEventCount
+    }) => {
+      assert.throws(fn, expectedError);
+      assert.equal(repo.getSigningKey(rejectedKeyId), null);
+      assert.equal(repo.listKeyLifecycleEvents(rejectedKeyId).length, 0);
+      assert.equal(repo.getSigningKey(originalKeyId).status, KEY_STATUS.ACTIVE);
+      assert.equal(repo.listKeyLifecycleEvents(originalKeyId).length, expectedOriginalEventCount);
+    };
+
+    // 1. Replacement key uses another tenant ID (direct repository call)
+    assertRejectedRotationUnchanged({
+      fn: () =>
+        repo.rotateSigningKey({
+          tenantId: "tenant-1",
+          expectedAuthorityRevision: tenant1Revision,
+          currentKeyId: "key-inst-orig",
+          replacementKey: {
+            keyId: "key-inst-bad-tenant",
+            ownerActorRef: "actor:pub-1",
+            keyRole: KEY_ROLES.POLICY_PUBLICATION,
+            scopeType: "institution",
+            tenantId: "t-1",
+            institutionId: "inst-1",
+            algorithm: "EdDSA",
+            publicJwk: instReplBadTenant.publicJwk,
+            validFrom: "2026-12-07T02:00:00.000Z",
+            validUntil: "2027-12-07T02:00:00.000Z"
+          },
+          actorRef: "actor:admin",
+          authorityRef: "auth:inst-1",
+          occurredAt: "2026-12-07T02:00:00.000Z"
+        }),
+      expectedError: /Replacement signing key must belong to the fenced tenant/,
+      originalKeyId: "key-inst-orig",
+      rejectedKeyId: "key-inst-bad-tenant",
+      expectedOriginalEventCount: 2
+    });
+
+    // 2. Replacement key uses a different institution (direct repository call)
+    assertRejectedRotationUnchanged({
+      fn: () =>
+        repo.rotateSigningKey({
+          tenantId: "tenant-1",
+          expectedAuthorityRevision: tenant1Revision,
+          currentKeyId: "key-inst-orig",
+          replacementKey: {
+            keyId: "key-inst-bad-inst",
+            ownerActorRef: "actor:pub-1",
+            keyRole: KEY_ROLES.POLICY_PUBLICATION,
+            scopeType: "institution",
+            tenantId: "tenant-1",
+            institutionId: "inst-2",
+            algorithm: "EdDSA",
+            publicJwk: instReplBadInst.publicJwk,
+            validFrom: "2026-12-07T02:00:00.000Z",
+            validUntil: "2027-12-07T02:00:00.000Z"
+          },
+          actorRef: "actor:admin",
+          authorityRef: "auth:inst-1",
+          occurredAt: "2026-12-07T02:00:00.000Z"
+        }),
+      expectedError: /Replacement signing key must preserve the existing institution scope/,
+      originalKeyId: "key-inst-orig",
+      rejectedKeyId: "key-inst-bad-inst",
+      expectedOriginalEventCount: 2
+    });
+
+    // 3. Replacement key uses a different platform-system scope (direct repository call)
+    assertRejectedRotationUnchanged({
+      fn: () =>
+        repo.rotateSigningKey({
+          tenantId: "t-1",
+          expectedAuthorityRevision: t1Revision,
+          currentKeyId: "key-plat-orig",
+          replacementKey: {
+            keyId: "key-plat-bad-scope",
+            ownerActorRef: "actor:plat-1",
+            keyRole: KEY_ROLES.DECISION_AUTHORITY,
+            scopeType: "platform_system",
+            tenantId: "t-1",
+            platformSystemScope: "platform_billing",
+            algorithm: "EdDSA",
+            publicJwk: platReplBadScope.publicJwk,
+            validFrom: "2026-12-07T02:00:00.000Z",
+            validUntil: "2027-12-07T02:00:00.000Z"
+          },
+          actorRef: "actor:admin",
+          authorityRef: "auth:plat-1",
+          occurredAt: "2026-12-07T02:00:00.000Z"
+        }),
+      expectedError: /Replacement signing key must preserve the existing platform-system scope/,
+      originalKeyId: "key-plat-orig",
+      rejectedKeyId: "key-plat-bad-scope",
+      expectedOriginalEventCount: 2
+    });
+
+    // 4. Replacement key changes its key role (direct repository call)
+    assertRejectedRotationUnchanged({
+      fn: () =>
+        repo.rotateSigningKey({
+          tenantId: "tenant-1",
+          expectedAuthorityRevision: tenant1Revision,
+          currentKeyId: "key-inst-orig",
+          replacementKey: {
+            keyId: "key-inst-bad-role",
+            ownerActorRef: "actor:pub-1",
+            keyRole: KEY_ROLES.POLICY_APPROVAL,
+            scopeType: "institution",
+            tenantId: "tenant-1",
+            institutionId: "inst-1",
+            algorithm: "EdDSA",
+            publicJwk: instReplBadRole.publicJwk,
+            validFrom: "2026-12-07T02:00:00.000Z",
+            validUntil: "2027-12-07T02:00:00.000Z"
+          },
+          actorRef: "actor:admin",
+          authorityRef: "auth:inst-1",
+          occurredAt: "2026-12-07T02:00:00.000Z"
+        }),
+      expectedError: /Replacement signing key must preserve the existing key role/,
+      originalKeyId: "key-inst-orig",
+      rejectedKeyId: "key-inst-bad-role",
+      expectedOriginalEventCount: 2
+    });
+
+    // 5. Service boundary cannot rotate into a different institution or role either
+    const service = createSigningKeyLifecycleService({
+      keyRepository: repo,
+      trustedClock: () => "2026-12-07T09:30:00.000Z",
+      resolveTenantAuthorityRevision: async () => tenant1Revision,
+      resolveTrustedContext: async ({ authenticatedIdentity, tenantId, institutionId }) => ({
+        resolved: true,
+        actor: { actor_ref: authenticatedIdentity.actor_ref, type: "person" },
+        tenant: { tenant_id: tenantId },
+        institution: institutionId ? { institution_id: institutionId } : null
+      }),
+      evaluatePolicy: async ({ operationContext }) => ({
+        outcome: "PERMIT",
+        operationContext
+      }),
+      enforceDecision: async ({ execute }) => {
+        const value = await execute();
+        return { status: ENFORCEMENT_STATUS.EXECUTED, executed: true, value };
+      }
+    });
+
+    // 5a. Service boundary rejects a replacement key that attempts to change keyRole
+    await assert.rejects(
+      () =>
+        service.rotateKey({
+          authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
+          tenantId: "tenant-1",
+          institutionId: "inst-1",
+          authorityRef: "auth:inst-1",
+          currentKeyId: "key-inst-orig",
+          expectedAuthorityRevision: tenant1Revision,
+          replacementKey: {
+            keyId: "key-inst-svc-bypass",
+            ownerActorRef: "actor:pub-1",
+            keyRole: KEY_ROLES.POLICY_APPROVAL,
+            scopeType: "institution",
+            institutionId: "inst-1",
+            algorithm: "EdDSA",
+            publicJwk: instReplServiceBypass.publicJwk,
+            validFrom: "2026-12-07T02:00:00.000Z",
+            validUntil: "2027-12-07T02:00:00.000Z"
+          }
+        }),
+      /Replacement signing key must preserve the existing key role/
+    );
+
+    // 5b. Service boundary rejects cross-institution rotation when invoked under inst-2
+    await assert.rejects(
+      () =>
+        service.rotateKey({
+          authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
+          tenantId: "tenant-1",
+          institutionId: "inst-2",
+          authorityRef: "auth:inst-1",
+          currentKeyId: "key-inst-orig",
+          expectedAuthorityRevision: tenant1Revision,
+          replacementKey: {
+            keyId: "key-inst-svc-bypass",
+            ownerActorRef: "actor:pub-1",
+            keyRole: KEY_ROLES.POLICY_PUBLICATION,
+            scopeType: "institution",
+            institutionId: "inst-2",
+            algorithm: "EdDSA",
+            publicJwk: instReplServiceBypass.publicJwk,
+            validFrom: "2026-12-07T02:00:00.000Z",
+            validUntil: "2027-12-07T02:00:00.000Z"
+          }
+        }),
+      /Replacement signing key must preserve the existing institution scope/
+    );
+
+    assert.equal(repo.getSigningKey("key-inst-svc-bypass"), null);
+    assert.equal(repo.listKeyLifecycleEvents("key-inst-svc-bypass").length, 0);
+    assert.equal(repo.getSigningKey("key-inst-orig").status, KEY_STATUS.ACTIVE);
+    assert.equal(repo.listKeyLifecycleEvents("key-inst-orig").length, 2);
   } finally {
     db.close();
   }
