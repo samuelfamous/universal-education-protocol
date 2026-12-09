@@ -142,7 +142,7 @@ The following table establishes the principal dependency relationships. It is an
 
 ## 7. UEP architecture decision dependencies
 
-The following relationships are the initial dependency register for UEP-ADR-001 through UEP-ADR-019.
+The following relationships are the initial dependency register for UEP-ADR-001 through UEP-ADR-021. Relationships remain subject to formal governance review.
 
 | ADR | Decision area | Principal dependencies |
 |---|---|---|
@@ -165,10 +165,14 @@ The following relationships are the initial dependency register for UEP-ADR-001 
 | UEP-ADR-017 | AI model governance and evaluation | ADR-005, 009, 013, 014, Constitution |
 | UEP-ADR-018 | Production topology and trust boundaries | ADR-005, 008, 012, 014, 015, Security |
 | UEP-ADR-019 | Authorization revocation consistency and commit-time enforcement | ADR-002, ADR-005, ADR-006, ADR-007, ADR-008, ADR-009, ADR-010, ADR-013, ADR-016, ADR-018, Identity and Tenancy, Authorization and Policy, Event and Audit Architecture, Offline and Synchronization Architecture, Privacy and Data Protection Architecture, Safeguarding Architecture, Threat Model and Security Risk Register |
+| UEP-ADR-020 | Explicit resource scope and independently authorized principals | ADR-002, ADR-005, ADR-019 |
+| UEP-ADR-021 | Production trust boundaries and runtime assurance | ADR-019, ADR-020 |
 
 A listed dependency means the decision must be reviewed for consistency with the referenced contract.
 
-It does not imply that the dependent ADR is formally approved.
+ADR-020 also identifies ADR-008 as a related decision. This does not add ADR-020 to ADR-008's declared dependency list.
+
+A dependency or related-decision reference does not imply that an ADR is formally approved.
 
 ## 8. Mandatory requirement families
 

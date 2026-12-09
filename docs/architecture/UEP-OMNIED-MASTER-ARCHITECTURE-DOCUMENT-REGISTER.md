@@ -94,8 +94,10 @@ The following ADRs already have identified files. Their decision status must rem
 | UEP-ADR-017 | AI model governance and evaluation profile | Open | Strengthen high-impact decision safeguards, evaluation and provider governance. |
 | UEP-ADR-018 | Production deployment topology and trust boundaries | Open | Verify privileged access, isolation, key boundaries and recovery. |
 | UEP-ADR-019 | Authorization revocation consistency and commit-time enforcement | Open | Verify authority-scoped dependency revisions, revision authenticity and freshness, decision-obligation enforcement, event-time versus reconciliation-time treatment, commit-time enforcement, distributed consistency, offline behavior and conformance evidence. |
+| UEP-ADR-020 | Explicit resource scope and independently authorized principals | Proposed | Reconcile explicit resource ownership, independent person and service principal authority, tenant-bound institutional and platform/system scope, evidence compatibility and scope-isolation conformance. |
+| UEP-ADR-021 | Production trust boundaries and runtime assurance | Proposed | Reconcile controlled production composition, explicit dependency contracts, independent provider assurance, persistence lifecycle ownership, four-plane readiness, fail-closed boundaries, recovery assurance and adversarial conformance. |
 
-All 19 ADRs require a final dependency, normative requirement and conformance review.
+All 21 identified ADRs require a final dependency, normative requirement and conformance review. ADR decision status and formal adoption evidence remain governed by the canonical UEP Architecture Decision Register.
 
 # 5. OmniEd domain architecture documents
 

@@ -1,16 +1,17 @@
 # UEP-ADR-021 Governance Review & Adoption Sign-Off Checklist
 
-**Document Scope:** Formal verification and adoption record for **UEP-ADR-021** (*Production Trust Boundaries, Runtime Assurance, and Recovery Guarantees*).  
-**Baseline Commit:** `HEAD` (`836/836` unit/integration tests passing, `14/14` protocol contract tests passing).  
+**Document Scope:** Governance review and adoption checklist for **UEP-ADR-021** (*Production Trust Boundaries and Runtime Assurance*), including related operational recovery and assurance checks.
+
+**Historical Engineering Evidence (2026-12-07):** This checklist records 836/836 unit/integration tests and 14/14 protocol contract tests. ADR-021 Section 11 records 827/827 unit/integration tests and 14/14 protocol tests for the same date. The unit/integration count discrepancy is unresolved; no immutable commit SHA is recorded here, and neither count establishes current test status.
 **Governance Principle:** Passing automated contract tests proves deterministic enforcement in code; it **does not** substitute for external institutional authority delegation, identity provider (OIDC/JWKS) custody, or production operational sign-off.
 
 ---
 
 ## Gate 1: Automated Contract & Code Conformance (Engineering Verification)
 
-These controls are verified deterministically via CI and local test execution (`npm test`, `npm run test:protocol`, `npm run verify:deployment`).
+This section records engineering verification claims and historical test evidence. Its entries do not independently establish current CI status or current repository conformance.
 
-- [x] **End-to-End Automated Test Suite (`npm test`):** All **836/836** unit, integration, concurrency, and adversarial tests pass with zero failures.
+- [ ] **Historical End-to-End Automated Test Suite (`npm test`, recorded 2026-12-07; reconciliation pending):** This checklist records **836/836** unit, integration, concurrency, and adversarial tests. ADR-021 Section 11 records **827/827** for the same date. The discrepancy requires original run logs and commit identification before either count is treated as authoritative.
 - [x] **Protocol Envelope & Schema Conformance (`npm run test:protocol`):** All **14/14** JSON Schema Draft 2020-12 envelope tests pass without conflating structural validity with institutional authorization.
 - [x] **Deployment Reproducibility (`npm run verify:deployment`):** Verified Node.js `22.22.3`, lockfile v3 integrity, clean repository root, and bounded production dependency graph (`canonicalize`, `jose`).
 - [x] **Isolated SQLite Backup & Restore Drill (`restoreSqliteBackup`):**
@@ -59,7 +60,7 @@ These controls **cannot** be satisfied by unit tests and must be attested by des
 
 | Role | Scope of Attestation | Owner | Status | Date |
 |---|---|---|---|---|
-| **Protocol / Runtime Lead** | Gate 1 automated conformance (836/836 unit/integration + 14/14 protocol tests) | Samuel Famous | **Verified** | 2026-12-07 |
+| **Protocol / Runtime Lead** | Historical Gate 1 sign-off recorded 2026-12-07; this checklist states 836/836 unit/integration tests, while ADR-021 Section 11 states 827/827 for that date; both record 14/14 protocol tests. Count discrepancy unresolved; current verification not established. | Samuel Famous | **Historical sign-off — not current verification** | 2026-12-07 |
 | **Security & Identity Owner** | OIDC/JWKS custody, key rotation, secret boundary audit | *Pending* | Pending | — |
 | **Platform / SRE Owner** | Persistent storage, TLS ingress, backup/restore drill | *Pending* | Pending | — |
 | **Institutional Governance Owner** | Tenant/institution authority grants & policy quorum sign-off | *Pending* | Pending | — |

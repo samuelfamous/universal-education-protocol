@@ -113,7 +113,7 @@ The listed filenames are expected references based on the current working invent
 
 ## 6. UEP architecture decision inventory
 
-The UEP Architecture Decision Register identifies UEP-ADR-001 through UEP-ADR-019.
+The UEP Architecture Decision Register identifies UEP-ADR-001 through UEP-ADR-021. Their individual decision statuses remain controlled by the canonical register.
 
 | ADR | Subject | Closure action |
 |---|---|---|
@@ -136,6 +136,8 @@ The UEP Architecture Decision Register identifies UEP-ADR-001 through UEP-ADR-01
 | UEP-ADR-017 | AI model governance and evaluation profile | Verify authority and human accountability |
 | UEP-ADR-018 | Production deployment topology and trust boundaries | Verify privilege separation and tenant isolation |
 | UEP-ADR-019 | Authorization revocation consistency and commit-time enforcement | Verify authority-scoped dependency revisions, revision authenticity and freshness, commit-time obligation enforcement, distributed consistency, offline event-time evidence and reconciliation behavior, and all 15 conformance scenarios |
+| UEP-ADR-020 | Explicit resource scope and independently authorized principals | Verify explicit resource ownership, independent person/service principal authority, institutional and platform/system scope separation, evidence compatibility and scope-isolation conformance. Status: Proposed. |
+| UEP-ADR-021 | Production trust boundaries and runtime assurance | Verify controlled production composition, independent provider assurance, persistence lifecycle ownership, readiness boundaries, fail-closed behavior, recovery assurance and adversarial conformance. Status: Proposed. |
 
 All ADRs MUST retain their actual approval status.
 

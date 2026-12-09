@@ -87,7 +87,7 @@ A proposed test does not constitute an executed test.
 | AI governance | NOT VERIFIED | Human accountability and limits on automated authority require conformance verification. |
 | Extensions and integrations | NOT VERIFIED | Isolation and permission architecture require independent implementation testing. |
 | Reliability and continuity | NOT VERIFIED | Reliability architecture and ADR-015 exist; operational recovery evidence is unavailable. |
-| Governance and ADR approval | NOT VERIFIED | ADRs 004–018 are understood to remain draft/proposed. |
+| Governance and ADR approval | NOT VERIFIED | ADR-001 through ADR-003 represent established requirements, but formal ADR approval remains unverified; ADR-004 through ADR-019 retain their individual canonical statuses; ADR-020 and ADR-021 are Proposed. |
 | Conformance and certification | NOT VERIFIED | A conformance framework exists; executable tests, assessment procedures and certification governance need validation. |
 
 **Current overall verdict: NOT VERIFIED.**
@@ -231,7 +231,7 @@ Every ADR MUST contain:
 
 The existence of an ADR does not establish approval.
 
-ADR-004 through ADR-018 MUST retain their actual governance status until formally decided.
+ADR-001 through ADR-021 MUST retain their actual governance status as recorded in the canonical UEP Architecture Decision Register. ADR-001 through ADR-003 are established requirements whose formal ADR approval remains unverified; ADR-004 through ADR-019 retain their individual recorded statuses; ADR-020 and ADR-021 remain Proposed unless formally decided through governance.
 
 ### Acceptance criteria
 

@@ -89,7 +89,7 @@ Existing source identifiers MUST be preserved.
 | `EVT-001`–`EVT-030` | Event and audit invariants | UEP Event and Audit |
 | `SAFE-001`–`SAFE-056` | Safeguarding invariants | UEP Safeguarding |
 | `SAT-001`–`SAT-055` | Safeguarding verification scenarios | UEP Safeguarding |
-| `UEP-ADR-001`–`UEP-ADR-019` | UEP architecture decisions | UEP Architecture Decision Register |
+| `UEP-ADR-001`–`UEP-ADR-021` | UEP architecture decisions | UEP Architecture Decision Register |
 | `OM-D01`–`OM-D13` | Canonical OmniEd domain identifiers | OmniEd Domain Map and Boundary Architecture |
 
 These identifiers retain their source-document meanings.
@@ -476,6 +476,8 @@ A rollback MUST NOT silently erase accepted events or reverse material effects.
 | UEP-ADR-017 | AI model governance and evaluation | ADR-005, 009, 013, 014, Constitution |
 | UEP-ADR-018 | Production topology and trust boundaries | ADR-005, 008, 012, 014, 015, Security |
 | UEP-ADR-019 | Authorization revocation consistency and commit-time enforcement | ADR-002, 005, 006, 007, 008, 009, 010, 013, 016, 018, Identity, Authorization, Event and Audit, Offline, Privacy, Safeguarding, Threat Model and Security Risk Register |
+| UEP-ADR-020 | Explicit resource scope and independently authorized principals | ADR-002, 005, 019; related decision ADR-008 |
+| UEP-ADR-021 | Production trust boundaries and runtime assurance | ADR-019, ADR-020 |
 
 A dependency means the decision MUST be reviewed for consistency with the referenced contract. It does not imply formal approval of the dependent ADR.
 
