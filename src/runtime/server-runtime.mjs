@@ -46,6 +46,7 @@ export function createServerRuntime({
   migrations = SQLITE_MIGRATIONS,
   applicationCompositionFactory = createApplicationComposition,
   applicationCompositionOptions = null,
+  distributedConsistency = null,
   strictProvenance,
   serverFactory
 } = {}) {
@@ -61,6 +62,15 @@ export function createServerRuntime({
 
   if (typeof applicationCompositionFactory !== "function") {
     throw new TypeError("applicationCompositionFactory must be a function");
+  }
+
+  if (
+    distributedConsistency !== null &&
+    (!isObject(distributedConsistency) || typeof distributedConsistency.evaluatePreCommit !== "function")
+  ) {
+    throw new TypeError(
+      "distributedConsistency must be null or an object with an evaluatePreCommit function"
+    );
   }
 
   const rawNodeEnv = config?.nodeEnv ?? env?.NODE_ENV;
@@ -188,8 +198,14 @@ export function createServerRuntime({
           );
         }
 
+        const effectiveDistributedConsistency =
+          distributedConsistency ?? resolvedOptions.distributedConsistency ?? null;
+
         const candidateApplication = await applicationCompositionFactory({
           ...resolvedOptions,
+          ...(effectiveDistributedConsistency !== null
+            ? { distributedConsistency: effectiveDistributedConsistency }
+            : {}),
           strictProvenance: enforceProvenance,
           eventLedgerRepository,
           identityAuthorityRepository,

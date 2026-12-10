@@ -192,6 +192,7 @@ export function createApplicationComposition({
 
   if (distributedConsistency !== undefined && distributedConsistency !== null) {
     requireMethods("distributedConsistency", distributedConsistency, ["evaluatePreCommit"]);
+    assertNotTestFixture(distributedConsistency.evaluatePreCommit, "distributedConsistency.evaluatePreCommit");
   }
 
   if (idFactory !== undefined) {

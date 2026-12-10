@@ -18,6 +18,12 @@ import {
 import {
   AUTHORIZATION_OUTCOME
 } from "../../src/authorization/policy-decision-point.mjs";
+import {
+  RISK_CLASS,
+  createDistributedRevisionTracker,
+  createDistributedLeaseManager,
+  evaluateInFlightCommitConsistency
+} from "../../src/authorization/distributed-consistency.mjs";
 
 const FIXED_NOW_ISO = "2026-12-06T12:00:00.000Z";
 const FIXED_NOW = () => new Date(FIXED_NOW_ISO);
@@ -888,4 +894,222 @@ test("HTTP-to-SQLite cryptographic key lifecycle & signed governance end-to-end"
   const rotated = rotateBody.data.result ?? rotateBody.data;
   assert.equal(rotated.previousKey.status, KEY_STATUS.ROTATED);
   assert.equal(rotated.activeKey.status, KEY_STATUS.ACTIVE);
+});
+
+test("HTTP-to-SQLite end-to-end: enforces distributedConsistency pre-commit fence across POST /api/v1/events", async (t) => {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048
+  });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "test-key-1", use: "sig", alg: "RS256" };
+
+  const tracker = createDistributedRevisionTracker();
+  const leases = createDistributedLeaseManager({
+    trustedIssuers: new Set(["coordinator-e2e-1"])
+  });
+
+  let seededRevision = 1;
+
+  const runtime = createServerRuntime({
+    env: {
+      NODE_ENV: "test",
+      HOST: "127.0.0.1",
+      PORT: "41106",
+      DATABASE_PATH: ":memory:",
+      UEP_DATABASE_PATH: join(mkdtempSync(join(tmpdir(), "uep-test-")), "uep.sqlite"),
+      UEP_SQLITE_PATH: ":memory:"
+    },
+    distributedConsistency: {
+      evaluatePreCommit: ({ trustedContext, operationContext, authorizationEvidence, commitAt }) => {
+        const evalRevision = authorizationEvidence.authority_revision.revision;
+        const freshness = tracker.evaluateFreshness({
+          tenantId: trustedContext.tenant.tenant_id,
+          authorityScope: `institution:${trustedContext.resource.record_owner_institution_id}`,
+          candidateRevision: evalRevision,
+          observedAt: "2026-12-06T11:59:59.500Z",
+          now: commitAt,
+          riskClass: RISK_CLASS.HIGH
+        });
+        if (!freshness.valid) {
+          return { allow_commit: false, reason: freshness.reason };
+        }
+        const leaseCheck = leases.verifyAndConsumeLease({
+          lease: {
+            lease_id: "lease-e2e-1",
+            issuer_ref: "coordinator-e2e-1",
+            tenant_id: "tenant-e2e-001",
+            institution_id: "inst-e2e-001",
+            actor_ref: "actor-001",
+            action: "event.submission.create",
+            resource_ref: "resource-001",
+            fencing_revision: seededRevision,
+            valid_from: "2026-12-06T11:59:55.000Z",
+            valid_until: "2026-12-06T12:00:10.000Z"
+          },
+          operationContext: {
+            tenant_id: operationContext.tenant_id,
+            institution_id: trustedContext.resource.record_owner_institution_id,
+            actor_ref: operationContext.actor_ref,
+            action: operationContext.action,
+            resource_ref: operationContext.resource_ref
+          },
+          now: commitAt
+        });
+        if (!leaseCheck.valid) {
+          return { allow_commit: false, reason: `lease_${leaseCheck.status}` };
+        }
+        return evaluateInFlightCommitConsistency({
+          evaluatedRevision: evalRevision,
+          currentAuthoritativeRevision: seededRevision,
+          revokedAt: null,
+          commitAt
+        });
+      }
+    },
+    applicationCompositionOptions: ({ database }) => {
+      seedEndToEndAuthority(database);
+      database.prepare("INSERT OR IGNORE INTO tenant_authority_revisions (tenant_id, revision, updated_at) VALUES (?, 1, ?)").run("tenant-e2e-001", "2026-01-01T00:00:00.000Z");
+      seededRevision = database.prepare("SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?").get("tenant-e2e-001").revision;
+      tracker.observeAuthoritativeRevision({
+        tenantId: "tenant-e2e-001",
+        authorityScope: "institution:inst-e2e-001",
+        revision: seededRevision,
+        observedAt: "2026-12-06T11:59:59.500Z"
+      });
+
+      return {
+        now: FIXED_NOW,
+        oidcOptions: {
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          jwksUri: `${ISSUER}/.well-known/jwks.json`,
+          now: FIXED_NOW,
+          keySet: createLocalJWKSet({ keys: [jwk] })
+        },
+        policyInformationProviders: createSqlitePolicyInformationProviders(database, {
+          now: FIXED_NOW
+        }),
+        policyAuthorityOptions: {
+          resolvePolicyKey: () => "event-ingestion-policy",
+          verifyPublicationEvent: ({ publicationEvents }) => {
+            const latest = publicationEvents.at(-1);
+            return {
+              verified: true,
+              history_complete: true,
+              authoritative_order: true,
+              current_event_ref: latest.publication_event_ref,
+              current_event_type: latest.event_type,
+              current_policy_version_ref: latest.policy_version_ref,
+              history_revision: `rev-${publicationEvents.length}`
+            };
+          },
+          verifyApprovals: ({ approvals }) => ({
+            verified: true,
+            approved: true,
+            governance_policy_ref: "gov-policy-001",
+            governance_policy_version: "1.0",
+            reviewed_approval_refs: approvals.map((a) => a.approval_ref),
+            reviewer_authority_verified: true,
+            quorum_satisfied: true,
+            separation_of_duties_satisfied: true,
+            rejections_evaluated: true,
+            provenance_verified: true,
+            revocation_status_current: true
+          }),
+          checkPolicyRevocation: async () => ({
+            verified: true,
+            revoked: false
+          })
+        },
+        resolveSubmissionContext: async () => ({
+          resource_ref: "resource-001",
+          tenant_context: "tenant-e2e-001",
+          institution_context: "inst-e2e-001",
+          purpose: "instruction",
+          enforcement_context: "pep-http-001"
+        }),
+        policyEvaluator: async ({ policy_information }) => ({
+          outcome: AUTHORIZATION_OUTCOME.PERMIT,
+          reason_code: "authorized_institution_submission",
+          obligations: [],
+          evidence_references: ["pa-001"],
+          enforcement_point_ref: "pep-http-001",
+          policy_references: [...policy_information.policy_authority.policy_references],
+          policy_version: policy_information.policy_authority.policy_version,
+          validity: {
+            valid_from: FIXED_NOW_ISO,
+            valid_until: "2026-12-06T12:05:00.000Z"
+          }
+        }),
+        verifyAuthenticity: async () => true,
+        checkRevocation: async () => ({ verified: true, revoked: false }),
+        verifyDependencySnapshot: async () => ({ verified: true, current: true }),
+        verifyObligations: async () => ({ verified: true, satisfied: true })
+      };
+    }
+  });
+
+  const address = await runtime.start();
+  t.after(() => runtime.stop());
+
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const nowSec = Math.floor(Date.parse(FIXED_NOW_ISO) / 1000);
+  const validToken = createSignedJwt(privateKey, {
+    iss: ISSUER,
+    aud: AUDIENCE,
+    sub: "subject-001",
+    iat: nowSec - 10,
+    exp: nowSec + 300
+  });
+
+  const buildPayload = (submissionId, eventId) => ({
+    submission_id: submissionId,
+    event: {
+      event_id: eventId,
+      event_type: "assessment.completed",
+      schema_version: "0.1.0",
+      record_scope: "institution_scoped",
+      tenant_id: "tenant-e2e-001",
+      origin_institution_id: "inst-e2e-001",
+      record_owner_institution_id: "inst-e2e-001",
+      actor_institution_context: "inst-e2e-001",
+      actor_ref: "actor-001",
+      source_device_ref: "device-001",
+      occurred_at: "2026-12-06T11:59:00.000Z",
+      recorded_at: "2026-12-06T11:59:30.000Z",
+      payload: { score: 95 }
+    }
+  });
+
+  // 1. First HTTP request passes distributed consistency pre-commit fence and writes to SQLite
+  const firstRes = await fetch(`${baseUrl}/api/v1/events`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      connection: "close",
+      authorization: `Bearer ${validToken}`
+    },
+    body: JSON.stringify(buildPayload("sub-dc-1", "evt-dc-1"))
+  });
+  const firstBody = await firstRes.json();
+  assert.equal(firstRes.status, 202, JSON.stringify(firstBody));
+  assert.equal(firstBody.status, "accepted");
+
+  const db = runtime.getDatabase();
+  const persistedFirst = db.prepare("SELECT COUNT(*) AS cnt FROM event_submissions WHERE event_id = ?").get("evt-dc-1");
+  assert.equal(persistedFirst.cnt, 1);
+
+  // 2. Second HTTP request replaying consumed lease fails closed (503) without writing to SQLite
+  const replayRes = await fetch(`${baseUrl}/api/v1/events`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      connection: "close",
+      authorization: `Bearer ${validToken}`
+    },
+    body: JSON.stringify(buildPayload("sub-dc-2", "evt-dc-2"))
+  });
+  assert.equal(replayRes.status, 503);
+
+  const persistedReplay = db.prepare("SELECT COUNT(*) AS cnt FROM event_submissions WHERE event_id = ?").get("evt-dc-2");
+  assert.equal(persistedReplay.cnt, 0);
 });
