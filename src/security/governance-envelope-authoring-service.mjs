@@ -188,6 +188,7 @@ export function createGovernanceEnvelopeAuthoringService({
     let persistedRecord;
     const enforcement = await enforceDecision({
       decisionEvidence,
+      trustedContext,
       operationContext,
       execute: async () => {
         const verification = await verifySignedArtifact({

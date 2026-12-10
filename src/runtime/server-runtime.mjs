@@ -452,6 +452,19 @@ export function createServerRuntime({
                   return composedApplication.manageSigningKey(input);
                 }
               }
+            : {}),
+          ...(typeof composedApplication?.recordGovernanceEnvelope === "function" || compositionConfigured
+            ? {
+                recordGovernanceEnvelope: async (input) => {
+                  if (composedApplication === null || typeof composedApplication.recordGovernanceEnvelope !== "function") {
+                    return Object.freeze({
+                      status: "unavailable",
+                      reason: "application_not_composed"
+                    });
+                  }
+                  return composedApplication.recordGovernanceEnvelope(input);
+                }
+              }
             : {})
         }
       : {})

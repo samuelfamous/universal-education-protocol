@@ -5,6 +5,7 @@ const HEALTH_LIVE_PATH = "/health/live";
 const HEALTH_READY_PATH = "/health/ready";
 const EVENT_SUBMISSION_PATH = "/api/v1/events";
 const SIGNING_KEY_LIFECYCLE_PATH = "/api/v1/authority/signing-keys";
+const GOVERNANCE_ENVELOPE_PATH = "/api/v1/authority/governance-envelopes";
 const DEFAULT_MAX_REQUEST_BODY_BYTES = 1048576;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 256;
 const MAX_URL_LENGTH = 2048;
@@ -120,6 +121,7 @@ export function createHttpApplication({
   readinessCheck,
   submitEvent,
   manageSigningKey,
+  recordGovernanceEnvelope,
   authenticateRequest,
   isDraining = () => false,
   onRequestStart,
@@ -137,7 +139,10 @@ export function createHttpApplication({
   if (manageSigningKey !== undefined && typeof manageSigningKey !== "function") {
     throw new TypeError("manageSigningKey must be a function when provided");
   }
-  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function") && typeof authenticateRequest !== "function") {
+  if (recordGovernanceEnvelope !== undefined && typeof recordGovernanceEnvelope !== "function") {
+    throw new TypeError("recordGovernanceEnvelope must be a function when provided");
+  }
+  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function") && typeof authenticateRequest !== "function") {
     throw new TypeError("authenticateRequest is required when protected endpoints are configured");
   }
   if (authenticateRequest !== undefined && typeof authenticateRequest !== "function") {
@@ -421,6 +426,70 @@ export function createHttpApplication({
           return;
         }
         sendJson(response, 503, { status: "error", error: { code: "key_lifecycle_unavailable", message: "Signing key lifecycle operation could not be authorized or completed" } }, requestId, request.method, {}, isDraining() === true);
+        return;
+      }
+
+      if (requestUrl.pathname === GOVERNANCE_ENVELOPE_PATH) {
+        if (request.method !== "POST") {
+          sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        if (typeof recordGovernanceEnvelope !== "function") {
+          request.resume();
+          sendJson(response, 503, { status: "error", error: { code: "governance_envelope_unavailable", message: "Governance envelope authoring is not configured" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+
+        let authentication;
+        try {
+          authentication = await authenticateRequest(request);
+        } catch {
+          authentication = { status: "unavailable" };
+        }
+
+        if (authentication?.status === "unauthenticated") {
+          request.resume();
+          sendJson(response, 401, {
+            status: "error",
+            error: { code: "authentication_required", message: "A valid bearer token is required" }
+          }, requestId, request.method, { "www-authenticate": 'Bearer realm="uep-api"' }, isDraining() === true);
+          return;
+        }
+
+        if (authentication?.status !== "authenticated" || !isVerifiedPrincipal(authentication.principal)) {
+          request.resume();
+          sendJson(response, 503, {
+            status: "error",
+            error: { code: "authentication_unavailable", message: "Request authentication could not be verified" }
+          }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+
+        const parsed = await readJsonBody(request, maxBytes, bodyTimeoutMs);
+        if (!parsed.ok) {
+          sendJson(response, parsed.statusCode, { status: "error", error: { code: parsed.code, message: parsed.message } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+
+        let result;
+        try {
+          result = await recordGovernanceEnvelope({
+            command: parsed.value,
+            requestId,
+            authenticatedPrincipal: authentication.principal
+          });
+        } catch {
+          result = null;
+        }
+        if (result !== null && typeof result === "object" && result.status === "executed") {
+          sendJson(response, 200, { status: "executed", data: result.data ?? null }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        if (result !== null && typeof result === "object" && result.status === "denied") {
+          sendJson(response, 403, { status: "error", error: { code: "governance_envelope_forbidden", message: "Governance envelope authoring is not authorized" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        sendJson(response, 503, { status: "error", error: { code: "governance_envelope_unavailable", message: "Governance envelope authoring could not be authorized or completed" } }, requestId, request.method, {}, isDraining() === true);
         return;
       }
 

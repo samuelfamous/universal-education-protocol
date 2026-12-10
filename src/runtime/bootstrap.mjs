@@ -63,6 +63,7 @@ export function createRuntimeBootstrap({
   readinessCheck,
   submitEvent,
   manageSigningKey,
+  recordGovernanceEnvelope,
   serverFactory = createHttpServer,
   databaseLifecycle = null,
   lifecycle = null,
@@ -92,6 +93,7 @@ export function createRuntimeBootstrap({
     readinessCheck,
     submitEvent,
     manageSigningKey,
+    recordGovernanceEnvelope,
     authenticateRequest
   });
 
