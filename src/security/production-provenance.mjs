@@ -12,6 +12,7 @@ export const PROVENANCE_KIND = Object.freeze({
   KEY_LIFECYCLE_LIFECYCLE: "key_lifecycle_lifecycle",
   KEY_LIFECYCLE_REPOSITORY: "key_lifecycle_repository",
   KEY_LIFECYCLE_SERVICE: "key_lifecycle_service",
+  GOVERNANCE_ENVELOPE_AUTHORING_SERVICE: "governance_envelope_authoring_service",
   OIDC_AUTHENTICATOR: "oidc_authenticator",
   POLICY_AUTHORITY_RESOLVER: "policy_authority_resolver",
   POLICY_AUTHORITY_VERIFIER: "policy_authority_verifier",

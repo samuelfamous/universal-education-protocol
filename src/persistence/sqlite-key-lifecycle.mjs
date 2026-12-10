@@ -21,7 +21,7 @@ export const KEY_STATUS = Object.freeze({
 
 export const ALLOWED_KEY_ALGORITHMS = Object.freeze(["RS256", "ES256", "EdDSA"]);
 
-const ARTIFACT_TYPE_REQUIRED_ROLE = Object.freeze({
+export const ARTIFACT_TYPE_REQUIRED_ROLE = Object.freeze({
   policy_publication: KEY_ROLES.POLICY_PUBLICATION,
   policy_approval: KEY_ROLES.POLICY_APPROVAL,
   policy_revocation: KEY_ROLES.REVOCATION_ATTESTATION,
@@ -601,7 +601,8 @@ export function createSqliteKeyLifecycleRepository(database) {
     artifactType,
     targetRef,
     tenantId,
-    envelope
+    envelope,
+    requireActiveKey = false
   }) {
     const requiredRole = ARTIFACT_TYPE_REQUIRED_ROLE[artifactType];
     if (!requiredRole) {
@@ -626,6 +627,14 @@ export function createSqliteKeyLifecycleRepository(database) {
     }
     if (keyRecord.key_role !== requiredRole) {
       throw new Error(`Signing key role "${keyRecord.key_role}" cannot sign artifact type "${artifactType}"`);
+    }
+    if (requireActiveKey === true) {
+      if (keyRecord.compromise_revoked === true) {
+        throw new Error(`Signing key "${envelope.key_id}" is compromise-revoked`);
+      }
+      if (keyRecord.status !== KEY_STATUS.ACTIVE) {
+        throw new Error(`Signing key "${envelope.key_id}" is not active (status: ${keyRecord.status})`);
+      }
     }
 
     const payload = envelope.payload;
@@ -653,7 +662,9 @@ export function createSqliteKeyLifecycleRepository(database) {
     targetRef,
     tenantId,
     envelope,
-    recordedAt
+    recordedAt,
+    expectedAuthorityRevision,
+    requireActiveKey = false
   }) {
     if (
       !nonEmptyString(envelopeRef) ||
@@ -669,23 +680,39 @@ export function createSqliteKeyLifecycleRepository(database) {
     }
     parseStrictUtcTimestamp(recordedAt, "recordedAt");
 
-    validateEnvelopePersistenceIntegrity({
-      artifactType,
-      targetRef,
-      tenantId,
-      envelope
-    });
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      if (expectedAuthorityRevision !== undefined) {
+        assertCurrentTenantAuthorityRevision({
+          tenantId,
+          expectedAuthorityRevision
+        });
+      }
 
-    insertEnvelopeStmt.run(
-      envelopeRef,
-      artifactType,
-      targetRef,
-      tenantId,
-      envelope.authority_ref,
-      envelope.key_id,
-      JSON.stringify(envelope),
-      recordedAt
-    );
+      validateEnvelopePersistenceIntegrity({
+        artifactType,
+        targetRef,
+        tenantId,
+        envelope,
+        requireActiveKey
+      });
+
+      insertEnvelopeStmt.run(
+        envelopeRef,
+        artifactType,
+        targetRef,
+        tenantId,
+        envelope.authority_ref,
+        envelope.key_id,
+        JSON.stringify(envelope),
+        recordedAt
+      );
+
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
 
     return getSignedGovernanceEnvelope({ tenantId, artifactType, targetRef });
   }

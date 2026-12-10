@@ -66,6 +66,21 @@ Evidence currently available:
 
 **Assessment:** SQLite transaction-level authority fencing and the identified key lifecycle invariants are demonstrated by implementation and tests. This does not establish a cross-database or multi-node lease protocol.
 
+### 2.4 Governance signed-envelope authoring
+
+Path:
+
+`governance-envelope-authoring-service.mjs` -> `verifySignedArtifact` -> `recordSignedGovernanceEnvelope` -> `sqlite-key-lifecycle.mjs`.
+
+Evidence currently available:
+
+- Authenticated identity, trusted context resolution, expected tenant authority revision, and policy enforcement are verified before cryptographic validation or persistence.
+- `verifySignedArtifact` validates the detached JWS signature, algorithm, active signing-key status, validity window, authority ownership, role binding, and tenant/institution/platform scope before persistence.
+- `recordSignedGovernanceEnvelope` re-checks `tenant_authority_revisions` and active key state inside `BEGIN IMMEDIATE` before inserting, and migration v17 atomically increments `tenant_authority_revisions` upon insertion.
+- Adversarial tests cover unauthenticated callers, policy denials, tampered signatures, wrong role/scope, suspended/compromised keys, and mid-flight revocation races.
+
+**Assessment:** The governance-envelope authoring boundary is closed at the service and SQLite repository layers. Runtime HTTP/API wiring for governance authoring remains subject to the Phase 18 protected-write inventory.
+
 ## 3. Distributed-consistency capabilities: evidence classification
 
 | Capability | Current implementation | Evidence classification |
@@ -193,7 +208,8 @@ Relevant prior implementation milestones recorded in the repository history incl
 - `670e3aa`: Non-normative implementation evidence snapshot in ADR-019.
 - `44b57b7`: Distributed-consistency primitives and governance review package.
 - `6a5ec23`: Runtime wiring of `distributedConsistency` and HTTP-to-SQLite pre-commit fencing integration test.
-- Migration v17 (`fence_governance_signed_envelopes_revision`): Advances `tenant_authority_revisions` atomically after insertion into `governance_signed_envelopes` while preserving v15 append-only immutability.
+- `6defcda`: Migration v17 (`fence_governance_signed_envelopes_revision`) advancing `tenant_authority_revisions` atomically after insertion into `governance_signed_envelopes` while preserving v15 append-only immutability.
+- Phase 18.1 (`governance-envelope-authoring-service.mjs`): Trusted governance-envelope authoring service enforcing authentication, policy authorization, detached-JWS cryptographic verification, and commit-time authority-revision fencing.
 
 This lineage records implementation milestones, not formal ADR acceptance.
 
