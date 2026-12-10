@@ -1058,6 +1058,122 @@ test("v15 to v16 upgrade preserves existing signing-key records and installs tri
   }
 });
 
+test("v12/v13 revision triggers cover deletes, tenant reassignment, and cross-institution isolation", () => {
+  withDatabase((database) => {
+    seedAuthority(database);
+
+    database.exec(`
+      INSERT INTO tenants (
+        tenant_id, display_name, status, created_at, updated_at
+      ) VALUES (
+        'tenant-b', 'Tenant B', 'active', '${NOW}', '${NOW}'
+);
+
+INSERT INTO institutions (
+institution_id, display_name, status, created_at, updated_at
+) VALUES (
+'institution-b', 'Institution B', 'active', '${NOW}', '${NOW}'
+);
+
+INSERT INTO tenant_institutions (
+tenant_id, institution_id, status, created_at, updated_at
+) VALUES
+('tenant-a', 'institution-b', 'active', '${NOW}', '${NOW}'),
+('tenant-b', 'institution-b', 'active', '${NOW}', '${NOW}');
+`);
+
+const getRev = (tenantId) =>
+database
+.prepare("SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?")
+.get(tenantId).revision;
+
+let revA = getRev("tenant-a");
+let revB = getRev("tenant-b");
+
+// 1. Role assignment insert, update, and delete advance tenant-a without touching tenant-b
+insertInstitutionRole(database, "role-del-check");
+revA = getRev("tenant-a");
+
+database.prepare(`
+INSERT INTO authorization_role_assignments (
+assignment_ref, role_ref, tenant_id, actor_ref,
+scope_type, institution_id, platform_system_scope,
+status, valid_from, valid_until, granted_by_actor_ref,
+authority_ref, reason, created_at, updated_at
+) VALUES (
+'assign-del-check', 'role-del-check', 'tenant-a', 'person-b',
+'institution', 'institution-a', NULL,
+'active', ?, ?, 'person-a',
+'auth-ref-1', 'initial assignment', ?, ?
+)
+`).run(NOW, LATER, NOW, NOW);
+assert.equal(getRev("tenant-a"), revA + 1);
+assert.equal(getRev("tenant-b"), revB);
+revA = getRev("tenant-a");
+
+database.prepare(`
+UPDATE authorization_role_assignments
+SET status = 'revoked', updated_at = ?
+WHERE assignment_ref = 'assign-del-check'
+`).run(NOW);
+assert.equal(getRev("tenant-a"), revA + 1);
+assert.equal(getRev("tenant-b"), revB);
+revA = getRev("tenant-a");
+
+database.prepare(`
+DELETE FROM authorization_role_assignments
+WHERE assignment_ref = 'assign-del-check'
+`).run();
+assert.equal(getRev("tenant-a"), revA + 1);
+assert.equal(getRev("tenant-b"), revB);
+revA = getRev("tenant-a");
+
+// 2. Cross-institution change on institution-b does not alter institution-a or tenant-b
+database.prepare(`
+INSERT INTO authorization_roles (
+role_ref, tenant_id, scope_type, institution_id, platform_system_scope,
+role_key, display_name, status, created_at, updated_at
+) VALUES (
+'role-inst-b', 'tenant-a', 'institution', 'institution-b', NULL,
+'advisor', 'Advisor', 'active', ?, ?
+)
+`).run(NOW, NOW);
+assert.equal(getRev("tenant-a"), revA + 1);
+assert.equal(getRev("tenant-b"), revB);
+revA = getRev("tenant-a");
+
+const instARoles = database
+.prepare("SELECT role_ref FROM authorization_roles WHERE tenant_id = 'tenant-a' AND institution_id = 'institution-a'")
+      .all();
+    assert.deepEqual(instARoles.map((r) => r.role_ref), ["role-del-check"]);
+
+    // 3. Tenant reassignment advances both OLD.tenant_id and NEW.tenant_id revisions
+    database.prepare(`
+      INSERT INTO authorization_delegations (
+        delegation_ref, tenant_id, scope_type, institution_id, platform_system_scope,
+        delegator_actor_ref, delegate_actor_ref, action, resource_type, resource_ref,
+        purpose, status, valid_from, valid_until, re_delegation_allowed,
+        authority_ref, provenance_ref, reason, created_at, updated_at
+      ) VALUES (
+        'del-reassign-1', 'tenant-a', 'institution', 'institution-b', NULL,
+        'person-a', 'person-b', 'learner.record.read', 'learner_record', 'learner-001',
+        'review', 'active', ?, ?, 0,
+        'auth-ref-1', 'prov-1', 'temp delegation', ?, ?
+      )
+    `).run(NOW, LATER, NOW, NOW);
+    revA = getRev("tenant-a");
+    revB = getRev("tenant-b");
+
+    database.prepare(`
+      UPDATE authorization_delegations
+      SET tenant_id = 'tenant-b', updated_at = ?
+      WHERE delegation_ref = 'del-reassign-1'
+    `).run(NOW);
+    assert.equal(getRev("tenant-a"), revA + 1);
+    assert.equal(getRev("tenant-b"), revB + 1);
+  });
+});
+
 test("authorization migration is idempotent after successful application", () => {
   withDatabase((database) => {
     const result = runSqliteMigrations(database, SQLITE_MIGRATIONS);

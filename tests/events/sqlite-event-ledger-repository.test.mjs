@@ -864,6 +864,56 @@ test("returns empty immutable collections for unknown records", async () => {
   }
 });
 
+test("permission changes without policy-version changes and resource ownership shifts advance revision and invalidate stale writes", async () => {
+  const fixture = createDatabase();
+  const repository = createSqliteEventLedgerRepository(fixture.databasePath);
+  try {
+    assert.equal(readAuthorityRevision(fixture.databasePath), 1);
+    const db = new DatabaseSync(fixture.databasePath);
+    try {
+      const ts = "2026-11-20T05:01:00.000Z";
+      const later = "2027-11-20T05:01:00.000Z";
+      db.exec(`
+        INSERT INTO institutions (institution_id, display_name, status, created_at, updated_at)
+        VALUES (\x27school-A\x27, \x27School A\x27, \x27active\x27, \x27${ts}\x27, \x27${ts}\x27),
+               (\x27school-B\x27, \x27School B\x27, \x27active\x27, \x27${ts}\x27, \x27${ts}\x27);
+        INSERT INTO tenant_institutions (tenant_id, institution_id, status, created_at, updated_at)
+        VALUES (\x27tenant-001\x27, \x27school-A\x27, \x27active\x27, \x27${ts}\x27, \x27${ts}\x27),
+               (\x27tenant-001\x27, \x27school-B\x27, \x27active\x27, \x27${ts}\x27, \x27${ts}\x27);
+        INSERT INTO actors (actor_ref, actor_type, status, created_at, updated_at)
+        VALUES (\x27actor-001\x27, \x27person\x27, \x27active\x27, \x27${ts}\x27, \x27${ts}\x27);
+        INSERT INTO authorization_roles (
+          role_ref, tenant_id, scope_type, institution_id, platform_system_scope,
+          role_key, display_name, status, created_at, updated_at
+        ) VALUES (
+          \x27role-001\x27, \x27tenant-001\x27, \x27institution\x27, \x27school-A\x27, NULL,
+          \x27grader\x27, \x27Grader\x27, \x27active\x27, \x27${ts}\x27, \x27${ts}\x27
+        );
+      `);
+      const versionsBefore = db.prepare("SELECT COUNT(*) AS count FROM authorization_policy_versions").get().count;
+      db.prepare("INSERT INTO authorization_permissions (permission_key, resource_type, action, description, status, created_at, updated_at) VALUES ('assignment.grade.write', 'assignment_grade', 'write', 'Write Assignment Grade', 'active', ?, ?)").run(ts, ts);
+      const revBeforePerm = readAuthorityRevision(fixture.databasePath);
+      db.prepare("INSERT INTO authorization_role_permissions (role_ref, permission_key, created_at, created_by_actor_ref) VALUES (\x27role-001\x27, \x27assignment.grade.write\x27, ?, \x27actor-001\x27)").run(ts);
+      const revAfterPerm = readAuthorityRevision(fixture.databasePath);
+      const versionsAfterPerm = db.prepare("SELECT COUNT(*) AS count FROM authorization_policy_versions").get().count;
+      assert.ok(revAfterPerm > revBeforePerm);
+      assert.equal(versionsAfterPerm, versionsBefore);
+      const input = submission({ submission_id: "submission-ownership-shift", event: { ...submission().event, event_id: "event-ownership-shift" } });
+      const resourceRef = "resource:ownership-target-001";
+      const staleEvidence = submissionDecisionEvidence(input, { revision: revAfterPerm, resourceRef });
+      db.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (\x27tenant-001\x27, ?, \x27institution_scoped\x27, \x27school-A\x27, NULL, \x27active\x27, ?, ?)").run(resourceRef, ts, ts);
+      const revBeforeOwnershipShift = readAuthorityRevision(fixture.databasePath);
+      assert.ok(revBeforeOwnershipShift > revAfterPerm);
+      const shiftedEvidence = submissionDecisionEvidence(input, { revision: revBeforeOwnershipShift, resourceRef });
+      db.prepare("UPDATE resource_ownership SET record_owner_institution_id = \x27school-B\x27, updated_at = ? WHERE tenant_id = \x27tenant-001\x27 AND resource_ref = ?").run(later, resourceRef);
+      const revAfterOwnershipShift = readAuthorityRevision(fixture.databasePath);
+      assert.ok(revAfterOwnershipShift > revBeforeOwnershipShift);
+      await assert.rejects(repository.appendFencedSubmission(input, trustedScope, shiftedEvidence, resourceRef), /Stale authorization evidence/);
+      assert.notEqual(staleEvidence.revision, revAfterOwnershipShift);
+    } finally { db.close(); }
+  } finally { repository.close(); fixture.cleanup(); }
+});
+
 test("rejects invalid database paths", () => {
   assert.throws(
     () => createSqliteEventLedgerRepository(""),
