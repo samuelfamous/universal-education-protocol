@@ -879,3 +879,101 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
     db.close();
   }
 });
+
+test("Migration 17: governance_signed_envelopes insertion advances only target tenant revision, ignores rejected inserts, and remains append-only", async () => {
+  const { db, repo } = setupRepo();
+  try {
+    const pubKey = await createEd25519KeyMaterial("key-env-rev-1");
+    repo.registerSigningKey({
+      keyId: "key-env-rev-1",
+      tenantId: "tenant-1",
+      institutionId: "inst-1",
+      authorityRef: "auth:inst-1",
+      ownerActorRef: "actor:pub-1",
+      keyRole: KEY_ROLES.POLICY_PUBLICATION,
+      scopeType: "institution",
+      algorithm: "EdDSA",
+      publicJwk: pubKey.publicJwk,
+      validFrom: "2026-12-07T00:00:00.000Z",
+      validUntil: "2027-12-07T00:00:00.000Z",
+      expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
+      actorRef: "actor:admin",
+      occurredAt: "2026-12-07T01:00:00.000Z"
+    });
+
+    const beforeTenant1 = currentTenantRevision(db, "tenant-1");
+    const beforeOtherTenant = currentTenantRevision(db, "t-1");
+
+    const signedPub = await signDetached({
+      privateKey: pubKey.privateKey,
+      kid: "key-env-rev-1",
+      authorityRef: "auth:inst-1",
+      signedAt: "2026-12-07T02:00:00.000Z",
+      payload: {
+        publication_event_ref: "pub-evt-rev-1",
+        policy_version_ref: "pol-ver-rev-1",
+        policy_set_ref: "pol-set-rev-1",
+        tenant_id: "tenant-1"
+      }
+    });
+
+    // 1. Recording a valid envelope increases the target tenant revision by exactly 1
+    repo.recordSignedGovernanceEnvelope({
+      envelopeRef: "env-rev-1",
+      artifactType: "policy_publication",
+      targetRef: "pub-evt-rev-1",
+      tenantId: "tenant-1",
+      envelope: signedPub,
+      recordedAt: "2026-12-07T02:01:00.000Z"
+    });
+
+    const afterInsertTenant1 = currentTenantRevision(db, "tenant-1");
+    const afterInsertOtherTenant = currentTenantRevision(db, "t-1");
+    assert.equal(afterInsertTenant1, beforeTenant1 + 1);
+    // 2. Another tenant revision remains unchanged
+    assert.equal(afterInsertOtherTenant, beforeOtherTenant);
+
+    // 3. A rejected envelope insertion does not change either tenant revision
+    assert.throws(
+      () =>
+        repo.recordSignedGovernanceEnvelope({
+          envelopeRef: "env-rev-rejected",
+          artifactType: "policy_publication",
+          targetRef: "pub-evt-mismatched",
+          tenantId: "tenant-1",
+          envelope: signedPub,
+          recordedAt: "2026-12-07T02:02:00.000Z"
+        }),
+      /does not match targetRef/
+    );
+    assert.equal(currentTenantRevision(db, "tenant-1"), afterInsertTenant1);
+    assert.equal(currentTenantRevision(db, "t-1"), beforeOtherTenant);
+
+    // 4. Attempted update or deletion remains blocked, with original envelope preserved
+    assert.throws(
+      () =>
+        db.prepare(
+          "UPDATE governance_signed_envelopes SET envelope_json = ? WHERE envelope_ref = ?"
+        ).run("{}", "env-rev-1"),
+      /governance signed envelopes are append-only/
+    );
+    assert.throws(
+      () =>
+        db.prepare(
+          "DELETE FROM governance_signed_envelopes WHERE envelope_ref = ?"
+        ).run("env-rev-1"),
+      /governance signed envelopes are append-only/
+    );
+
+    const preserved = repo.getSignedGovernanceEnvelope({
+      tenantId: "tenant-1",
+      artifactType: "policy_publication",
+      targetRef: "pub-evt-rev-1"
+    });
+    assert.equal(preserved.envelope_ref, "env-rev-1");
+    assert.equal(preserved.key_id, "key-env-rev-1");
+    assert.equal(currentTenantRevision(db, "tenant-1"), afterInsertTenant1);
+  } finally {
+    db.close();
+  }
+});

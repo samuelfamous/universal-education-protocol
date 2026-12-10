@@ -76,7 +76,7 @@ function insertPermission(database) {
   `).run(NOW, NOW);
 }
 
-test("v16 is the latest migration and preserves the authorization schema", () => {
+test("v17 is the latest migration and preserves the authorization schema", () => {
   withDatabase((database) => {
     const latest = database.prepare(`
       SELECT version, name FROM uep_schema_migrations ORDER BY version DESC LIMIT 1
@@ -87,8 +87,13 @@ test("v16 is the latest migration and preserves the authorization schema", () =>
       latest.name,
       SQLITE_MIGRATIONS.at(-1).name
     );
-    assert.equal(latest.version, 16);
-    assert.equal(latest.name, "fence_signing_key_authority_mutations");
+    assert.equal(latest.version, 17);
+    assert.equal(latest.name, "fence_governance_signed_envelopes_revision");
+
+    const v16 = database.prepare(`
+      SELECT version, name FROM uep_schema_migrations WHERE version = 16
+    `).get();
+    assert.equal(v16.name, "fence_signing_key_authority_mutations");
 
     const v12 = database.prepare(`
       SELECT version, name FROM uep_schema_migrations WHERE version = 12
@@ -1023,7 +1028,7 @@ test("v15 to v16 upgrade preserves existing signing-key records and installs tri
 
     const upgradeResult = runSqliteMigrations(database, SQLITE_MIGRATIONS);
     assert.equal(upgradeResult.status, "ready");
-    assert.equal(upgradeResult.currentVersion, 16);
+    assert.equal(upgradeResult.currentVersion, 17);
 
     const preservedKey = database.prepare(
       "SELECT key_id, tenant_id, status FROM authority_signing_keys WHERE key_id = ?"

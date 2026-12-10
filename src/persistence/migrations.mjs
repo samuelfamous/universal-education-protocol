@@ -2171,4 +2171,19 @@ END;
       END;
     `
   })
+,
+  Object.freeze({
+    version: 17,
+    name: "fence_governance_signed_envelopes_revision",
+    sql: `
+      CREATE TRIGGER governance_signed_envelopes_revision_insert
+      AFTER INSERT ON governance_signed_envelopes
+      BEGIN
+        UPDATE tenant_authority_revisions
+        SET revision = revision + 1,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE tenant_id = NEW.tenant_id;
+      END;
+    `
+  })
 ]);
