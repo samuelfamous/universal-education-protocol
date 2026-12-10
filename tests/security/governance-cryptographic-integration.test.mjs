@@ -42,6 +42,20 @@ function signDetached({ keyId, authorityRef, signedAt, payload, privateKey }) {
   };
 }
 
+function currentTenantRevision(database, tenantId) {
+  const row = database.prepare(`
+    SELECT revision
+    FROM tenant_authority_revisions
+    WHERE tenant_id = ?
+  `).get(tenantId);
+
+  if (!row) {
+    throw new Error(`Missing tenant authority revision: ${tenantId}`);
+  }
+
+  return row.revision;
+}
+
 test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves signed governance and fails closed on compromise or separation-of-duties violation", async (t) => {
   const lifecycle = createDatabaseLifecycle({
     env: { DATABASE_PATH: ":memory:" },
@@ -62,10 +76,6 @@ test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves 
   db.prepare("INSERT INTO tenant_institutions (tenant_id, institution_id, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)")
     .run("tenant-1", "inst-1", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
 
-  const tenantRev = db.prepare(
-    "SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?"
-  ).get("tenant-1").revision;
-
   const pubKey = generateRsaKey("key-gov-pub-1");
   const rev1Key = generateRsaKey("key-gov-rev-1");
   const rev2Key = generateRsaKey("key-gov-rev-2");
@@ -78,7 +88,7 @@ test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves 
       scopeType: "institution",
       tenantId: "tenant-1",
       institutionId: "inst-1",
-      expectedAuthorityRevision: tenantRev,
+      expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       algorithm: "RS256",
       validFrom: "2026-01-01T00:00:00.000Z",
       validUntil: "2027-01-01T00:00:00.000Z",
@@ -89,7 +99,7 @@ test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves 
       keyId: cfg.keyId,
       targetStatus: KEY_STATUS.ACTIVE,
       tenantId: "tenant-1",
-      expectedAuthorityRevision: tenantRev,
+      expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       actorRef: "actor-sec-admin",
       authorityRef: cfg.authorityRef,
       reason: "Active for institution governance",
@@ -340,7 +350,7 @@ test("end-to-end SQLite policy authority + cryptographic key lifecycle resolves 
     keyId: "key-gov-pub-1",
     targetStatus: KEY_STATUS.REVOKED,
     tenantId: "tenant-1",
-    expectedAuthorityRevision: currentTenantRev,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     actorRef: "actor-sec-admin",
     authorityRef: "inst-pub-authority",
     reason: "Compromised publication key",

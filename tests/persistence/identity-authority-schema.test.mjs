@@ -46,7 +46,7 @@ function insertTenant(database, tenantId, displayName = tenantId) {
   `).run(tenantId, displayName, TIMESTAMP, TIMESTAMP);
 }
 
-test("v13 preserves the identity, tenant, platform, service, and revision schema", () => {
+test("v16 preserves the identity, tenant, platform, service, and revision schema", () => {
   withDatabase((database) => {
     const result = database.prepare(
       "SELECT version FROM uep_schema_migrations ORDER BY version DESC LIMIT 1"

@@ -475,8 +475,7 @@ export function createSqliteKeyLifecycleRepository(database) {
     actorRef,
     authorityRef,
     reason = "Scheduled key rotation",
-    occurredAt,
-    beforeCommitHook = null
+    occurredAt
   }) {
     if (!replacementKey || typeof replacementKey !== "object" || replacementKey.keyId === currentKeyId) {
       throw new TypeError("Replacement key must have a distinct keyId");
@@ -501,6 +500,12 @@ export function createSqliteKeyLifecycleRepository(database) {
       if (existing.authority_ref !== authorityRef) {
         throw new Error(`Authority ${authorityRef} does not own key ${currentKeyId}`);
       }
+
+        if (replacementKey.ownerActorRef !== existing.owner_actor_ref) {
+          throw new Error(
+            "Replacement signing key must preserve the existing key owner"
+          );
+        }
 
       if (existing.status !== KEY_STATUS.ACTIVE) {
         throw new Error(
@@ -567,9 +572,6 @@ export function createSqliteKeyLifecycleRepository(database) {
         newValidUntil: occurredAt
       });
 
-      if (typeof beforeCommitHook === "function") {
-        beforeCommitHook();
-      }
 
       database.exec("COMMIT");
     } catch (error) {

@@ -76,7 +76,7 @@ function insertPermission(database) {
   `).run(NOW, NOW);
 }
 
-test("v13 is the latest migration and creates the authorization schema", () => {
+test("v16 is the latest migration and preserves the authorization schema", () => {
   withDatabase((database) => {
     const latest = database.prepare(`
       SELECT version, name FROM uep_schema_migrations ORDER BY version DESC LIMIT 1
@@ -87,6 +87,8 @@ test("v13 is the latest migration and creates the authorization schema", () => {
       latest.name,
       SQLITE_MIGRATIONS.at(-1).name
     );
+    assert.equal(latest.version, 16);
+    assert.equal(latest.name, "fence_signing_key_authority_mutations");
 
     const v12 = database.prepare(`
       SELECT version, name FROM uep_schema_migrations WHERE version = 12
@@ -126,7 +128,7 @@ test("v13 is the latest migration and creates the authorization schema", () => {
   });
 });
 
-test("v10 to v13 upgrade preserves existing tenant and actor records", () => {
+test("v10 to v16 upgrade preserves existing tenant and actor records", () => {
   const directory = mkdtempSync(join(tmpdir(), "uep-authorization-upgrade-"));
   const database = new DatabaseSync(join(directory, "upgrade.sqlite"));
   try {
@@ -851,6 +853,209 @@ test("v13 prevents policy-set identity and scope mutation while allowing lifecyc
       }
     );
   });
+});
+
+test("v16 enforces signing-key immutability, no-delete, and authority-only revision advancement", () => {
+  withDatabase((database) => {
+    seedAuthority(database);
+
+    const getRevision = () =>
+      database.prepare(
+        "SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?"
+      ).get("tenant-a").revision;
+
+    const initialRevision = getRevision();
+    const validJwk = JSON.stringify({
+      kty: "OKP",
+      crv: "Ed25519",
+      x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+    });
+
+    database.prepare(`
+      INSERT INTO authority_signing_keys (
+        key_id, authority_ref, owner_actor_ref, key_role, scope_type,
+        tenant_id, institution_id, platform_system_scope, algorithm,
+        public_jwk_json, public_key_thumbprint, status, compromise_revoked,
+        valid_from, valid_until, registered_at, updated_at
+      ) VALUES (
+        ?, 'auth:inst-a', 'person-a', 'policy_publication', 'institution',
+        'tenant-a', 'institution-a', NULL, 'EdDSA',
+        ?, 'thumbprint-m16-1', 'pending', 0,
+        ?, ?, ?, ?
+      )
+    `).run("key-m16-1", validJwk, NOW, LATER, NOW, NOW);
+
+    assert.equal(getRevision(), initialRevision + 1);
+
+    const rejectIdentityMutation = (sql, params) => {
+      assert.throws(
+        () => database.prepare(sql).run(...params),
+        /signing key identity and trust material are immutable/
+      );
+    };
+
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET key_id = ? WHERE key_id = ?",
+      ["key-m16-renamed", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET authority_ref = ? WHERE key_id = ?",
+      ["auth:inst-other", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET owner_actor_ref = ? WHERE key_id = ?",
+      ["person-b", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET key_role = ? WHERE key_id = ?",
+      ["policy_approval", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET scope_type = ?, institution_id = NULL WHERE key_id = ?",
+      ["tenant", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET tenant_id = ? WHERE key_id = ?",
+      ["tenant-other", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET institution_id = ? WHERE key_id = ?",
+      ["institution-b", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET scope_type = ?, institution_id = NULL, platform_system_scope = ? WHERE key_id = ?",
+      ["platform_system", "core-registry", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET algorithm = ? WHERE key_id = ?",
+      ["ES256", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET public_jwk_json = ? WHERE key_id = ?",
+      [
+        JSON.stringify({
+          kty: "OKP",
+          crv: "Ed25519",
+          x: "22qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+        }),
+        "key-m16-1"
+      ]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET public_key_thumbprint = ? WHERE key_id = ?",
+      ["thumbprint-m16-tampered", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET valid_from = ? WHERE key_id = ?",
+      ["2026-12-06T12:00:00.000Z", "key-m16-1"]
+    );
+    rejectIdentityMutation(
+      "UPDATE authority_signing_keys SET registered_at = ? WHERE key_id = ?",
+      ["2026-12-06T12:00:00.000Z", "key-m16-1"]
+    );
+
+    assert.throws(
+      () => database.prepare("DELETE FROM authority_signing_keys WHERE key_id = ?").run("key-m16-1"),
+      /signing key records cannot be deleted/
+    );
+
+    // Metadata-only updated_at change must NOT advance tenant authority revision
+    let revision = getRevision();
+    database.prepare(
+      "UPDATE authority_signing_keys SET updated_at = ? WHERE key_id = ?"
+    ).run("2026-12-06T00:00:00.000Z", "key-m16-1");
+    assert.equal(getRevision(), revision);
+
+    // Status change advances revision by exactly 1
+    database.prepare(
+      "UPDATE authority_signing_keys SET status = ?, updated_at = ? WHERE key_id = ?"
+    ).run("active", "2026-12-06T01:00:00.000Z", "key-m16-1");
+    assert.equal(getRevision(), revision + 1);
+    revision = getRevision();
+
+    // Validity window change advances revision by exactly 1
+    database.prepare(
+      "UPDATE authority_signing_keys SET valid_until = ?, updated_at = ? WHERE key_id = ?"
+    ).run("2028-12-05T12:00:00.000Z", "2026-12-06T02:00:00.000Z", "key-m16-1");
+    assert.equal(getRevision(), revision + 1);
+    revision = getRevision();
+
+    // Compromise flag change advances revision by exactly 1
+    database.prepare(
+      "UPDATE authority_signing_keys SET compromise_revoked = 1, updated_at = ? WHERE key_id = ?"
+    ).run("2026-12-06T03:00:00.000Z", "key-m16-1");
+    assert.equal(getRevision(), revision + 1);
+  });
+});
+
+test("v15 to v16 upgrade preserves existing signing-key records and installs triggers", () => {
+  const directory = mkdtempSync(join(tmpdir(), "uep-v15-v16-upgrade-"));
+  const database = new DatabaseSync(join(directory, "upgrade-v16.sqlite"));
+  try {
+    database.exec("PRAGMA foreign_keys = ON");
+    const v15Migrations = SQLITE_MIGRATIONS.filter((migration) => migration.version <= 15);
+    runSqliteMigrations(database, v15Migrations);
+
+    seedAuthority(database);
+    const validJwk = JSON.stringify({
+      kty: "OKP",
+      crv: "Ed25519",
+      x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+    });
+
+    database.prepare(`
+      INSERT INTO authority_signing_keys (
+        key_id, authority_ref, owner_actor_ref, key_role, scope_type,
+        tenant_id, institution_id, platform_system_scope, algorithm,
+        public_jwk_json, public_key_thumbprint, status, compromise_revoked,
+        valid_from, valid_until, registered_at, updated_at
+      ) VALUES (
+        'key-pre-v16', 'auth:inst-a', 'person-a', 'policy_publication', 'institution',
+        'tenant-a', 'institution-a', NULL, 'EdDSA',
+        ?, 'thumbprint-pre-v16', 'active', 0,
+        ?, ?, ?, ?
+      )
+    `).run(validJwk, NOW, LATER, NOW, NOW);
+
+    const revisionBeforeUpgrade = database.prepare(
+      "SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?"
+    ).get("tenant-a").revision;
+
+    const upgradeResult = runSqliteMigrations(database, SQLITE_MIGRATIONS);
+    assert.equal(upgradeResult.status, "ready");
+    assert.equal(upgradeResult.currentVersion, 16);
+
+    const preservedKey = database.prepare(
+      "SELECT key_id, tenant_id, status FROM authority_signing_keys WHERE key_id = ?"
+    ).get("key-pre-v16");
+    assert.deepEqual({ ...preservedKey }, {
+      key_id: "key-pre-v16",
+      tenant_id: "tenant-a",
+      status: "active"
+    });
+
+    assert.throws(
+      () => database.prepare("UPDATE authority_signing_keys SET public_key_thumbprint = ? WHERE key_id = ?").run("tampered", "key-pre-v16"),
+      /signing key identity and trust material are immutable/
+    );
+
+    assert.throws(
+      () => database.prepare("DELETE FROM authority_signing_keys WHERE key_id = ?").run("key-pre-v16"),
+      /signing key records cannot be deleted/
+    );
+
+    database.prepare(
+      "UPDATE authority_signing_keys SET status = ?, updated_at = ? WHERE key_id = ?"
+    ).run("suspended", LATER, "key-pre-v16");
+
+    const revisionAfterMutation = database.prepare(
+      "SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?"
+    ).get("tenant-a").revision;
+    assert.equal(revisionAfterMutation, revisionBeforeUpgrade + 1);
+  } finally {
+    database.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("authorization migration is idempotent after successful application", () => {

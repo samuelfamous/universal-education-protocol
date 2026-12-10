@@ -51,6 +51,20 @@ function createDetachedEnvelope({ keyId, authorityRef, signedAt, payload, privat
   };
 }
 
+function currentTenantRevision(database, tenantId) {
+  const row = database.prepare(`
+    SELECT revision
+    FROM tenant_authority_revisions
+    WHERE tenant_id = ?
+  `).get(tenantId);
+
+  if (!row) {
+    throw new Error(`Missing tenant authority revision: ${tenantId}`);
+  }
+
+  return row.revision;
+}
+
 async function setupKeyRepo(t) {
   const lifecycle = createDatabaseLifecycle({
     env: { DATABASE_PATH: ":memory:" },
@@ -62,18 +76,14 @@ async function setupKeyRepo(t) {
   db.prepare(
     "INSERT INTO tenants (tenant_id, display_name, status, created_at, updated_at) VALUES (?, ?, 'active', ?, ?)"
   ).run("tenant-1", "Tenant One", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
-  const tenantRevision = db.prepare(
-    "SELECT revision FROM tenant_authority_revisions WHERE tenant_id = ?"
-  ).get("tenant-1").revision;
   return {
     db,
-    repo: createSqliteKeyLifecycleRepository(db),
-    tenantRevision
+    repo: createSqliteKeyLifecycleRepository(db)
   };
 }
 
 test("rejects private key material at both repository validation and SQLite CHECK constraint boundaries", async (t) => {
-  const { db, repo, tenantRevision } = await setupKeyRepo(t);
+  const { db, repo } = await setupKeyRepo(t);
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const privateJwk = privateKey.export({ format: "jwk" });
   const publicJwk = publicKey.export({ format: "jwk" });
@@ -88,7 +98,7 @@ test("rejects private key material at both repository validation and SQLite CHEC
         scopeType: "institution",
         tenantId: "tenant-1",
         institutionId: "inst-1",
-        expectedAuthorityRevision: tenantRevision,
+        expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
         algorithm: "RS256",
         publicJwk: privateJwk,
         validFrom: "2026-01-01T00:00:00.000Z",
@@ -125,7 +135,7 @@ test("rejects private key material at both repository validation and SQLite CHEC
 });
 
 test("enforces append-only audit trail on authority_signing_key_events", async (t) => {
-  const { db, repo, tenantRevision } = await setupKeyRepo(t);
+  const { db, repo } = await setupKeyRepo(t);
   const { publicJwk } = generateRsaKey("key-audit-1");
 
   repo.registerSigningKey({
@@ -136,7 +146,7 @@ test("enforces append-only audit trail on authority_signing_key_events", async (
     scopeType: "institution",
     tenantId: "tenant-1",
     institutionId: "inst-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     algorithm: "RS256",
     publicJwk,
     validFrom: "2026-01-01T00:00:00.000Z",
@@ -159,7 +169,7 @@ test("enforces append-only audit trail on authority_signing_key_events", async (
 });
 
 test("verifies valid signatures and rejects tampered payloads, wrong algorithms, ownership mismatch, and cross-tenant/institution/role misuse", async (t) => {
-  const { repo, tenantRevision } = await setupKeyRepo(t);
+  const { db, repo } = await setupKeyRepo(t);
   const { publicJwk, privateKey } = generateRsaKey("key-pub-1");
 
   repo.registerSigningKey({
@@ -170,7 +180,7 @@ test("verifies valid signatures and rejects tampered payloads, wrong algorithms,
     scopeType: "institution",
     tenantId: "tenant-1",
     institutionId: "inst-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     algorithm: "RS256",
     publicJwk,
     validFrom: "2026-01-01T00:00:00.000Z",
@@ -200,7 +210,7 @@ test("verifies valid signatures and rejects tampered payloads, wrong algorithms,
 
   repo.transitionSigningKey({
     tenantId: "tenant-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     keyId: "key-pub-1",
     targetStatus: KEY_STATUS.ACTIVE,
     actorRef: "actor-sec-1",
@@ -281,7 +291,7 @@ test("verifies valid signatures and rejects tampered payloads, wrong algorithms,
 });
 
 test("supports historical verification after non-compromise rotation and invalidates everything upon emergency compromise revocation", async (t) => {
-  const { repo, tenantRevision } = await setupKeyRepo(t);
+  const { db, repo } = await setupKeyRepo(t);
   const keyV1 = generateRsaKey("key-rot-v1");
   const keyV2 = generateRsaKey("key-rot-v2");
 
@@ -293,7 +303,7 @@ test("supports historical verification after non-compromise rotation and invalid
     scopeType: "institution",
     tenantId: "tenant-1",
     institutionId: "inst-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     algorithm: "RS256",
     publicJwk: keyV1.publicJwk,
     validFrom: "2026-01-01T00:00:00.000Z",
@@ -304,7 +314,7 @@ test("supports historical verification after non-compromise rotation and invalid
 
   repo.transitionSigningKey({
     tenantId: "tenant-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     keyId: "key-rot-v1",
     targetStatus: KEY_STATUS.ACTIVE,
     actorRef: "actor-sec-1",
@@ -335,7 +345,7 @@ test("supports historical verification after non-compromise rotation and invalid
 
   repo.rotateSigningKey({
     tenantId: "tenant-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     currentKeyId: "key-rot-v1",
     replacementKey: {
       keyId: "key-rot-v2",
@@ -389,7 +399,7 @@ test("supports historical verification after non-compromise rotation and invalid
 
   repo.transitionSigningKey({
     tenantId: "tenant-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     keyId: "key-rot-v1",
     targetStatus: KEY_STATUS.REVOKED,
     actorRef: "actor-sec-1",
@@ -412,7 +422,7 @@ test("supports historical verification after non-compromise rotation and invalid
   assert.throws(() => {
     repo.transitionSigningKey({
       tenantId: "tenant-1",
-      expectedAuthorityRevision: tenantRevision,
+      expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       keyId: "key-rot-v1",
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor-sec-1",
@@ -424,7 +434,7 @@ test("supports historical verification after non-compromise rotation and invalid
 });
 
 test("verifies multi-reviewer policy approvals, service identities, decision evidence, and fails closed on trust-provider outage", async (t) => {
-  const { repo, tenantRevision } = await setupKeyRepo(t);
+  const { db, repo } = await setupKeyRepo(t);
   const rev1 = generateRsaKey("key-rev-1");
   const rev2 = generateRsaKey("key-rev-2");
   const svcKey = generateRsaKey("key-svc-1");
@@ -434,7 +444,7 @@ test("verifies multi-reviewer policy approvals, service identities, decision evi
   const registerAndActivate = (params) => {
     repo.registerSigningKey({
       ...params,
-      expectedAuthorityRevision: tenantRevision,
+      expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       validFrom: "2026-01-01T00:00:00.000Z",
       validUntil: "2027-01-01T00:00:00.000Z",
       actorRef: "actor-sec-1",
@@ -442,7 +452,7 @@ test("verifies multi-reviewer policy approvals, service identities, decision evi
     });
     repo.transitionSigningKey({
       tenantId: params.tenantId,
-      expectedAuthorityRevision: tenantRevision,
+      expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       keyId: params.keyId,
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor-sec-1",
@@ -460,7 +470,7 @@ test("verifies multi-reviewer policy approvals, service identities, decision evi
     scopeType: "institution",
     tenantId: "tenant-1",
     institutionId: "inst-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     algorithm: "RS256",
     publicJwk: rev1.publicJwk
   });
@@ -472,7 +482,7 @@ test("verifies multi-reviewer policy approvals, service identities, decision evi
     scopeType: "institution",
     tenantId: "tenant-1",
     institutionId: "inst-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     algorithm: "RS256",
     publicJwk: rev2.publicJwk
   });
@@ -495,7 +505,7 @@ test("verifies multi-reviewer policy approvals, service identities, decision evi
     scopeType: "institution",
     tenantId: "tenant-1",
     institutionId: "inst-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     algorithm: "RS256",
     publicJwk: decKey.publicJwk
   });
@@ -507,7 +517,7 @@ test("verifies multi-reviewer policy approvals, service identities, decision evi
     scopeType: "institution",
     tenantId: "tenant-1",
     institutionId: "inst-1",
-    expectedAuthorityRevision: tenantRevision,
+    expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
     algorithm: "RS256",
     publicJwk: revocAuthKey.publicJwk
   });

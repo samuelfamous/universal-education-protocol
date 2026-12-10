@@ -45,6 +45,20 @@ async function signDetached({ privateKey, kid, authorityRef, signedAt, payload }
   };
 }
 
+function currentTenantRevision(database, tenantId) {
+  const row = database.prepare(`
+    SELECT revision
+    FROM tenant_authority_revisions
+    WHERE tenant_id = ?
+  `).get(tenantId);
+
+  if (!row) {
+    throw new Error(`Missing tenant authority revision: ${tenantId}`);
+  }
+
+  return row.revision;
+}
+
 function setupRepo() {
   const db = openSqliteDatabase({ driver: "sqlite", databasePath: ":memory:", busyTimeoutMs: 5000 });
   runSqliteMigrations(db, SQLITE_MIGRATIONS);
@@ -73,14 +87,13 @@ function setupRepo() {
 test("Finding 1 & Trust-Anchor Bootstrap: rejects unauthorized actors, stale revisions, and self-elevation, while permitting governed lifecycle operations", async () => {
   const { db, repo, tenant1Revision } = setupRepo();
   try {
-    let currentRevision = 4;
     const key1 = await createEd25519KeyMaterial("key-root-1");
     const key2 = await createEd25519KeyMaterial("key-root-2");
 
     const service = createSigningKeyLifecycleService({
       keyRepository: repo,
       trustedClock: () => "2026-12-07T08:00:00.000Z",
-      resolveTenantAuthorityRevision: async () => currentRevision,
+      resolveTenantAuthorityRevision: async (tenantId) => currentTenantRevision(db, tenantId),
       resolveTrustedContext: async ({ authenticatedIdentity, tenantId, institutionId }) => {
         if (authenticatedIdentity.actor_ref === "actor:attacker") {
           return { resolved: false };
@@ -204,9 +217,8 @@ test("Finding 1 & Trust-Anchor Bootstrap: rejects unauthorized actors, stale rev
       authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
       tenantId: "tenant-1",
       institutionId: "inst-1",
-      expectedAuthorityRevision: tenant1Revision,
       authorityRef: "auth:inst-1",
-      expectedAuthorityRevision: 4,
+      expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       governanceAttestation: { approvers: ["actor:dean-1", "actor:dean-2"] },
       keySpec: {
         keyId: "key-root-1",
@@ -226,10 +238,9 @@ test("Finding 1 & Trust-Anchor Bootstrap: rejects unauthorized actors, stale rev
       authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
       tenantId: "tenant-1",
       institutionId: "inst-1",
-      expectedAuthorityRevision: tenant1Revision,
       authorityRef: "auth:inst-1",
       currentKeyId: "key-root-1",
-      expectedAuthorityRevision: 4,
+      expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       replacementKey: {
         keyId: "key-root-2",
         ownerActorRef: "actor:pub-1",
@@ -261,7 +272,7 @@ test("Finding 2 & 3: rotation is atomic on partial failure and transitions enfor
       keyRole: KEY_ROLES.POLICY_PUBLICATION,
       scopeType: "tenant",
       tenantId: "t-1",
-      expectedAuthorityRevision: t1Revision,
+      expectedAuthorityRevision: currentTenantRevision(db, "t-1"),
       algorithm: "EdDSA",
       publicJwk: k1.publicJwk,
       validFrom: "2026-12-07T00:00:00.000Z",
@@ -272,7 +283,7 @@ test("Finding 2 & 3: rotation is atomic on partial failure and transitions enfor
     repo.transitionSigningKey({
       keyId: "k-1",
       tenantId: "t-1",
-      expectedAuthorityRevision: t1Revision,
+      expectedAuthorityRevision: currentTenantRevision(db, "t-1"),
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor:admin",
       authorityRef: "auth:1",
@@ -280,32 +291,41 @@ test("Finding 2 & 3: rotation is atomic on partial failure and transitions enfor
       occurredAt: "2026-12-07T01:05:00.000Z"
     });
 
-    assert.throws(
-      () =>
-        repo.rotateSigningKey({
-          tenantId: "t-1",
-          expectedAuthorityRevision: t1Revision,
-          currentKeyId: "k-1",
-          replacementKey: {
-            keyId: "k-2",
-            ownerActorRef: "actor:1",
-            keyRole: KEY_ROLES.POLICY_PUBLICATION,
-            scopeType: "tenant",
+    db.exec(`
+      CREATE TEMP TRIGGER test_fail_key_rotation_event
+      BEFORE INSERT ON authority_signing_key_events
+      WHEN NEW.key_id = 'k-1' AND NEW.event_type = 'rotated'
+      BEGIN
+        SELECT RAISE(ABORT, 'Simulated database audit write failure during rotation');
+      END;
+    `);
+    try {
+      assert.throws(
+        () =>
+          repo.rotateSigningKey({
             tenantId: "t-1",
-            algorithm: "EdDSA",
-            publicJwk: k2.publicJwk,
-            validFrom: "2026-12-07T02:00:00.000Z",
-            validUntil: "2027-12-07T00:00:00.000Z"
-          },
-          actorRef: "actor:admin",
-          authorityRef: "auth:1",
-          occurredAt: "2026-12-07T02:00:00.000Z",
-          beforeCommitHook: () => {
-            throw new Error("Simulated mid-rotation power loss");
-          }
-        }),
-      /Simulated mid-rotation power loss/
-    );
+            expectedAuthorityRevision: currentTenantRevision(db, "t-1"),
+            currentKeyId: "k-1",
+            replacementKey: {
+              keyId: "k-2",
+              ownerActorRef: "actor:1",
+              keyRole: KEY_ROLES.POLICY_PUBLICATION,
+              scopeType: "tenant",
+              tenantId: "t-1",
+              algorithm: "EdDSA",
+              publicJwk: k2.publicJwk,
+              validFrom: "2026-12-07T02:00:00.000Z",
+              validUntil: "2027-12-07T00:00:00.000Z"
+            },
+            actorRef: "actor:admin",
+            authorityRef: "auth:1",
+            occurredAt: "2026-12-07T02:00:00.000Z"
+          }),
+        /Simulated database audit write failure during rotation/
+      );
+    } finally {
+      db.exec("DROP TRIGGER IF EXISTS temp.test_fail_key_rotation_event;");
+    }
 
     assert.equal(repo.getSigningKey("k-2"), null);
     assert.equal(repo.getSigningKey("k-1").status, KEY_STATUS.ACTIVE);
@@ -331,8 +351,8 @@ test("Finding 4 & 5: rejects substituted publication events, governance authorit
       keyRole: KEY_ROLES.POLICY_PUBLICATION,
       scopeType: "institution",
       tenantId: "tenant-1",
+        expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       institutionId: "inst-1",
-      expectedAuthorityRevision: tenant1Revision,
       algorithm: "EdDSA",
       publicJwk: pubKey.publicJwk,
       validFrom: "2026-12-07T00:00:00.000Z",
@@ -343,7 +363,7 @@ test("Finding 4 & 5: rejects substituted publication events, governance authorit
     repo.transitionSigningKey({
       keyId: "pub-key-1",
       tenantId: "tenant-1",
-      expectedAuthorityRevision: tenant1Revision,
+        expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor:admin",
       authorityRef: "auth:inst-1",
@@ -358,8 +378,8 @@ test("Finding 4 & 5: rejects substituted publication events, governance authorit
       keyRole: KEY_ROLES.POLICY_APPROVAL,
       scopeType: "institution",
       tenantId: "tenant-1",
+        expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       institutionId: "inst-1",
-      expectedAuthorityRevision: tenant1Revision,
       algorithm: "EdDSA",
       publicJwk: appKey.publicJwk,
       validFrom: "2026-12-07T00:00:00.000Z",
@@ -370,7 +390,7 @@ test("Finding 4 & 5: rejects substituted publication events, governance authorit
     repo.transitionSigningKey({
       keyId: "app-key-1",
       tenantId: "tenant-1",
-      expectedAuthorityRevision: tenant1Revision,
+        expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor:admin",
       authorityRef: "auth:inst-1",
@@ -505,8 +525,7 @@ test("Commit-time authority fence: rejects key mutation when tenant authority re
           tenantId: "tenant-1",
           institutionId: "inst-1",
           authorityRef: "auth:inst-1",
-          expectedAuthorityRevision: tenant1Revision,
-          keySpec: {
+              keySpec: {
             keyId: "key-race-1",
             ownerActorRef: "actor:pub-1",
             keyRole: KEY_ROLES.POLICY_PUBLICATION,
@@ -535,6 +554,7 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
     const instReplBadTenant = await createEd25519KeyMaterial("key-inst-bad-tenant");
     const instReplBadInst = await createEd25519KeyMaterial("key-inst-bad-inst");
     const instReplBadRole = await createEd25519KeyMaterial("key-inst-bad-role");
+      const instReplBadOwner = await createEd25519KeyMaterial("key-inst-bad-owner");
     const instReplServiceBypass = await createEd25519KeyMaterial("key-inst-svc-bypass");
 
     const platOrig = await createEd25519KeyMaterial("key-plat-orig");
@@ -548,8 +568,8 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
       keyRole: KEY_ROLES.POLICY_PUBLICATION,
       scopeType: "institution",
       tenantId: "tenant-1",
+        expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       institutionId: "inst-1",
-      expectedAuthorityRevision: tenant1Revision,
       algorithm: "EdDSA",
       publicJwk: instOrig.publicJwk,
       validFrom: "2026-12-07T00:00:00.000Z",
@@ -560,7 +580,7 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
     repo.transitionSigningKey({
       keyId: "key-inst-orig",
       tenantId: "tenant-1",
-      expectedAuthorityRevision: tenant1Revision,
+        expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor:admin",
       authorityRef: "auth:inst-1",
@@ -577,7 +597,7 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
       scopeType: "platform_system",
       tenantId: "t-1",
       platformSystemScope: "platform_audit",
-      expectedAuthorityRevision: t1Revision,
+      expectedAuthorityRevision: currentTenantRevision(db, "t-1"),
       algorithm: "EdDSA",
       publicJwk: platOrig.publicJwk,
       validFrom: "2026-12-07T00:00:00.000Z",
@@ -588,7 +608,7 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
     repo.transitionSigningKey({
       keyId: "key-plat-orig",
       tenantId: "t-1",
-      expectedAuthorityRevision: t1Revision,
+      expectedAuthorityRevision: currentTenantRevision(db, "t-1"),
       targetStatus: KEY_STATUS.ACTIVE,
       actorRef: "actor:admin",
       authorityRef: "auth:plat-1",
@@ -615,8 +635,8 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
       fn: () =>
         repo.rotateSigningKey({
           tenantId: "tenant-1",
-          expectedAuthorityRevision: tenant1Revision,
-          currentKeyId: "key-inst-orig",
+            expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
+              currentKeyId: "key-inst-orig",
           replacementKey: {
             keyId: "key-inst-bad-tenant",
             ownerActorRef: "actor:pub-1",
@@ -644,8 +664,8 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
       fn: () =>
         repo.rotateSigningKey({
           tenantId: "tenant-1",
-          expectedAuthorityRevision: tenant1Revision,
-          currentKeyId: "key-inst-orig",
+            expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
+              currentKeyId: "key-inst-orig",
           replacementKey: {
             keyId: "key-inst-bad-inst",
             ownerActorRef: "actor:pub-1",
@@ -673,7 +693,7 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
       fn: () =>
         repo.rotateSigningKey({
           tenantId: "t-1",
-          expectedAuthorityRevision: t1Revision,
+          expectedAuthorityRevision: currentTenantRevision(db, "t-1"),
           currentKeyId: "key-plat-orig",
           replacementKey: {
             keyId: "key-plat-bad-scope",
@@ -702,8 +722,8 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
       fn: () =>
         repo.rotateSigningKey({
           tenantId: "tenant-1",
-          expectedAuthorityRevision: tenant1Revision,
-          currentKeyId: "key-inst-orig",
+            expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
+              currentKeyId: "key-inst-orig",
           replacementKey: {
             keyId: "key-inst-bad-role",
             ownerActorRef: "actor:pub-1",
@@ -726,11 +746,40 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
       expectedOriginalEventCount: 2
     });
 
+      // 4b. Replacement key attempts to substitute ownerActorRef (direct repository call)
+      assertRejectedRotationUnchanged({
+        fn: () =>
+          repo.rotateSigningKey({
+            tenantId: "tenant-1",
+            expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
+            currentKeyId: "key-inst-orig",
+            replacementKey: {
+              keyId: "key-inst-bad-owner",
+              ownerActorRef: "actor:other-owner",
+              keyRole: KEY_ROLES.POLICY_PUBLICATION,
+              scopeType: "institution",
+              tenantId: "tenant-1",
+              institutionId: "inst-1",
+              algorithm: "EdDSA",
+              publicJwk: instReplBadOwner.publicJwk,
+              validFrom: "2026-12-07T02:00:00.000Z",
+              validUntil: "2027-12-07T02:00:00.000Z"
+            },
+            actorRef: "actor:admin",
+            authorityRef: "auth:inst-1",
+            occurredAt: "2026-12-07T02:00:00.000Z"
+          }),
+        expectedError: /Replacement signing key must preserve the existing key owner/,
+        originalKeyId: "key-inst-orig",
+        rejectedKeyId: "key-inst-bad-owner",
+        expectedOriginalEventCount: 2
+      });
+
     // 5. Service boundary cannot rotate into a different institution or role either
     const service = createSigningKeyLifecycleService({
       keyRepository: repo,
       trustedClock: () => "2026-12-07T09:30:00.000Z",
-      resolveTenantAuthorityRevision: async () => tenant1Revision,
+      resolveTenantAuthorityRevision: async () => currentTenantRevision(db, "tenant-1"),
       resolveTrustedContext: async ({ authenticatedIdentity, tenantId, institutionId }) => ({
         resolved: true,
         actor: { actor_ref: authenticatedIdentity.actor_ref, type: "person" },
@@ -753,11 +802,11 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
         service.rotateKey({
           authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
           tenantId: "tenant-1",
+            expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
           institutionId: "inst-1",
           authorityRef: "auth:inst-1",
           currentKeyId: "key-inst-orig",
-          expectedAuthorityRevision: tenant1Revision,
-          replacementKey: {
+              replacementKey: {
             keyId: "key-inst-svc-bypass",
             ownerActorRef: "actor:pub-1",
             keyRole: KEY_ROLES.POLICY_APPROVAL,
@@ -778,11 +827,11 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
         service.rotateKey({
           authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
           tenantId: "tenant-1",
+            expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
           institutionId: "inst-2",
           authorityRef: "auth:inst-1",
           currentKeyId: "key-inst-orig",
-          expectedAuthorityRevision: tenant1Revision,
-          replacementKey: {
+              replacementKey: {
             keyId: "key-inst-svc-bypass",
             ownerActorRef: "actor:pub-1",
             keyRole: KEY_ROLES.POLICY_PUBLICATION,
@@ -796,6 +845,31 @@ test("Cross-tenant and cross-scope rotation fence: rejects tenant, institution, 
         }),
       /Replacement signing key must preserve the existing institution scope/
     );
+
+      // 5c. Service boundary rejects a replacement key that attempts to change ownerActorRef
+      await assert.rejects(
+        () =>
+          service.rotateKey({
+            authenticatedIdentity: { verified: true, actor_ref: "actor:security-officer" },
+            tenantId: "tenant-1",
+            institutionId: "inst-1",
+            authorityRef: "auth:inst-1",
+            currentKeyId: "key-inst-orig",
+            expectedAuthorityRevision: currentTenantRevision(db, "tenant-1"),
+            replacementKey: {
+              keyId: "key-inst-svc-bypass",
+              ownerActorRef: "actor:other-owner",
+              keyRole: KEY_ROLES.POLICY_PUBLICATION,
+              scopeType: "institution",
+              institutionId: "inst-1",
+              algorithm: "EdDSA",
+              publicJwk: instReplServiceBypass.publicJwk,
+              validFrom: "2026-12-07T02:00:00.000Z",
+              validUntil: "2027-12-07T02:00:00.000Z"
+            }
+          }),
+        /Replacement signing key must preserve the existing key owner/
+      );
 
     assert.equal(repo.getSigningKey("key-inst-svc-bypass"), null);
     assert.equal(repo.listKeyLifecycleEvents("key-inst-svc-bypass").length, 0);

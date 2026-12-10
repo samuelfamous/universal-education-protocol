@@ -333,8 +333,7 @@ export function createSigningKeyLifecycleService({
     currentKeyId,
     replacementKey,
     expectedAuthorityRevision,
-    reason = "Authorized key rotation",
-    beforeCommitHook = null
+    reason = "Authorized key rotation"
   }) {
     return authorizeAndExecute({
       action: KEY_LIFECYCLE_ACTIONS.ROTATE,
@@ -363,8 +362,7 @@ export function createSigningKeyLifecycleService({
           actorRef: verifiedActorRef,
           authorityRef,
           reason,
-          occurredAt,
-          beforeCommitHook
+          occurredAt
         })
     });
   }

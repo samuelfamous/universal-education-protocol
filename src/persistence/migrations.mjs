@@ -2116,5 +2116,59 @@ END;
       CREATE TRIGGER governance_signed_envelopes_no_update BEFORE UPDATE ON governance_signed_envelopes BEGIN SELECT RAISE(ABORT, 'governance signed envelopes are append-only'); END;
       CREATE TRIGGER governance_signed_envelopes_no_delete BEFORE DELETE ON governance_signed_envelopes BEGIN SELECT RAISE(ABORT, 'governance signed envelopes are append-only'); END;
     `
+  }),
+  Object.freeze({
+    version: 16,
+    name: "fence_signing_key_authority_mutations",
+    sql: `
+      CREATE TRIGGER authority_signing_keys_identity_immutable
+      BEFORE UPDATE ON authority_signing_keys
+      WHEN
+        OLD.key_id IS NOT NEW.key_id
+        OR OLD.authority_ref IS NOT NEW.authority_ref
+        OR OLD.owner_actor_ref IS NOT NEW.owner_actor_ref
+        OR OLD.key_role IS NOT NEW.key_role
+        OR OLD.scope_type IS NOT NEW.scope_type
+        OR OLD.tenant_id IS NOT NEW.tenant_id
+        OR OLD.institution_id IS NOT NEW.institution_id
+        OR OLD.platform_system_scope IS NOT NEW.platform_system_scope
+        OR OLD.algorithm IS NOT NEW.algorithm
+        OR OLD.public_jwk_json IS NOT NEW.public_jwk_json
+        OR OLD.public_key_thumbprint IS NOT NEW.public_key_thumbprint
+        OR OLD.valid_from IS NOT NEW.valid_from
+        OR OLD.registered_at IS NOT NEW.registered_at
+      BEGIN
+        SELECT RAISE(ABORT, 'signing key identity and trust material are immutable');
+      END;
+
+      CREATE TRIGGER authority_signing_keys_no_delete
+      BEFORE DELETE ON authority_signing_keys
+      BEGIN
+        SELECT RAISE(ABORT, 'signing key records cannot be deleted');
+      END;
+
+      CREATE TRIGGER authority_signing_keys_revision_insert
+      AFTER INSERT ON authority_signing_keys
+      BEGIN
+        UPDATE tenant_authority_revisions
+        SET revision = revision + 1,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE tenant_id = NEW.tenant_id;
+      END;
+
+      CREATE TRIGGER authority_signing_keys_revision_update
+      AFTER UPDATE OF status, compromise_revoked, valid_until
+      ON authority_signing_keys
+      WHEN
+        OLD.status IS NOT NEW.status
+        OR OLD.compromise_revoked IS NOT NEW.compromise_revoked
+        OR OLD.valid_until IS NOT NEW.valid_until
+      BEGIN
+        UPDATE tenant_authority_revisions
+        SET revision = revision + 1,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE tenant_id = NEW.tenant_id;
+      END;
+    `
   })
 ]);
