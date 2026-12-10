@@ -513,6 +513,7 @@ export function createApplicationComposition({
       keyRepository: keyLifecycleRepository,
       resolveTenantAuthorityRevision: resolveAuthorityRevision,
       verifyGovernanceBootstrap,
+      ...(distributedConsistency !== null ? { distributedConsistency } : {}),
       trustedClock: getTrustedIsoTimestamp,
       resolveTrustedContext: resolveTrustedContextForOperation,
       evaluatePolicy: ({ trustedContext, operationContext, occurredAt }) =>
@@ -541,6 +542,7 @@ export function createApplicationComposition({
         }),
       enforceDecision: enforceDecisionForOperation,
       resolveTenantAuthorityRevision: resolveAuthorityRevision,
+      ...(distributedConsistency !== null ? { distributedConsistency } : {}),
       trustedClock: getTrustedIsoTimestamp
     });
   }

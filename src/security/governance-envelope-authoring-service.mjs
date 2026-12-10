@@ -50,6 +50,7 @@ export function createGovernanceEnvelopeAuthoringService({
   evaluatePolicy,
   enforceDecision,
   resolveTenantAuthorityRevision,
+  distributedConsistency = null,
   trustedClock = () => new Date().toISOString()
 } = {}) {
   if (
@@ -73,6 +74,12 @@ export function createGovernanceEnvelopeAuthoringService({
   }
   if (typeof trustedClock !== "function") {
     throw new TypeError("trustedClock must be a function");
+  }
+  if (
+    distributedConsistency !== null &&
+    (typeof distributedConsistency !== "object" || typeof distributedConsistency.evaluatePreCommit !== "function")
+  ) {
+    throw new TypeError("distributedConsistency must be null or an object with an evaluatePreCommit function");
   }
 
   async function recordGovernanceEnvelope({
@@ -205,6 +212,21 @@ export function createGovernanceEnvelopeAuthoringService({
           throw new Error(
             `Cryptographic verification failed for governance envelope: ${verification?.reason ?? "unknown_failure"}`
           );
+        }
+
+        if (distributedConsistency !== null) {
+          const distCheck = await distributedConsistency.evaluatePreCommit({
+            trustedContext,
+            operationContext,
+            authorizationEvidence: decisionEvidence,
+            envelopeRef,
+            artifactType,
+            targetRef,
+            commitAt: recordedAt
+          });
+          if (!distCheck || distCheck.allow_commit !== true) {
+            throw new Error(distCheck?.reason ?? "Distributed consistency pre-commit check failed");
+          }
         }
 
         persistedRecord = keyRepository.recordSignedGovernanceEnvelope({

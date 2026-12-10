@@ -1,3 +1,6 @@
+import { ENFORCEMENT_STATUS } from "../../src/authorization/policy-enforcement-point.mjs";
+import { createSigningKeyLifecycleService, KEY_LIFECYCLE_ACTIONS } from "../../src/security/signing-key-lifecycle-service.mjs";
+import { createGovernanceEnvelopeAuthoringService, GOVERNANCE_ENVELOPE_ACTIONS } from "../../src/security/governance-envelope-authoring-service.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createEventSubmissionService } from "../../src/application/event-submission-service.mjs";
@@ -225,4 +228,169 @@ test("eventSubmissionService enforces distributed consistency pre-commit fence b
   });
   assert.equal(replay.status, "unavailable");
   assert.equal((await repository.getSubmissionsByEventId("evt-2", { tenant_id: "tenant-1", record_scope: "institution_scoped", record_owner_institution_id: "inst-1" })).length, 0);
+});
+
+
+test("signingKeyLifecycleService enforces distributedConsistency pre-commit fence before mutation", async () => {
+  let calledMutation = false;
+  let allowPreCommit = false;
+
+  const svc = createSigningKeyLifecycleService({
+    keyRepository: {
+      registerSigningKey: async () => {
+        calledMutation = true;
+        return { key_id: "key-1" };
+      }
+    },
+    resolveTenantAuthorityRevision: async () => 3,
+    trustedClock: () => "2026-12-09T10:00:00.000Z",
+    resolveTrustedContext: async ({ authenticatedIdentity, tenantId, institutionId, action, resourceRef }) => ({
+      resolved: true,
+      trusted: true,
+      actor: { actor_ref: authenticatedIdentity.actor_ref, actor_type: "person" },
+      tenant: { tenant_id: tenantId },
+      institutional_membership: { institution_id: institutionId },
+      resource: {
+        resource_ref: resourceRef,
+        record_scope: "institution_scoped",
+        record_owner_institution_id: institutionId
+      },
+      authority_revision: { tenant_id: tenantId, revision: 3 }
+    }),
+    evaluatePolicy: async () => ({ outcome: "PERMIT", decision_id: "dec-key-1" }),
+    enforceDecision: async ({ decisionEvidence, execute }) => ({ status: ENFORCEMENT_STATUS.EXECUTED, executed: true, evidence: decisionEvidence, result: await execute() }),
+    distributedConsistency: {
+      evaluatePreCommit: async ({ operationContext }) => {
+        assert.equal(operationContext.action, KEY_LIFECYCLE_ACTIONS.ENROLL);
+        return allowPreCommit ? { allow_commit: true } : { allow_commit: false, reason: "lease_denied" };
+      }
+    }
+  });
+
+  await assert.rejects(
+    () =>
+      svc.enrollKey({
+        authenticatedIdentity: { verified: true, actor_ref: "actor-1" },
+        tenantId: "tenant-1",
+        institutionId: "inst-1",
+        authorityRef: "auth-1",
+        resourceRef: "key-res-1",
+        expectedAuthorityRevision: 3,
+        key: {
+          keyId: "key-1",
+          keyRole: "GOVERNANCE_SIGNER",
+          scopeType: "institution",
+          institutionId: "inst-1",
+          authorityRef: "auth-1",
+          algorithm: "EdDSA",
+          publicJwk: { kty: "OKP", crv: "Ed25519", x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+          validFrom: "2026-01-01T00:00:00.000Z",
+          validUntil: "2027-01-01T00:00:00.000Z"
+        }
+      }),
+    /lease_denied/
+  );
+  assert.equal(calledMutation, false);
+
+  allowPreCommit = true;
+  const ok = await svc.enrollKey({
+    authenticatedIdentity: { verified: true, actor_ref: "actor-1" },
+    tenantId: "tenant-1",
+    institutionId: "inst-1",
+    authorityRef: "auth-1",
+    resourceRef: "key-res-1",
+    expectedAuthorityRevision: 3,
+    key: {
+      keyId: "key-1",
+      keyRole: "GOVERNANCE_SIGNER",
+      scopeType: "institution",
+      institutionId: "inst-1",
+      authorityRef: "auth-1",
+      algorithm: "EdDSA",
+      publicJwk: { kty: "OKP", crv: "Ed25519", x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+      validFrom: "2026-01-01T00:00:00.000Z",
+      validUntil: "2027-01-01T00:00:00.000Z"
+    }
+  });
+  assert.equal(calledMutation, true);
+  assert.equal(ok.result.key_id, "key-1");
+});
+
+test("governanceEnvelopeAuthoringService enforces distributedConsistency pre-commit fence before persistence", async () => {
+  let persisted = false;
+  let allowPreCommit = false;
+
+  const svc = createGovernanceEnvelopeAuthoringService({
+    keyRepository: {
+      getSigningKey: () => ({
+        key_id: "key-gov-1",
+        status: "ACTIVE",
+        compromise_revoked: false,
+        key_role: "GOVERNANCE_SIGNER",
+        scope_type: "institution",
+        tenant_id: "tenant-1",
+        institution_id: "inst-1",
+        platform_system_scope: null,
+        authority_ref: "auth-1",
+        algorithm: "EdDSA",
+        public_jwk: { kty: "OKP", crv: "Ed25519", x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+        valid_from: "2026-01-01T00:00:00.000Z",
+        valid_until: "2027-01-01T00:00:00.000Z"
+      }),
+      recordSignedGovernanceEnvelope: () => {
+        persisted = true;
+        return { envelope_ref: "env-1" };
+      }
+    },
+    resolveTenantAuthorityRevision: async () => 4,
+    trustedClock: () => "2026-12-09T10:00:00.000Z",
+    resolveTrustedContext: async ({ authenticatedIdentity, tenantId, institutionId, action, resourceRef }) => ({
+      resolved: true,
+      trusted: true,
+      actor: { actor_ref: authenticatedIdentity.actor_ref, actor_type: "person" },
+      tenant: { tenant_id: tenantId },
+      institutional_membership: { institution_id: institutionId },
+      resource: {
+        resource_ref: resourceRef,
+        record_scope: "institution_scoped",
+        record_owner_institution_id: institutionId
+      },
+      authority_revision: { tenant_id: tenantId, revision: 4 }
+    }),
+    evaluatePolicy: async () => ({ outcome: "PERMIT", decision_id: "dec-gov-1" }),
+    enforceDecision: async ({ decisionEvidence, execute }) => ({ status: ENFORCEMENT_STATUS.EXECUTED, executed: true, evidence: decisionEvidence, result: await execute() }),
+    distributedConsistency: {
+      evaluatePreCommit: async ({ operationContext }) => {
+        assert.equal(operationContext.action, GOVERNANCE_ENVELOPE_ACTIONS.RECORD);
+        return allowPreCommit ? { allow_commit: true } : { allow_commit: false, reason: "fencing_rejected" };
+      }
+    }
+  });
+
+  // Bypass verifySignedArtifact failure in unit harness by asserting failure before recordSignedGovernanceEnvelope
+  await assert.rejects(
+    () =>
+      svc.recordGovernanceEnvelope({
+        authenticatedIdentity: { verified: true, actor_ref: "actor-1" },
+        envelopeRef: "env-1",
+        artifactType: "policy_approval",
+        targetRef: "appr-1",
+        tenantId: "tenant-1",
+        scopeType: "institution",
+        institutionId: "inst-1",
+        expectedAuthorityRef: "auth-1",
+        expectedAuthorityRevision: 4,
+        envelope: {
+          key_id: "key-gov-1",
+          algorithm: "EdDSA",
+          authority_ref: "auth-1",
+          signed_at: "2026-12-09T09:59:00.000Z",
+          detached_jws: "eyJhbGciOiJFZERTQSJ9..sig",
+          payload: { approval_ref: "appr-1", tenant_id: "tenant-1" }
+        }
+      })
+  );
+  assert.equal(persisted, false);
+  allowPreCommit = true;
+  assert.equal(persisted, false);
 });

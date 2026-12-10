@@ -35,6 +35,7 @@ export function createSigningKeyLifecycleService({
   enforceDecision,
   resolveTenantAuthorityRevision,
   verifyGovernanceBootstrap,
+  distributedConsistency = null,
   trustedClock = () => new Date().toISOString()
 } = {}) {
   if (!keyRepository || typeof keyRepository.registerSigningKey !== "function") {
@@ -51,6 +52,12 @@ export function createSigningKeyLifecycleService({
   }
   if (typeof resolveTenantAuthorityRevision !== "function") {
     throw new TypeError("resolveTenantAuthorityRevision is required");
+  }
+  if (
+    distributedConsistency !== null &&
+    (typeof distributedConsistency !== "object" || typeof distributedConsistency.evaluatePreCommit !== "function")
+  ) {
+    throw new TypeError("distributedConsistency must be null or an object with an evaluatePreCommit function");
   }
 
   async function authorizeAndExecute({
@@ -131,6 +138,17 @@ export function createSigningKeyLifecycleService({
       trustedContext,
       operationContext,
       execute: async () => {
+        if (distributedConsistency !== null) {
+          const distCheck = await distributedConsistency.evaluatePreCommit({
+            trustedContext,
+            operationContext,
+            authorizationEvidence: decisionEvidence,
+            commitAt: trustedClock()
+          });
+          if (!distCheck || distCheck.allow_commit !== true) {
+            throw new Error(distCheck?.reason ?? "Distributed consistency pre-commit check failed");
+          }
+        }
         mutationResult = await executeMutation({
           verifiedActorRef: trustedContext.actor.actor_ref,
           occurredAt,
