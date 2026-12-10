@@ -177,7 +177,7 @@ These results demonstrate the tested behaviors in the exercised environments. Th
 ## 7. Remaining engineering work
 
 - [ ] Complete the authority dependency inventory across all migrations and mutation paths.
-- [ ] Complete the protected write-boundary inventory across application services, runtime entry points, and repositories.
+- [x] Complete the protected write-boundary inventory across application services, runtime entry points, and repositories (recorded in `docs/decisions/UEP-ADR-019-PROTECTED-WRITE-INVENTORY.md` and verified by `tests/security/protected-write-inventory.test.mjs`).
 - [ ] Identify every write path whose authorization dependencies can change after decision evaluation.
 - [ ] Decide which operations require distributed pre-commit evaluation and define their risk classes.
 - [ ] Decide whether production startup must reject a missing distributed-consistency adapter.
@@ -209,7 +209,8 @@ Relevant prior implementation milestones recorded in the repository history incl
 - `44b57b7`: Distributed-consistency primitives and governance review package.
 - `6a5ec23`: Runtime wiring of `distributedConsistency` and HTTP-to-SQLite pre-commit fencing integration test.
 - `6defcda`: Migration v17 (`fence_governance_signed_envelopes_revision`) advancing `tenant_authority_revisions` atomically after insertion into `governance_signed_envelopes` while preserving v15 append-only immutability.
-- Phase 18.1 (`governance-envelope-authoring-service.mjs`): Trusted governance-envelope authoring service enforcing authentication, policy authorization, detached-JWS cryptographic verification, and commit-time authority-revision fencing.
+- `0639083`: Phase 18.1 (`governance-envelope-authoring-service.mjs`) trusted governance-envelope authoring service enforcing authentication, policy authorization, detached-JWS cryptographic verification, and commit-time authority-revision fencing.
+- Phase 18.2 (`UEP-ADR-019-PROTECTED-WRITE-INVENTORY.md`): Complete operation-by-operation protected-write boundary inventory and automated codebase invariant verification (`tests/security/protected-write-inventory.test.mjs`).
 
 This lineage records implementation milestones, not formal ADR acceptance.
 
