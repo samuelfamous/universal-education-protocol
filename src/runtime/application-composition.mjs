@@ -122,6 +122,7 @@ export function createApplicationComposition({
   verifyDependencySnapshot,
   verifyObligations,
   authorizationReadinessProbe,
+  distributedConsistency = null,
   strictProvenance = false,
   idFactory,
   now
@@ -187,6 +188,10 @@ export function createApplicationComposition({
 
   if (authorizationReadinessProbe !== undefined && authorizationReadinessProbe !== null) {
     requireFunction("authorizationReadinessProbe", authorizationReadinessProbe);
+  }
+
+  if (distributedConsistency !== undefined && distributedConsistency !== null) {
+    requireMethods("distributedConsistency", distributedConsistency, ["evaluatePreCommit"]);
   }
 
   if (idFactory !== undefined) {
@@ -328,6 +333,7 @@ export function createApplicationComposition({
     verifyPolicyAuthorityCurrent,
     policyAuthorityResolver,
     verifyObligations: assurance.verifyObligations,
+    ...(distributedConsistency !== null ? { distributedConsistency } : {}),
     ...(idFactory !== undefined ? { idFactory } : {}),
     ...(now !== undefined ? { now } : {})
   });

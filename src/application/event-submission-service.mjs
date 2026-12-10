@@ -108,6 +108,7 @@ export function createEventSubmissionService({
   verifyDependencySnapshot,
   verifyPolicyAuthorityCurrent,
   verifyObligations,
+  distributedConsistency = null,
   idFactory = randomUUID,
   now = () => new Date()
 } = {}) {
@@ -134,6 +135,9 @@ export function createEventSubmissionService({
   }
   if (typeof verifyAuthenticity !== "function" || typeof checkRevocation !== "function") {
     throw new TypeError("Decision authenticity and revocation verifiers are required.");
+  }
+  if (distributedConsistency !== null && (!isObject(distributedConsistency) || typeof distributedConsistency.evaluatePreCommit !== "function")) {
+    throw new TypeError("distributedConsistency must provide evaluatePreCommit() when supplied.");
   }
   if (typeof idFactory !== "function" || typeof now !== "function") {
     throw new TypeError("Valid ID and clock providers are required.");
@@ -331,6 +335,19 @@ export function createEventSubmissionService({
             expectedRevision.revision
         ) {
           throw new Error("Trusted execution context mismatch");
+        }
+
+        if (distributedConsistency !== null) {
+          const distCheck = await distributedConsistency.evaluatePreCommit({
+            trustedContext,
+            operationContext,
+            authorizationEvidence,
+            submission: submissionSnapshot,
+            commitAt: typeof now === "function" ? new Date(now()).toISOString() : new Date().toISOString()
+          });
+          if (!distCheck || distCheck.allow_commit !== true) {
+            throw new Error(distCheck?.reason ?? "Distributed consistency check failed");
+          }
         }
 
         ingestionResult = await ingestAuthorizedEventSubmission(
