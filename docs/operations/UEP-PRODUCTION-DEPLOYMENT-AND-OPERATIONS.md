@@ -34,3 +34,14 @@ All production settings are validated fail-closed by `createDeploymentConfig` be
 - **Alerting Policy**:
   - Page immediately if `/health/live` fails or `persistence.ready` is `false`.
   - Alert with high priority if `authorization.ready` is `false` (`authorization_provider_degraded` / JWKS outage) while `persistence.ready` remains `true` — `POST /api/v1/events` remains fail-closed (`503`) until JWKS recovery and verified authentication restore readiness.
+
+
+## 6. Consistency Boundaries, Key-Ceremony Governance & Security Incident Procedures
+- **Single-Node Transactional Consistency Boundary**: Commit-time authority fencing (`tenant_authority_revisions` checked inside `BEGIN IMMEDIATE`) is enforced within a single shared SQLite database instance. Operators must not deploy multiple independent write nodes against separate SQLite files or treat this reference topology as providing distributed multi-region consensus or offline grant reconciliation (see `UEP-ADR-019` §5.6, §5.8, and §16, which remain `Proposed / Open`).
+- **Signing-Key Ceremony & Governance Attestation**:
+  - Generate root, policy-publication, and policy-approval key pairs exclusively in an isolated offline/HSM key ceremony; enroll only public JWKs into `authority_signing_keys` via `SigningKeyLifecycleService` with multi-approver governance attestation and current `expectedAuthorityRevision`.
+  - Rotate keys prior to `valid_until` expiry using `rotateSigningKey`, which atomically retires the predecessor (`rotation`), registers the successor with invariant `tenant_id`, `institution_id`, `platform_system_scope`, `key_role`, and `owner_actor_ref`, and appends immutable `authority_signing_key_events` records.
+- **Compromise & Revocation Incident Response**:
+  - Upon suspected key compromise or unauthorized authority grant, immediately invoke `revokeSigningKey` (with `compromised: true` when applicable) or revoke the offending role/assignment/delegation in the authoritative SQLite store.
+  - Because `tenant_authority_revisions` advances atomically on revocation and `authority_signing_key_events` invalidates compromised keys retroactively, any in-flight or queued writes carrying pre-revocation revisions fail closed at commit time (`Stale authorization evidence`).
+  - Monitor and alert on sustained spikes in `INDETERMINATE` authorization context outcomes, stale-revision write rejections, duplicate submission identity conflicts, and unexpected `authority_signing_key_events` transitions.
