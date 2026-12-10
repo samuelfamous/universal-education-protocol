@@ -158,9 +158,9 @@ However, this document does not certify that every mutable authorization depende
 
 The latest user-provided validation output reports:
 
-- `npm test`: 853 passed, 0 failed.
+- `npm test`: 862 passed, 0 failed.
 - `npm run test:protocol`: 14 passed, 0 failed.
-- Combined reported total: 867 passed, 0 failed.
+- Combined reported total: 876 passed, 0 failed.
 
 Relevant distributed-consistency coverage includes:
 
@@ -186,7 +186,7 @@ These results demonstrate the tested behaviors in the exercised environments. Th
 - [ ] Define outage, partition, propagation, retry, and recovery behavior.
 - [ ] Add multi-process and multi-node tests for the selected distributed architecture.
 - [ ] Verify offline grant issuance, storage, device binding, revocation, and reconciliation as an end-to-end workflow.
-- [ ] Update the ADR-019 evidence matrix against the final, governance-approved requirements.
+- [x] Produce the ADR-019 conformance scenario traceability matrix (`docs/decisions/UEP-ADR-019-CONFORMANCE-TRACEABILITY.md`, 15/15 scenarios mapped) and Phase 18 sign-off record (`docs/decisions/UEP-PHASE-18-COMPLETION-AND-SIGN-OFF.md`).
 
 ## 8. Governance and production sign-off
 
@@ -211,6 +211,8 @@ Relevant prior implementation milestones recorded in the repository history incl
 - `6defcda`: Migration v17 (`fence_governance_signed_envelopes_revision`) advancing `tenant_authority_revisions` atomically after insertion into `governance_signed_envelopes` while preserving v15 append-only immutability.
 - `0639083`: Phase 18.1 (`governance-envelope-authoring-service.mjs`) trusted governance-envelope authoring service enforcing authentication, policy authorization, detached-JWS cryptographic verification, and commit-time authority-revision fencing.
 - Phase 18.2 (`UEP-ADR-019-PROTECTED-WRITE-INVENTORY.md`): Complete operation-by-operation protected-write boundary inventory and automated codebase invariant verification (`tests/security/protected-write-inventory.test.mjs`).
+- `b011b27`: Phase 18.4 — extended `distributedConsistency.evaluatePreCommit` fencing across `signingKeyLifecycleService` and `governanceEnvelopeAuthoringService` (`tests/runtime/distributed-consistency-composition.test.mjs`).
+- Phase 18.5 & 18.6 (`UEP-ADR-019-CONFORMANCE-TRACEABILITY.md`, `UEP-PHASE-18-COMPLETION-AND-SIGN-OFF.md`): Complete 15/15 ADR-019 scenario traceability matrix and Phase 18 engineering sign-off record.
 
 This lineage records implementation milestones, not formal ADR acceptance.
 
