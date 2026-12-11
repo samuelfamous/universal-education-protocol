@@ -572,6 +572,19 @@ export function createServerRuntime({
                   return composedApplication.recordGovernanceEnvelope(input);
                 }
               }
+            : {}),
+          ...(typeof composedApplication?.manageRecordsExchange === "function" || compositionConfigured
+            ? {
+                manageRecordsExchange: async (input) => {
+                  if (composedApplication === null || typeof composedApplication.manageRecordsExchange !== "function") {
+                    return Object.freeze({
+                      status: "unavailable",
+                      reason: "application_not_composed"
+                    });
+                  }
+                  return composedApplication.manageRecordsExchange(input);
+                }
+              }
             : {})
         }
       : {})

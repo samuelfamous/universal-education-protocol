@@ -17,6 +17,7 @@ import {
 } from "../authorization/policy-enforcement-point.mjs";
 import { createSigningKeyLifecycleService } from "../security/signing-key-lifecycle-service.mjs";
 import { createGovernanceEnvelopeAuthoringService } from "../security/governance-envelope-authoring-service.mjs";
+import { createAuthorizedRecordsExchangeService } from "../records/records-exchange-service.mjs";
 import {
   PROVENANCE_KIND,
   assertProductionProvenance,
@@ -113,6 +114,7 @@ export function createApplicationComposition({
   eventLedgerRepository,
   policyAuthorityRepository,
   keyLifecycleRepository = null,
+  recordsExchangeRepository = null,
   verifyGovernanceBootstrap = null,
   policyAuthorityOptions,
   policyInformationProviders,
@@ -614,6 +616,90 @@ export function createApplicationComposition({
   }
 
 
+  let recordsExchangeService = null;
+  if (recordsExchangeRepository !== null) {
+    assertNotTestFixture(recordsExchangeRepository, "recordsExchangeRepository");
+    recordsExchangeService = createAuthorizedRecordsExchangeService({
+      repository: recordsExchangeRepository,
+      resolveTrustedContext: resolveTrustedContextForOperation,
+      evaluatePolicy: ({ trustedContext, operationContext, occurredAt }) =>
+        evaluatePolicyForOperation({
+          trustedContext,
+          operationContext,
+          occurredAt,
+          purpose: "records_exchange",
+          enforcementContext: "records_exchange_workflow",
+          domainLabel: "Records exchange"
+        }),
+      enforceDecision: enforceDecisionForOperation,
+      resolveTenantAuthorityRevision: resolveAuthorityRevision,
+      ...(distributedConsistency !== null ? { distributedConsistency } : {}),
+      trustedClock: getTrustedIsoTimestamp
+    });
+  }
+
+  async function manageRecordsExchange({ command, authenticatedPrincipal } = {}) {
+    if (recordsExchangeService === null) {
+      return Object.freeze({ status: "unavailable", reason: "records_exchange_unconfigured" });
+    }
+    if (
+      !command ||
+      typeof command !== "object" ||
+      typeof command.operation !== "string" ||
+      !command.payload ||
+      typeof command.payload !== "object"
+    ) {
+      return Object.freeze({ status: "unavailable", reason: "invalid_records_exchange_command" });
+    }
+    if (
+      !authenticatedPrincipal ||
+      authenticatedPrincipal.verified !== true ||
+      typeof authenticatedPrincipal.issuer !== "string" ||
+      typeof authenticatedPrincipal.subject !== "string"
+    ) {
+      return Object.freeze({ status: "unavailable", reason: "authenticated_principal_unavailable" });
+    }
+    try {
+      const actorRecord = await identityAuthorityRepository.resolveActorByExternalIdentity({
+        issuer: authenticatedPrincipal.issuer,
+        subject: authenticatedPrincipal.subject
+      });
+      if (!actorRecord || typeof actorRecord.actor_ref !== "string") {
+        return Object.freeze({ status: "unavailable", reason: "actor_unresolved" });
+      }
+      const authenticatedIdentity = Object.freeze({
+        verified: true,
+        issuer: authenticatedPrincipal.issuer,
+        subject: authenticatedPrincipal.subject,
+        actor_ref: actorRecord.actor_ref
+      });
+      const input = { ...command.payload, authenticatedIdentity };
+      let data;
+      switch (command.operation) {
+        case "create":
+          data = await recordsExchangeService.createExchange(input);
+          break;
+        case "transition":
+          data = await recordsExchangeService.transitionExchange(input);
+          break;
+        case "inspect":
+          data = await recordsExchangeService.inspectExchange(input);
+          break;
+        default:
+          return Object.freeze({ status: "unavailable", reason: "unsupported_records_exchange_operation" });
+      }
+      return Object.freeze({ status: "executed", data });
+    } catch (error) {
+      if (error?.code === "POLICY_DENIED" || /denied by policy enforcement/i.test(String(error?.message ?? ""))) {
+        return Object.freeze({ status: "denied", reason: "policy_denied" });
+      }
+      if (error?.name === "ExchangeConflictError" || error?.statusCode === 409) {
+        return Object.freeze({ status: "conflict", reason: "exchange_conflict" });
+      }
+      return Object.freeze({ status: "unavailable", reason: "records_exchange_operation_failed" });
+    }
+  }
+
   async function recordGovernanceEnvelope({ command, authenticatedPrincipal } = {}) {
     if (governanceEnvelopeAuthoringService === null) {
       return Object.freeze({ status: "unavailable", reason: "governance_envelope_unconfigured" });
@@ -666,6 +752,7 @@ export function createApplicationComposition({
       submitEvent,
       ...(signingKeyLifecycleService !== null ? { manageSigningKey } : {}),
       ...(governanceEnvelopeAuthoringService !== null ? { recordGovernanceEnvelope } : {}),
+      ...(recordsExchangeService !== null ? { manageRecordsExchange } : {}),
       getAuthorizationStatus
     }),
     {

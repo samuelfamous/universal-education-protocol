@@ -6,6 +6,7 @@ const HEALTH_READY_PATH = "/health/ready";
 const EVENT_SUBMISSION_PATH = "/api/v1/events";
 const SIGNING_KEY_LIFECYCLE_PATH = "/api/v1/authority/signing-keys";
 const GOVERNANCE_ENVELOPE_PATH = "/api/v1/authority/governance-envelopes";
+const RECORDS_EXCHANGE_PATH = "/api/v1/records/exchanges";
 const DEFAULT_MAX_REQUEST_BODY_BYTES = 1048576;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 256;
 const MAX_URL_LENGTH = 2048;
@@ -122,6 +123,7 @@ export function createHttpApplication({
   submitEvent,
   manageSigningKey,
   recordGovernanceEnvelope,
+  manageRecordsExchange,
   authenticateRequest,
   isDraining = () => false,
   operationalMonitor = null,
@@ -143,7 +145,10 @@ export function createHttpApplication({
   if (recordGovernanceEnvelope !== undefined && typeof recordGovernanceEnvelope !== "function") {
     throw new TypeError("recordGovernanceEnvelope must be a function when provided");
   }
-  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function") && typeof authenticateRequest !== "function") {
+  if (manageRecordsExchange !== undefined && typeof manageRecordsExchange !== "function") {
+    throw new TypeError("manageRecordsExchange must be a function when provided");
+  }
+  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function" || typeof manageRecordsExchange === "function") && typeof authenticateRequest !== "function") {
     throw new TypeError("authenticateRequest is required when protected endpoints are configured");
   }
   if (authenticateRequest !== undefined && typeof authenticateRequest !== "function") {
@@ -514,6 +519,93 @@ export function createHttpApplication({
           return;
         }
         sendJson(response, 503, { status: "error", error: { code: "governance_envelope_unavailable", message: "Governance envelope authoring could not be authorized or completed" } }, requestId, request.method, {}, isDraining() === true);
+        return;
+      }
+
+      if (requestUrl.pathname === RECORDS_EXCHANGE_PATH) {
+        if (request.method !== "POST" && request.method !== "GET") {
+          sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        if (typeof manageRecordsExchange !== "function") {
+          request.resume();
+          sendJson(response, 503, { status: "error", error: { code: "records_exchange_unavailable", message: "Records exchange service is not configured" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+
+        let authentication;
+        try {
+          authentication = await authenticateRequest(request);
+        } catch {
+          authentication = { status: "unavailable" };
+        }
+
+        if (authentication?.status === "unauthenticated") {
+          request.resume();
+          sendJson(response, 401, {
+            status: "error",
+            error: { code: "authentication_required", message: "A valid bearer token is required" }
+          }, requestId, request.method, { "www-authenticate": 'Bearer realm="uep-api"' }, isDraining() === true);
+          return;
+        }
+
+        if (authentication?.status !== "authenticated" || !isVerifiedPrincipal(authentication.principal)) {
+          request.resume();
+          sendJson(response, 503, {
+            status: "error",
+            error: { code: "authentication_unavailable", message: "Request authentication could not be verified" }
+          }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+
+        let command;
+        if (request.method === "POST") {
+          const parsed = await readJsonBody(request, maxBytes, bodyTimeoutMs);
+          if (!parsed.ok) {
+            sendJson(response, parsed.statusCode, { status: "error", error: { code: parsed.code, message: parsed.message } }, requestId, request.method, {}, isDraining() === true);
+            return;
+          }
+          command = parsed.value;
+        } else {
+          const tenantId = requestUrl.searchParams.get("tenantId") ?? "";
+          const institutionId = requestUrl.searchParams.get("institutionId") ?? "";
+          const exchangeId = requestUrl.searchParams.get("exchangeId") ?? "";
+          if (!tenantId || !institutionId || !exchangeId) {
+            sendJson(response, 400, {
+              status: "error",
+              error: { code: "invalid_query_parameters", message: "tenantId, institutionId, and exchangeId are required" }
+            }, requestId, request.method, {}, isDraining() === true);
+            return;
+          }
+          command = {
+            operation: "inspect",
+            payload: { tenantId, institutionId, exchangeId }
+          };
+        }
+
+        let result;
+        try {
+          result = await manageRecordsExchange({
+            command,
+            requestId,
+            authenticatedPrincipal: authentication.principal
+          });
+        } catch {
+          result = null;
+        }
+        if (result !== null && typeof result === "object" && result.status === "executed") {
+          sendJson(response, 200, { status: "executed", data: result.data ?? null }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        if (result !== null && typeof result === "object" && result.status === "denied") {
+          sendJson(response, 403, { status: "error", error: { code: "records_exchange_forbidden", message: "Records exchange operation is not authorized" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        if (result !== null && typeof result === "object" && result.status === "conflict") {
+          sendJson(response, 409, { status: "error", error: { code: "records_exchange_conflict", message: "Records exchange conflicted with current state or authority revision" } }, requestId, request.method, {}, isDraining() === true);
+          return;
+        }
+        sendJson(response, 503, { status: "error", error: { code: "records_exchange_unavailable", message: "Records exchange operation could not be authorized or completed" } }, requestId, request.method, {}, isDraining() === true);
         return;
       }
 

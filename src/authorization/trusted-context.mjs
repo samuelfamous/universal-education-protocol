@@ -48,7 +48,10 @@ const AUTHORITY_REVISION_FENCED_ACTIONS = new Set([
   "key.lifecycle.reinstate",
   "key.lifecycle.retire",
   "key.lifecycle.revoke",
-  "key.lifecycle.rotate"
+  "key.lifecycle.rotate",
+  "records.exchange.create",
+  "records.exchange.transition",
+  "records.exchange.read"
 ]);
 
 function isObject(value) {
