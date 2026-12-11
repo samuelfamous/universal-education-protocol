@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { verifyDeploymentReproducibility } from "../src/runtime/deployment-assurance.mjs";
 import { createServerRuntime } from "../src/runtime/server-runtime.mjs";
 
@@ -58,6 +61,61 @@ async function runProductionBoundaryGate() {
   };
 }
 
+function runIndependentInstitutionalDeploymentGate() {
+  const startedAt = Date.now();
+  const checkResult = spawnSync(process.execPath, ["scripts/phase25-deployment-check.mjs"], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  if (checkResult.status !== 0) {
+    throw new Error(`Gate "independent-institutional-deployment" failed (exit ${checkResult.status}): ${checkResult.stderr || checkResult.stdout}`);
+  }
+  const parsedCheck = JSON.parse(checkResult.stdout);
+  if (
+    parsedCheck.status !== "PASS" ||
+    parsedCheck.integrationReady !== true ||
+    parsedCheck.securityPassed !== true
+  ) {
+    throw new Error("Phase 25 deployment check did not pass integration and security readiness");
+  }
+
+  const tempOut = mkdtempSync(join(tmpdir(), "uep-p25-gate-"));
+  try {
+    const intakeResult = spawnSync(
+      process.execPath,
+      [
+        "scripts/phase25-partner-intake.mjs",
+        "--non-interactive",
+        "--institution-id",
+        "inst-release-gate-p25",
+        "--tenant-id",
+        "tenant-release-gate-p25",
+        "--out-dir",
+        tempOut
+      ],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"]
+      }
+    );
+    if (intakeResult.status !== 0) {
+      throw new Error(`Gate "independent-institutional-deployment" intake failed (exit ${intakeResult.status}): ${intakeResult.stderr || intakeResult.stdout}`);
+    }
+    const parsedIntake = JSON.parse(intakeResult.stdout);
+    if (parsedIntake.status !== "GENERATED") {
+      throw new Error("Phase 25 partner intake bundle did not return GENERATED");
+    }
+  } finally {
+    rmSync(tempOut, { recursive: true, force: true });
+  }
+
+  return {
+    name: "independent-institutional-deployment",
+    status: "pass",
+    durationMs: Date.now() - startedAt
+  };
+}
+
 async function main() {
   const startedAt = Date.now();
   const gates = [];
@@ -95,6 +153,7 @@ async function main() {
       "scripts/pilot-readiness-gate.mjs"
     ])
   );
+  gates.push(runIndependentInstitutionalDeploymentGate());
   gates.push(
     runCommandGate("full-unit-and-integration-suite", process.execPath, [
       "--test"
