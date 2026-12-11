@@ -7,7 +7,10 @@
   "scripts": {
     "test": "node --test",
     "test:protocol": "node --test tests/protocol/*.test.mjs",
-    "verify:deployment": "node --input-type=module -e 'import { verifyDeploymentReproducibility } from \"./src/runtime/deployment-assurance.mjs\"; console.log(JSON.stringify(verifyDeploymentReproducibility()));'"
+    "verify:deployment": "node --input-type=module -e 'import { verifyDeploymentReproducibility } from \"./src/runtime/deployment-assurance.mjs\"; console.log(JSON.stringify(verifyDeploymentReproducibility()));'",
+    "backup:sqlite": "node scripts/backup-sqlite.mjs backup",
+    "backup:verify": "node scripts/backup-sqlite.mjs verify",
+    "restore:sqlite": "node scripts/restore-sqlite.mjs"
   },
   "engines": {
     "node": ">=22"
