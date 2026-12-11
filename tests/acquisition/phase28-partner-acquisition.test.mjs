@@ -11,7 +11,7 @@ const docsDir = resolve("docs/phase-28-partner-acquisition");
 
 describe("Phase 28 institutional partner acquisition package", () => {
   it("verifies all 8 repository deliverables exist and preserve PENDING_PARTNER_ENGAGEMENT by default", () => {
-    assert.equal(REQUIRED_PHASE28_DOCS.length, 8);
+    assert.equal(REQUIRED_PHASE28_DOCS.length, 9);
     const result = verifyPhase28Package({ docsDir });
     assert.equal(result.packageComplete, true);
     assert.equal(result.status, PHASE28_STATUS.PENDING_PARTNER_ENGAGEMENT);

@@ -1,21 +1,65 @@
-# Partner Evidence Register (Honest Status Ledger)
+# Partner Evidence Register
 
-> **Integrity Rule:** This register must never imply that an external institution has agreed to a pilot before documented external confirmation exists.
+## Register rules
 
-## Current Phase 28 Status
-- **Classification:** `PENDING_PARTNER_ENGAGEMENT`
-- **Confirmed Independent Partners:** `0`
-- **Authorized Pilot Launches:** `0`
+This register is the source of truth for Phase 28 partner progress.
 
-## Upstream Engineering & Readiness Evidence (Phases 25–27)
-| Phase | Artifact / Gate | Verified Status |
-| :--- | :--- | :--- |
-| **Phase 25** | `npm run pilot:25:intake` & `npm run release:gate` | `ENGINEERING_FOUNDATION_VERIFIED` (`v0.4.0-phase25-ready`) |
-| **Phase 25** | `npm run pilot:25:verify` | Enforces external sign-off, HTTPS config, and `0600` SQLite hardening before `GO_PRODUCTION_PILOT` |
-| **Phase 26** | `npm run pilot:26:evaluate` | Evaluates 7-workstream independent pilot dossiers (`GO` / `CONDITIONAL_GO` / `NO_GO`) |
-| **Phase 27** | `npm run adoption:27:evaluate` | Evaluates cross-institution record verification (`Institution A` -> `Institution B`) and baseline-vs-actual value |
+- Add a new dated entry for each material event; do not silently rewrite history.
+- Separate `CONFIRMED`, `REPORTED`, `INFERRED`, and `UNKNOWN`.
+- Record the source, date, owner, and evidence location for each material claim.
+- Obtain permission before recording confidential institutional material.
+- Do not place student records, credentials, personal identifiers, or secrets in this register.
+- A candidate\x27s status must be justified by referenced evidence.
+- A verbal expression of interest is not institutional approval.
 
-## Partner Engagement Log
-| Candidate ID | Institution | Qualification Status | Technical & Data Contacts | Pilot Authorization | Evidence Reference |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| _None recorded yet_ | — | `UNENGAGED` | — | `PENDING` | Awaiting first qualified institutional outreach |
+## Candidate summary
+
+| Field | Value |
+|---|---|
+| Candidate ID | [e.g. CAND-001] |
+| Institution | [Not yet identified] |
+| Official website | [ ] |
+| Institution type / location | [ ] |
+| Current status | NOT_STARTED |
+| Workflow hypothesis | [ ] |
+| Sponsor / role | [ ] |
+| Technical contact / role | [ ] |
+| Data owner / role | [ ] |
+| SIS / identity provider | [ ] |
+| Qualification score | [0–24 / not assessed] |
+| Last reviewed | [ ] |
+| Next action / owner | [ ] |
+
+## Evidence entries
+
+Copy this template for each new entry:
+
+### [EV-YYYYMMDD-001] — [Short description]
+- **Date observed:**
+- **Candidate ID:**
+- **Evidence type:** PUBLIC_SOURCE / INSTITUTION_STATEMENT / DOCUMENT / TECHNICAL_TEST / APPROVAL
+- **Claim:** 
+- **Classification:** CONFIRMED / REPORTED / INFERRED / UNKNOWN
+- **Source / origin:**
+- **Evidence location or reference:**
+- **Collected by:**
+- **Permission / confidentiality constraints:**
+- **What this evidence does not establish:**
+- **Related decision or status change:**
+
+## Status change record
+
+| Date | Candidate ID | Previous status | New status | Decision owner | Evidence references | Rationale |
+|---|---|---|---|---|---|---|
+| [Date] | [ID] | NOT_STARTED | IN_DISCOVERY | [Owner] | [EV refs] | [Reason] |
+
+## Current portfolio summary
+
+No institutional partner is asserted as secured by this template. Populate this section only from actual discovery and evidence:
+- Candidates identified: [0]
+- Candidates contacted: [0]
+- Discovery meetings completed: [0]
+- Qualified candidates: [0]
+- Written pilot proposals delivered: [0]
+- Institutional approvals received: [0]
+- Active pilots: [0]

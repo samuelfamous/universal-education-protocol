@@ -2,10 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const REQUIRED_PHASE28_DOCS = Object.freeze([
+  "README.md",
   "institutional-value-proposition.md",
   "ideal-partner-profile.md",
   "partner-qualification-framework.md",
-  "institutional-outreach.md",
+  "outreach-and-discovery.md",
   "pilot-proposal.md",
   "pilot-agreement-checklist.md",
   "partner-evidence-register.md",
@@ -47,7 +48,9 @@ export function verifyPhase28Package({ docsDir, candidate = null }) {
   }
 
   const registerContent = readFileSync(join(docsDir, "partner-evidence-register.md"), "utf8");
-  const hasHonestBaseline = registerContent.includes("PENDING_PARTNER_ENGAGEMENT");
+  const hasHonestBaseline =
+    registerContent.includes("No institutional partner is asserted as secured") &&
+    registerContent.includes("NOT_STARTED");
 
   if (!candidate) {
     return Object.freeze({
@@ -59,7 +62,7 @@ export function verifyPhase28Package({ docsDir, candidate = null }) {
       missingDocs: [],
       blockingIssues: hasHonestBaseline
         ? []
-        : ["partner-evidence-register.md must explicitly reflect PENDING_PARTNER_ENGAGEMENT until a real partner signs off"],
+        : ["partner-evidence-register.md must explicitly reflect an unasserted NOT_STARTED baseline until a real partner signs off"],
     });
   }
 
