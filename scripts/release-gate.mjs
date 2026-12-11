@@ -91,6 +91,11 @@ async function main() {
     ])
   );
   gates.push(
+    runCommandGate("institutional-pilot-readiness", process.execPath, [
+      "scripts/pilot-readiness-gate.mjs"
+    ])
+  );
+  gates.push(
     runCommandGate("full-unit-and-integration-suite", process.execPath, [
       "--test"
     ])
