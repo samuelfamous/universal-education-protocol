@@ -1,3 +1,4 @@
+import { dirname, resolve } from "node:path";
 import { createRuntimeConfig } from "./runtime-config.mjs";
 import { createDatabaseConfig } from "../persistence/database-config.mjs";
 import { validateOidcTrustConfiguration } from "../security/provider-assurance.mjs";
@@ -182,9 +183,21 @@ export function createDeploymentConfig(env = process.env, { cwd = process.cwd() 
   const database = createDatabaseConfig(env, { cwd });
   const oidc = createOidcConfigFromEnv(env, { isProduction: runtime.isProduction });
 
+  const rawBackupDir = readOptionalString(env, "UEP_BACKUP_DIR");
+  let backupDirectory = null;
+  if (rawBackupDir !== undefined) {
+    backupDirectory = resolve(cwd, rawBackupDir);
+    if (database.databasePath !== ":memory:" && dirname(database.databasePath) === backupDirectory) {
+      throw new TypeError("UEP_BACKUP_DIR must not be co-located with the live database directory");
+    }
+  }
+
   return Object.freeze({
     runtime,
     database,
-    oidc
+    oidc,
+    operations: Object.freeze({
+      backupDirectory
+    })
   });
 }

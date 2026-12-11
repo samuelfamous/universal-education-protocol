@@ -5,12 +5,15 @@
   "description": "Language-neutral UEP protocol contracts and reference conformance tests.",
   "type": "module",
   "scripts": {
+    "start": "node src/server.mjs",
     "test": "node --test",
     "test:protocol": "node --test tests/protocol/*.test.mjs",
     "verify:deployment": "node --input-type=module -e 'import { verifyDeploymentReproducibility } from \"./src/runtime/deployment-assurance.mjs\"; console.log(JSON.stringify(verifyDeploymentReproducibility()));'",
     "backup:sqlite": "node scripts/backup-sqlite.mjs backup",
     "backup:verify": "node scripts/backup-sqlite.mjs verify",
-    "restore:sqlite": "node scripts/restore-sqlite.mjs"
+    "restore:sqlite": "node scripts/restore-sqlite.mjs",
+    "release:gate": "node scripts/release-gate.mjs",
+    "release:drill": "node scripts/recovery-exercise.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -22,5 +25,12 @@
   "dependencies": {
     "canonicalize": "^5.1.0",
     "jose": "^6.2.19"
-  }
+  },
+  "files": [
+    "package.json",
+    "package-lock.json",
+    "src/**",
+    "scripts/**",
+    "docs/operations/**"
+  ]
 }

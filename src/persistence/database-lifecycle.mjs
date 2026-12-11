@@ -1,3 +1,5 @@
+import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import { PROVENANCE_KIND, registerProductionProvenance } from "../security/production-provenance.mjs";
 import { createDatabaseConfig } from "./database-config.mjs";
 import { openSqliteDatabase } from "./sqlite-connection.mjs";
@@ -80,7 +82,33 @@ export function createDatabaseLifecycle({
     startPromise = Promise.resolve().then(async () => {
       try {
         config = await configFactory(env, { cwd });
+        const isProduction = env?.NODE_ENV === "production";
+        if (config && typeof config.databasePath === "string" && config.databasePath !== ":memory:") {
+          const parentDir = dirname(config.databasePath);
+          if (!existsSync(parentDir)) {
+            mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+          }
+          if (isProduction) {
+            const dirMode = statSync(parentDir).mode & 0o777;
+            if ((dirMode & 0o077) !== 0) {
+              throw new Error(`Production database directory permissions are too permissive (${dirMode.toString(8)}); require 0700`);
+            }
+          }
+        }
         database = await connectionFactory(config);
+        if (config && typeof config.databasePath === "string" && config.databasePath !== ":memory:" && existsSync(config.databasePath)) {
+          try {
+            chmodSync(config.databasePath, 0o600);
+          } catch {
+            // Best-effort permission tightening on platforms that support POSIX chmod.
+          }
+          if (isProduction) {
+            const fileMode = statSync(config.databasePath).mode & 0o777;
+            if ((fileMode & 0o077) !== 0) {
+              throw new Error(`Production SQLite file permissions are too permissive (${fileMode.toString(8)}); require 0600`);
+            }
+          }
+        }
 
         if (
           database === null ||

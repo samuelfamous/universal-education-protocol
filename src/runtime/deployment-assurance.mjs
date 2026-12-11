@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const FORBIDDEN_REPO_FILES = Object.freeze([
@@ -6,6 +6,23 @@ const FORBIDDEN_REPO_FILES = Object.freeze([
   ".env.production",
   ".env.local",
   "uep.sqlite"
+]);
+
+const FORBIDDEN_ROOT_EXTENSIONS = Object.freeze([
+  ".sqlite",
+  ".sqlite-wal",
+  ".sqlite-shm",
+  ".bak",
+  ".pem",
+  ".key"
+]);
+
+const FORBIDDEN_PACKAGE_FILE_PATTERNS = Object.freeze([
+  /^.env/i,
+  /.sqlite/i,
+  /.pem$/i,
+  /.key$/i,
+  new RegExp("^tests/", "i")
 ]);
 
 function parseNodeVersion(versionString) {
@@ -43,6 +60,26 @@ export function verifyDeploymentReproducibility({
   const pkg = JSON.parse(readFileSync(packageJsonPath, "utf8"));
   const lock = JSON.parse(readFileSync(lockfilePath, "utf8"));
 
+  if (!pkg.engines || typeof pkg.engines.node !== "string" || pkg.engines.node.trim().length === 0) {
+    throw new Error("package.json must declare supported engines.node");
+  }
+  if (!pkg.scripts || pkg.scripts.start !== "node src/server.mjs") {
+    throw new Error("package.json must define production startup script: node src/server.mjs");
+  }
+  if (!Array.isArray(pkg.files) || pkg.files.length === 0) {
+    throw new Error("package.json must define bounded deployment files manifest");
+  }
+  for (const entry of pkg.files) {
+    if (typeof entry !== "string" || entry.trim().length === 0) {
+      throw new Error("package.json files entries must be non-empty strings");
+    }
+    for (const pattern of FORBIDDEN_PACKAGE_FILE_PATTERNS) {
+      if (pattern.test(entry.trim())) {
+        throw new Error(`package.json files includes disallowed artifact pattern: ${entry}`);
+      }
+    }
+  }
+
   if (!Number.isSafeInteger(lock.lockfileVersion) || lock.lockfileVersion < 3) {
     throw new Error(`Unsupported package-lock.json lockfileVersion: ${lock.lockfileVersion}`);
   }
@@ -73,9 +110,23 @@ export function verifyDeploymentReproducibility({
     }
   }
 
+  for (const entry of readdirSync(resolvedRoot)) {
+    if (entry.startsWith(".env") && entry !== ".env.example") {
+      throw new Error(`Forbidden environment file in repository root: ${entry}`);
+    }
+    for (const ext of FORBIDDEN_ROOT_EXTENSIONS) {
+      if (entry.endsWith(ext)) {
+        throw new Error(`Forbidden runtime/key artifact in repository root: ${entry}`);
+      }
+    }
+  }
+
   return Object.freeze({
     status: "reproducible",
     nodeVersion,
+    declaredEngine: pkg.engines.node,
+    startupCommand: pkg.scripts.start,
+    packagedFiles: Object.freeze([...pkg.files]),
     lockfileVersion: lock.lockfileVersion,
     productionDependencies: Object.freeze(Object.keys(declaredDeps).sort())
   });
