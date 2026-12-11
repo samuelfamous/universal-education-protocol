@@ -68,7 +68,8 @@ export function createHttpServer({
   submitEvent,
   manageSigningKey,
   recordGovernanceEnvelope,
-  authenticateRequest
+  authenticateRequest,
+  operationalMonitor = null
 } = {}) {
   validateConfig(config);
 
@@ -93,6 +94,7 @@ export function createHttpServer({
     manageSigningKey,
     recordGovernanceEnvelope,
     authenticateRequest,
+    operationalMonitor,
     isDraining: () => state === SERVER_STATE.CLOSING || state === SERVER_STATE.CLOSED,
     onRequestStart: () => {
       activeRequests += 1;

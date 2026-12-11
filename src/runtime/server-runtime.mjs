@@ -3,6 +3,7 @@ import { createRuntimeConfig } from "./runtime-config.mjs";
 import { createDeploymentConfig } from "./production-config.mjs";
 import { sanitizeDiagnosticMessage } from "../security/diagnostic-sanitizer.mjs";
 import { createRuntimeReadiness } from "./runtime-readiness.mjs";
+import { createOperationalMonitor } from "./operational-monitoring.mjs";
 import { createApplicationComposition } from "./application-composition.mjs";
 import { createDatabaseLifecycle } from "../persistence/database-lifecycle.mjs";
 import { createEventLedgerLifecycle } from "../persistence/event-ledger-lifecycle.mjs";
@@ -47,6 +48,8 @@ export function createServerRuntime({
   applicationCompositionFactory = createApplicationComposition,
   applicationCompositionOptions = null,
   distributedConsistency = null,
+  operationalMonitor = null,
+  operationalMonitorOptions = null,
   strictProvenance,
   serverFactory
 } = {}) {
@@ -101,6 +104,15 @@ export function createServerRuntime({
 
   if (strictProvenance !== undefined && typeof strictProvenance !== "boolean") {
     throw new TypeError("strictProvenance must be a boolean when provided");
+  }
+  if (
+    operationalMonitor !== null &&
+    (!isObject(operationalMonitor) || typeof operationalMonitor.collectDiagnostics !== "function")
+  ) {
+    throw new TypeError("operationalMonitor must be null or an object with collectDiagnostics()");
+  }
+  if (operationalMonitorOptions !== null && !isObject(operationalMonitorOptions)) {
+    throw new TypeError("operationalMonitorOptions must be null or an object");
   }
 
   const runtimeConfig = config ?? deploymentRuntimeConfig;
@@ -161,6 +173,34 @@ export function createServerRuntime({
 
   const runtimeReadiness = createRuntimeReadiness();
   const compositionConfigured = applicationCompositionOptions !== null;
+  const activeMonitor =
+    operationalMonitor ??
+    (operationalMonitorOptions !== null
+      ? createOperationalMonitor({
+          database: {
+            prepare(sql) {
+              return databaseLifecycle.getDatabase().prepare(sql);
+            }
+          },
+          backupDirectory: operationalMonitorOptions.backupDirectory ?? null,
+          storagePaths: operationalMonitorOptions.storagePaths ?? [
+            deploymentConfig.database.path,
+            ...(operationalMonitorOptions.backupDirectory ? [operationalMonitorOptions.backupDirectory] : [])
+          ],
+          ...(operationalMonitorOptions.maxBackupAgeMs !== undefined
+            ? { maxBackupAgeMs: operationalMonitorOptions.maxBackupAgeMs }
+            : {}),
+          ...(operationalMonitorOptions.warnFreeRatio !== undefined
+            ? { warnFreeRatio: operationalMonitorOptions.warnFreeRatio }
+            : {}),
+          ...(operationalMonitorOptions.criticalFreeRatio !== undefined
+            ? { criticalFreeRatio: operationalMonitorOptions.criticalFreeRatio }
+            : {}),
+          readinessProvider: () => ({
+            ready: runtimeReadiness.getSnapshot().overall.ready
+          })
+        })
+      : null);
   let composedApplication = null;
   let compositionFailure = null;
 
@@ -295,6 +335,9 @@ export function createServerRuntime({
         readinessCheck();
         return persistenceLifecycle.getState();
       } catch (error) {
+        if (activeMonitor !== null && typeof activeMonitor.recordStartupFailure === "function") {
+          activeMonitor.recordStartupFailure("application_composition", error);
+        }
         composedApplication = null;
         const rawMsg = String(error?.message ?? "");
         const category =
@@ -480,6 +523,7 @@ export function createServerRuntime({
     config: runtimeConfig,
     lifecycle: coordinatedLifecycle,
     readinessCheck,
+    operationalMonitor: activeMonitor,
     ...(serverFactory !== undefined ? { serverFactory } : {}),
     ...(compositionConfigured
       ? {
@@ -557,6 +601,9 @@ export function createServerRuntime({
       },
       getDatabase() {
         return databaseLifecycle.getDatabase();
+      },
+      getOperationalDiagnostics() {
+        return activeMonitor !== null ? activeMonitor.collectDiagnostics() : null;
       }
     }),
     {

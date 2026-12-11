@@ -67,7 +67,8 @@ export function createRuntimeBootstrap({
   serverFactory = createHttpServer,
   databaseLifecycle = null,
   lifecycle = null,
-  authenticateRequest
+  authenticateRequest,
+  operationalMonitor = null
 } = {}) {
   if (typeof readinessCheck !== "function") {
     throw new TypeError("A readiness check is required");
@@ -129,7 +130,8 @@ export function createRuntimeBootstrap({
     submitEvent,
     manageSigningKey,
     recordGovernanceEnvelope,
-    authenticateRequest
+    authenticateRequest,
+    operationalMonitor
   });
 
   validateServer(server);

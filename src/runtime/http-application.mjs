@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sanitizeDiagnosticMessage } from "../security/diagnostic-sanitizer.mjs";
+import { redactSensitiveValue, sanitizeDiagnosticMessage } from "../security/diagnostic-sanitizer.mjs";
 
 const HEALTH_LIVE_PATH = "/health/live";
 const HEALTH_READY_PATH = "/health/ready";
@@ -124,6 +124,7 @@ export function createHttpApplication({
   recordGovernanceEnvelope,
   authenticateRequest,
   isDraining = () => false,
+  operationalMonitor = null,
   onRequestStart,
   onRequestEnd
 } = {}) {
@@ -150,6 +151,12 @@ export function createHttpApplication({
   }
   if (typeof isDraining !== "function") {
     throw new TypeError("isDraining must be a function when provided");
+  }
+  if (
+    operationalMonitor !== null &&
+    (typeof operationalMonitor !== "object" || typeof operationalMonitor.collectDiagnostics !== "function")
+  ) {
+    throw new TypeError("operationalMonitor must be null or an object with collectDiagnostics()");
   }
 
   const maxBytes = config.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
@@ -250,7 +257,20 @@ export function createHttpApplication({
         }
         let readiness;
         try { readiness = await readinessCheck(); } catch { readiness = null; }
-        const ready = !isDraining() && normalizeReadinessResult(readiness);
+        let operations = null;
+        if (operationalMonitor !== null) {
+          try {
+            operations = redactSensitiveValue(operationalMonitor.collectDiagnostics());
+          } catch {
+            operations = {
+              status: "critical",
+              healthy: false,
+              reason: "operational_diagnostics_unavailable"
+            };
+          }
+        }
+        const operationsHealthy = operations === null ? true : operations.healthy === true;
+        const ready = !isDraining() && normalizeReadinessResult(readiness) && operationsHealthy;
         const live = readiness !== null && typeof readiness === "object" && readiness.liveness !== undefined
           ? readiness.liveness.ready !== false && readiness.liveness.live !== false
           : true;
@@ -295,7 +315,11 @@ export function createHttpApplication({
           : { liveness: { status: "healthy", live: true, ready: true } };
         sendJson(response, ready ? 200 : 503, {
           status: ready ? "ok" : "error",
-          data: { ready, ...planes },
+          data: {
+            ready,
+            ...planes,
+            ...(operations !== null ? { operations } : {})
+          },
           ...(!ready ? { error: { code: "service_not_ready", message: "Service is not ready" } } : {})
         }, requestId, request.method, {}, isDraining() === true);
         return;
