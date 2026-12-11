@@ -19,7 +19,8 @@
     "drill:pilot": "node scripts/two-tenant-sandbox-drill.mjs",
     "pilot:24.1": "node scripts/phase24-pilot-package-check.mjs",
     "pilot:24.2": "node scripts/phase24-onboarding-check.mjs",
-    "pilot:24": "node scripts/phase24-pilot-execution-report.mjs"
+    "pilot:24": "node scripts/phase24-pilot-execution-report.mjs",
+    "pilot:25": "node scripts/phase25-deployment-check.mjs"
   },
   "engines": {
     "node": ">=22"
