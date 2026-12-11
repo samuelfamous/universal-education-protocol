@@ -270,13 +270,17 @@ export function createApplicationComposition({
       label: "policyInformationProviders"
     });
 
-    if (keyLifecycleRepository !== null) {
-      assertProductionProvenance(keyLifecycleRepository, {
-        expectedKind: PROVENANCE_KIND.KEY_LIFECYCLE_REPOSITORY,
-        requiredOwnerToken: sharedDatabaseOwner,
-        label: "keyLifecycleRepository"
-      });
+    if (keyLifecycleRepository === null) {
+      throw new TypeError(
+        "keyLifecycleRepository is required when strictProvenance is enabled"
+      );
     }
+
+    assertProductionProvenance(keyLifecycleRepository, {
+      expectedKind: PROVENANCE_KIND.KEY_LIFECYCLE_REPOSITORY,
+      requiredOwnerToken: sharedDatabaseOwner,
+      label: "keyLifecycleRepository"
+    });
   }
 
   const oidcAuthenticator = createOidcBearerAuthenticator(oidcOptions);

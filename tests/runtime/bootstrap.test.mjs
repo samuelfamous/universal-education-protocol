@@ -407,3 +407,35 @@ test("rejects simultaneous lifecycle and legacy databaseLifecycle options", () =
     /either lifecycle or databaseLifecycle/
   );
 });
+
+
+test("Phase 19.3: createRuntimeBootstrap rejects config overrides in production and enforces nodeEnv alignment", () => {
+  assert.throws(
+    () =>
+      createRuntimeBootstrap({
+        env: { NODE_ENV: "production" },
+        config: CONFIG,
+        readinessCheck: async () => ({ ready: true })
+      }),
+    (err) => err instanceof TypeError && err.code === "invalid_configuration"
+  );
+
+  assert.throws(
+    () =>
+      createRuntimeBootstrap({
+        config: { ...CONFIG, nodeEnv: "production" },
+        readinessCheck: async () => ({ ready: true })
+      }),
+    (err) => err instanceof TypeError && err.code === "invalid_configuration"
+  );
+
+  assert.throws(
+    () =>
+      createRuntimeBootstrap({
+        env: { NODE_ENV: "development" },
+        config: CONFIG,
+        readinessCheck: async () => ({ ready: true })
+      }),
+    /nodeEnv must match/
+  );
+});

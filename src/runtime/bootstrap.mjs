@@ -86,7 +86,42 @@ export function createRuntimeBootstrap({
   const managedLifecycle = lifecycle ?? databaseLifecycle;
   validateLifecycle(managedLifecycle);
 
-  const runtimeConfig = config ?? createRuntimeConfig(env);
+  const hasExplicitEnv = arguments[0] !== undefined && Object.prototype.hasOwnProperty.call(arguments[0], "env");
+  const envRuntimeConfig = createRuntimeConfig(env);
+
+  if (config !== undefined) {
+    if (config === null || typeof config !== "object" || Array.isArray(config)) {
+      throw new TypeError("config must be a runtime configuration object");
+    }
+
+    if (envRuntimeConfig.isProduction || config.nodeEnv === "production") {
+      const matchesEnv =
+        hasExplicitEnv &&
+        config.nodeEnv === envRuntimeConfig.nodeEnv &&
+        config.host === envRuntimeConfig.host &&
+        config.port === envRuntimeConfig.port &&
+        config.requestTimeoutMs === envRuntimeConfig.requestTimeoutMs &&
+        config.shutdownTimeoutMs === envRuntimeConfig.shutdownTimeoutMs &&
+        config.maxRequestBodyBytes === envRuntimeConfig.maxRequestBodyBytes &&
+        config.logLevel === envRuntimeConfig.logLevel;
+
+      if (!matchesEnv) {
+        const err = new TypeError(
+          "Production bootstrap configuration must match the validated deployment environment; config overrides are not permitted."
+        );
+        err.code = "invalid_configuration";
+        throw err;
+      }
+    }
+
+    if (hasExplicitEnv && config.nodeEnv !== envRuntimeConfig.nodeEnv) {
+      throw new TypeError(
+        "Bootstrap runtime config nodeEnv must match the supplied environment."
+      );
+    }
+  }
+
+  const runtimeConfig = config ?? envRuntimeConfig;
 
   const server = serverFactory({
     config: runtimeConfig,

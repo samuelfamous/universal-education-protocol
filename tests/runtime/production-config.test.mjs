@@ -242,3 +242,66 @@ test("Phase 19.3: createServerRuntime rejects strictProvenance: false in product
       /strictProvenance/.test(err.message)
   );
 });
+
+
+test("Phase 19.3: createServerRuntime fails startup when production applicationCompositionOptions sets strictProvenance: false", async (t) => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const tempDir = mkdtempSync(join(tmpdir(), "uep-prod-strict-"));
+  t.after(() => rmSync(tempDir, { recursive: true, force: true }));
+
+  const runtime = createServerRuntime({
+    env: {
+      NODE_ENV: "production",
+      HOST: "127.0.0.1",
+      PORT: "8080",
+      DATABASE_PATH: join(tempDir, "uep.sqlite"),
+      OIDC_ISSUER: "https://idp.uep-prod.org",
+      OIDC_AUDIENCE: "uep-api",
+      OIDC_JWKS_URI: "https://idp.uep-prod.org/.well-known/jwks.json"
+    },
+    applicationCompositionOptions: () => ({
+      strictProvenance: false
+    })
+  });
+
+  await assert.rejects(
+    () => runtime.start(),
+    /cannot disable strictProvenance|strictProvenance cannot be disabled|invalid_configuration/
+  );
+  assert.equal(runtime.getReadiness().ready, false);
+});
+
+test("Phase 19.3: createServerRuntime fails startup when production oidcOptions drifts from deployment environment", async (t) => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const tempDir = mkdtempSync(join(tmpdir(), "uep-prod-oidc-"));
+  t.after(() => rmSync(tempDir, { recursive: true, force: true }));
+
+  const runtime = createServerRuntime({
+    env: {
+      NODE_ENV: "production",
+      HOST: "127.0.0.1",
+      PORT: "8080",
+      DATABASE_PATH: join(tempDir, "uep.sqlite"),
+      OIDC_ISSUER: "https://idp.uep-prod.org",
+      OIDC_AUDIENCE: "uep-api",
+      OIDC_JWKS_URI: "https://idp.uep-prod.org/.well-known/jwks.json"
+    },
+    applicationCompositionOptions: () => ({
+      oidcOptions: {
+        issuer: "https://rogue-idp.uep-prod.org",
+        audience: "uep-api",
+        jwksUri: "https://rogue-idp.uep-prod.org/.well-known/jwks.json"
+      }
+    })
+  });
+
+  await assert.rejects(
+    () => runtime.start(),
+    /oidcOptions must match|invalid_configuration/
+  );
+  assert.equal(runtime.getReadiness().ready, false);
+});

@@ -225,11 +225,47 @@ export function createServerRuntime({
           );
         }
 
+        if (
+          resolvedOptions.strictProvenance !== undefined &&
+          typeof resolvedOptions.strictProvenance !== "boolean"
+        ) {
+          throw new TypeError("applicationCompositionOptions.strictProvenance must be a boolean");
+        }
+
+        if (isProduction && resolvedOptions.strictProvenance === false) {
+          const err = new TypeError(
+            "Production runtime cannot disable strictProvenance inside applicationCompositionOptions."
+          );
+          err.code = "invalid_configuration";
+          throw err;
+        }
+
+        let effectiveOidcOptions = resolvedOptions.oidcOptions;
+        if (deploymentConfig.oidc !== null) {
+          if (effectiveOidcOptions === undefined) {
+            effectiveOidcOptions = deploymentConfig.oidc;
+          } else if (isProduction) {
+            if (
+              !isObject(effectiveOidcOptions) ||
+              effectiveOidcOptions.issuer !== deploymentConfig.oidc.issuer ||
+              effectiveOidcOptions.audience !== deploymentConfig.oidc.audience ||
+              effectiveOidcOptions.jwksUri !== deploymentConfig.oidc.jwksUri
+            ) {
+              const err = new TypeError(
+                "Production runtime oidcOptions must match the validated OIDC deployment environment."
+              );
+              err.code = "invalid_configuration";
+              throw err;
+            }
+          }
+        }
+
         const effectiveDistributedConsistency =
           distributedConsistency ?? resolvedOptions.distributedConsistency ?? null;
 
         const candidateApplication = await applicationCompositionFactory({
           ...resolvedOptions,
+          ...(effectiveOidcOptions !== undefined ? { oidcOptions: effectiveOidcOptions } : {}),
           ...(effectiveDistributedConsistency !== null
             ? { distributedConsistency: effectiveDistributedConsistency }
             : {}),

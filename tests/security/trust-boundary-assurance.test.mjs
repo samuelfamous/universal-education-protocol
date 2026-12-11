@@ -7,6 +7,7 @@ import { createDatabaseLifecycle } from "../../src/persistence/database-lifecycl
 import { createEventLedgerLifecycle } from "../../src/persistence/event-ledger-lifecycle.mjs";
 import { createIdentityAuthorityLifecycle } from "../../src/persistence/identity-authority-lifecycle.mjs";
 import { createPolicyAuthorityLifecycle } from "../../src/persistence/policy-authority-lifecycle.mjs";
+import { createKeyLifecycleLifecycle } from "../../src/persistence/key-lifecycle-lifecycle.mjs";
 import { createApplicationPersistenceLifecycle } from "../../src/persistence/application-persistence-lifecycle.mjs";
 import { SQLITE_MIGRATIONS as ALL_SQLITE_MIGRATIONS } from "../../src/persistence/migrations.mjs";
 import { createSqlitePolicyInformationProviders } from "../../src/authorization/sqlite-policy-information-point.mjs";
@@ -37,13 +38,15 @@ async function startInMemoryPersistence() {
   const ledger = createEventLedgerLifecycle({ databaseLifecycle: db });
   const identity = createIdentityAuthorityLifecycle({ databaseLifecycle: db });
   const policy = createPolicyAuthorityLifecycle({ databaseLifecycle: db });
+  const keyLifecycle = createKeyLifecycleLifecycle({ databaseLifecycle: db });
   const persistence = createApplicationPersistenceLifecycle({
     eventLedgerLifecycle: ledger,
     identityAuthorityLifecycle: identity,
-    policyAuthorityLifecycle: policy
+    policyAuthorityLifecycle: policy,
+    keyLifecycleLifecycle: keyLifecycle
   });
   await persistence.start();
-  return { db, ledger, identity, policy, persistence };
+  return { db, ledger, identity, policy, keyLifecycle, persistence };
 }
 
 function buildValidOptions(p, jwk, { withVerifierProvenance = false } = {}) {
@@ -68,6 +71,7 @@ function buildValidOptions(p, jwk, { withVerifierProvenance = false } = {}) {
     eventLedgerRepository: p.ledger.getRepository(),
     identityAuthorityRepository: p.identity.getRepository(),
     policyAuthorityRepository: p.policy.getRepository(),
+    keyLifecycleRepository: p.keyLifecycle.getRepository(),
     policyInformationProviders: createSqlitePolicyInformationProviders(p.db.getDatabase(), {
       now: FIXED_NOW
     }),
@@ -130,6 +134,16 @@ test("strictProvenance rejects unverified and zero-argument permissive security 
         strictProvenance: true
       }),
     /accepts zero parameters/
+  );
+
+  assert.throws(
+    () =>
+      createApplicationComposition({
+        ...verifiedOptions,
+        keyLifecycleRepository: null,
+        strictProvenance: true
+      }),
+    /keyLifecycleRepository is required when strictProvenance is enabled/
   );
 
   const validComposition = createApplicationComposition({
