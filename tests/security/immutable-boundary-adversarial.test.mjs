@@ -446,8 +446,12 @@ test("adversarial: production runtime refuses to construct without complete comp
     () => createServerRuntime({
       env: {
         NODE_ENV: "production",
+        HOST: "127.0.0.1",
         PORT: "3000",
-        SQLITE_PATH: ":memory:"
+        DATABASE_PATH: "/var/lib/uep/uep.sqlite",
+        OIDC_ISSUER: "https://idp.uep-prod.org",
+        OIDC_AUDIENCE: "uep-api",
+        OIDC_JWKS_URI: "https://idp.uep-prod.org/.well-known/jwks.json"
       }
     }),
     /Production runtime requires explicit applicationCompositionOptions/

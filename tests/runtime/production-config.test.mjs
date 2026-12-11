@@ -1,3 +1,4 @@
+import { createRuntimeConfig } from "../../src/runtime/runtime-config.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDeploymentConfig, createOidcConfigFromEnv } from "../../src/runtime/production-config.mjs";
@@ -10,27 +11,27 @@ test("production deployment config rejects missing HOST, PORT, or DATABASE_PATH"
     NODE_ENV: "production",
     PORT: "8080",
     DATABASE_PATH: "/var/lib/uep/uep.sqlite",
-    OIDC_ISSUER: "https://idp.uep.example",
+    OIDC_ISSUER: "https://idp.uep-prod.org",
     OIDC_AUDIENCE: "uep-api",
-    OIDC_JWKS_URI: "https://idp.uep.example/.well-known/jwks.json"
+    OIDC_JWKS_URI: "https://idp.uep-prod.org/.well-known/jwks.json"
   }), /HOST must be explicitly configured in production/);
 
   assert.throws(() => createDeploymentConfig({
     NODE_ENV: "production",
     HOST: "0.0.0.0",
     DATABASE_PATH: "/var/lib/uep/uep.sqlite",
-    OIDC_ISSUER: "https://idp.uep.example",
+    OIDC_ISSUER: "https://idp.uep-prod.org",
     OIDC_AUDIENCE: "uep-api",
-    OIDC_JWKS_URI: "https://idp.uep.example/.well-known/jwks.json"
+    OIDC_JWKS_URI: "https://idp.uep-prod.org/.well-known/jwks.json"
   }), /PORT must be explicitly configured in production/);
 
   assert.throws(() => createDeploymentConfig({
     NODE_ENV: "production",
     HOST: "0.0.0.0",
     PORT: "8080",
-    OIDC_ISSUER: "https://idp.uep.example",
+    OIDC_ISSUER: "https://idp.uep-prod.org",
     OIDC_AUDIENCE: "uep-api",
-    OIDC_JWKS_URI: "https://idp.uep.example/.well-known/jwks.json"
+    OIDC_JWKS_URI: "https://idp.uep-prod.org/.well-known/jwks.json"
   }), /DATABASE_PATH must be explicitly configured in production/);
 });
 
@@ -140,4 +141,104 @@ const tempDir = mkdtempSync(join(tmpdir(), "uep-deploy-repro-"));
 t.after(() => rmSync(tempDir, { recursive: true, force: true }));
 writeFileSync(join(tempDir, "package.json"), JSON.stringify({ name: "x", version: "1.0.0" }));
 assert.throws(() => verifyDeploymentReproducibility({ rootDir: tempDir }), /Missing package-lock.json/);
+});
+
+test("Phase 19.3: createServerRuntime rejects supplied config override in production environment before opening resources", () => {
+  const validProdEnv = {
+    NODE_ENV: "production",
+    HOST: "127.0.0.1",
+    PORT: "3000",
+    DATABASE_PATH: "/var/lib/uep/uep.sqlite",
+    OIDC_ISSUER: "https://idp.uep-prod.org",
+    OIDC_AUDIENCE: "uep-api",
+    OIDC_JWKS_URI: "https://idp.uep-prod.org/.well-known/jwks.json"
+  };
+
+  const overrideConfig = createRuntimeConfig({ NODE_ENV: "development" });
+
+  assert.throws(
+    () =>
+      createServerRuntime({
+        env: validProdEnv,
+        config: overrideConfig,
+        applicationCompositionOptions: {}
+      }),
+    (err) => err instanceof TypeError && err.code === "invalid_configuration"
+  );
+});
+
+test("Phase 19.3: createServerRuntime rejects config.nodeEnv === 'production' in non-production environment", () => {
+  const prodConfig = createRuntimeConfig({ NODE_ENV: "production" });
+
+  assert.throws(
+    () =>
+      createServerRuntime({
+        env: { NODE_ENV: "test" },
+        config: prodConfig
+      }),
+    (err) => err instanceof TypeError && err.code === "invalid_configuration"
+  );
+});
+
+test("Phase 19.3: createServerRuntime rejects non-production config with mismatched nodeEnv", () => {
+  const devConfig = createRuntimeConfig({ NODE_ENV: "development" });
+
+  assert.throws(
+    () =>
+      createServerRuntime({
+        env: { NODE_ENV: "test" },
+        config: devConfig
+      }),
+    /Runtime config nodeEnv must match the deployment environment/
+  );
+});
+
+test("Phase 19.3: createServerRuntime preserves non-production runtime config override when nodeEnv matches", () => {
+  const testConfig = createRuntimeConfig({ NODE_ENV: "test", PORT: "4123" });
+
+  const runtime = createServerRuntime({
+    env: { NODE_ENV: "test" },
+    config: testConfig
+  });
+
+  assert.equal(runtime.config.nodeEnv, "test");
+  assert.equal(runtime.config.port, 4123);
+});
+
+test("Phase 19.3: createServerRuntime rejects production environment missing OIDC or database settings through deployment validation", () => {
+  assert.throws(
+    () =>
+      createServerRuntime({
+        env: {
+          NODE_ENV: "production",
+          HOST: "127.0.0.1",
+          PORT: "3000"
+        },
+        applicationCompositionOptions: {}
+      }),
+    /DATABASE_PATH|OIDC_ISSUER/
+  );
+});
+
+test("Phase 19.3: createServerRuntime rejects strictProvenance: false in production before opening resources", () => {
+  assert.throws(
+    () =>
+      createServerRuntime({
+        env: {
+          NODE_ENV: "production",
+          HOST: "127.0.0.1",
+          PORT: "3000",
+          DATABASE_PATH: "/var/lib/uep/uep.sqlite",
+          OIDC_ISSUER: "https://idp.uep-prod.org",
+          OIDC_AUDIENCE: "uep-api",
+          OIDC_JWKS_URI: "https://idp.uep-prod.org/.well-known/jwks.json"
+        },
+        strictProvenance: false,
+        applicationCompositionOptions: {}
+      }),
+    (err) =>
+      err instanceof TypeError &&
+      err.code === "invalid_configuration" &&
+      /strictProvenance/.test(err.message)
+  );
 });

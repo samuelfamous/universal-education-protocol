@@ -73,20 +73,47 @@ export function createServerRuntime({
     );
   }
 
-  const rawNodeEnv = config?.nodeEnv ?? env?.NODE_ENV;
-  if (rawNodeEnv === "production" && applicationCompositionOptions === null) {
+  const deploymentConfig = createDeploymentConfig(env, { cwd });
+  const deploymentRuntimeConfig = deploymentConfig.runtime;
+
+  if (config !== undefined) {
+    if (
+      deploymentRuntimeConfig.isProduction ||
+      config?.nodeEnv === "production"
+    ) {
+      const err = new TypeError(
+        "Production runtime configuration must be derived from the validated deployment environment; config overrides are not permitted."
+      );
+      err.code = "invalid_configuration";
+      throw err;
+    }
+
+    if (!isObject(config)) {
+      throw new TypeError("config must be a runtime configuration object");
+    }
+
+    if (config.nodeEnv !== deploymentRuntimeConfig.nodeEnv) {
+      throw new TypeError(
+        "Runtime config nodeEnv must match the deployment environment."
+      );
+    }
+  }
+
+  if (strictProvenance !== undefined && typeof strictProvenance !== "boolean") {
+    throw new TypeError("strictProvenance must be a boolean when provided");
+  }
+
+  const runtimeConfig = config ?? deploymentRuntimeConfig;
+  const isProduction = deploymentRuntimeConfig.isProduction;
+
+  if (isProduction && strictProvenance === false) {
     const err = new TypeError(
-      "Production runtime requires explicit applicationCompositionOptions with complete security dependencies."
+      "Production runtime requires strictProvenance to remain enabled; strictProvenance cannot be disabled in production."
     );
-    err.code = "missing_configuration";
+    err.code = "invalid_configuration";
     throw err;
   }
 
-  const deploymentConfig = config === undefined
-    ? createDeploymentConfig(env, { cwd })
-    : Object.freeze({ runtime: config, database: null, oidc: null });
-  const runtimeConfig = deploymentConfig.runtime;
-  const isProduction = runtimeConfig.nodeEnv === "production";
   const enforceProvenance = strictProvenance ?? isProduction;
 
   if (isProduction && applicationCompositionOptions === null) {

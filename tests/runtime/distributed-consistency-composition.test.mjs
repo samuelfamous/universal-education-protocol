@@ -3,6 +3,8 @@ import { createSigningKeyLifecycleService, KEY_LIFECYCLE_ACTIONS } from "../../s
 import { createGovernanceEnvelopeAuthoringService, GOVERNANCE_ENVELOPE_ACTIONS } from "../../src/security/governance-envelope-authoring-service.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { generateKeyPair, exportJWK, CompactSign } from "jose";
+import canonicalize from "canonicalize";
 import { createEventSubmissionService } from "../../src/application/event-submission-service.mjs";
 import { createInMemoryEventLedgerRepository } from "../../src/events/in-memory-event-ledger-repository.mjs";
 import {
@@ -316,81 +318,173 @@ test("signingKeyLifecycleService enforces distributedConsistency pre-commit fenc
   assert.equal(ok.result.key_id, "key-1");
 });
 
-test("governanceEnvelopeAuthoringService enforces distributedConsistency pre-commit fence before persistence", async () => {
-  let persisted = false;
+test("governanceEnvelopeAuthoringService verifies a real signature and enforces distributed pre-commit denial and approval", async () => {
+  const keyId = "key-gov-1";
+  const authorityRef = "auth-1";
+  const signedAt = "2026-12-09T09:59:00.000Z";
+  const recordedAt = "2026-12-09T10:00:00.000Z";
+
+  const { publicKey, privateKey } = await generateKeyPair("EdDSA", {
+    crv: "Ed25519",
+    extractable: true
+  });
+
+  const publicJwk = await exportJWK(publicKey);
+  publicJwk.kid = keyId;
+
+  const payload = {
+    approval_ref: "appr-1",
+    tenant_id: "tenant-1"
+  };
+
+  const compactJws = await new CompactSign(
+    new TextEncoder().encode(canonicalize(payload))
+  )
+    .setProtectedHeader({ alg: "EdDSA", kid: keyId })
+    .sign(privateKey);
+
+  const [protectedHeader, , signature] = compactJws.split(".");
+
+  const envelope = {
+    key_id: keyId,
+    algorithm: "EdDSA",
+    authority_ref: authorityRef,
+    signed_at: signedAt,
+    payload,
+    detached_jws: `${protectedHeader}..${signature}`
+  };
+
   let allowPreCommit = false;
+  let preCommitCalls = 0;
+  const persistedRecords = [];
 
   const svc = createGovernanceEnvelopeAuthoringService({
     keyRepository: {
-      getSigningKey: () => ({
-        key_id: "key-gov-1",
-        status: "ACTIVE",
-        compromise_revoked: false,
-        key_role: "GOVERNANCE_SIGNER",
-        scope_type: "institution",
-        tenant_id: "tenant-1",
-        institution_id: "inst-1",
-        platform_system_scope: null,
-        authority_ref: "auth-1",
-        algorithm: "EdDSA",
-        public_jwk: { kty: "OKP", crv: "Ed25519", x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
-        valid_from: "2026-01-01T00:00:00.000Z",
-        valid_until: "2027-01-01T00:00:00.000Z"
-      }),
-      recordSignedGovernanceEnvelope: () => {
-        persisted = true;
-        return { envelope_ref: "env-1" };
+      getSigningKey: async (requestedKeyId) => {
+        assert.equal(requestedKeyId, keyId);
+
+        return {
+          key_id: keyId,
+          status: "active",
+          compromise_revoked: false,
+          key_role: "policy_approval",
+          scope_type: "institution",
+          tenant_id: "tenant-1",
+          institution_id: "inst-1",
+          platform_system_scope: null,
+          authority_ref: authorityRef,
+          algorithm: "EdDSA",
+          public_jwk: publicJwk,
+          valid_from: "2026-01-01T00:00:00.000Z",
+          valid_until: "2027-01-01T00:00:00.000Z"
+        };
+      },
+
+      recordSignedGovernanceEnvelope: (record) => {
+        persistedRecords.push(record);
+        return {
+          envelope_ref: record.envelopeRef,
+          artifact_type: record.artifactType,
+          target_ref: record.targetRef
+        };
       }
     },
+
     resolveTenantAuthorityRevision: async () => 4,
-    trustedClock: () => "2026-12-09T10:00:00.000Z",
-    resolveTrustedContext: async ({ authenticatedIdentity, tenantId, institutionId, action, resourceRef }) => ({
+
+    trustedClock: () => recordedAt,
+
+    resolveTrustedContext: async ({
+      authenticatedIdentity,
+      tenantId,
+      institutionId
+    }) => ({
       resolved: true,
-      trusted: true,
-      actor: { actor_ref: authenticatedIdentity.actor_ref, actor_type: "person" },
-      tenant: { tenant_id: tenantId },
-      institutional_membership: { institution_id: institutionId },
-      resource: {
-        resource_ref: resourceRef,
-        record_scope: "institution_scoped",
-        record_owner_institution_id: institutionId
+      actor: {
+        actor_ref: authenticatedIdentity.actor_ref,
+        actor_type: "person"
       },
-      authority_revision: { tenant_id: tenantId, revision: 4 }
+      tenant: { tenant_id: tenantId },
+      institution: { institution_id: institutionId }
     }),
-    evaluatePolicy: async () => ({ outcome: "PERMIT", decision_id: "dec-gov-1" }),
-    enforceDecision: async ({ decisionEvidence, execute }) => ({ status: ENFORCEMENT_STATUS.EXECUTED, executed: true, evidence: decisionEvidence, result: await execute() }),
+
+    evaluatePolicy: async () => ({
+      outcome: "PERMIT",
+      decision_id: "dec-gov-1"
+    }),
+
+    enforceDecision: async ({ decisionEvidence, execute }) => {
+      if (decisionEvidence.outcome !== "PERMIT") {
+        return {
+          status: ENFORCEMENT_STATUS.DENIED,
+          executed: false,
+          reason: "policy_denied"
+        };
+      }
+
+      const result = await execute();
+
+      return {
+        status: ENFORCEMENT_STATUS.EXECUTED,
+        executed: true,
+        result
+      };
+    },
+
     distributedConsistency: {
       evaluatePreCommit: async ({ operationContext }) => {
-        assert.equal(operationContext.action, GOVERNANCE_ENVELOPE_ACTIONS.RECORD);
-        return allowPreCommit ? { allow_commit: true } : { allow_commit: false, reason: "fencing_rejected" };
+        preCommitCalls += 1;
+
+        assert.equal(
+          operationContext.action,
+          GOVERNANCE_ENVELOPE_ACTIONS.RECORD
+        );
+        assert.equal(operationContext.tenant_id, "tenant-1");
+        assert.equal(operationContext.tenant_authority_revision, 4);
+
+        return allowPreCommit
+          ? { allow_commit: true }
+          : { allow_commit: false, reason: "fencing_rejected" };
       }
     }
   });
 
-  // Bypass verifySignedArtifact failure in unit harness by asserting failure before recordSignedGovernanceEnvelope
+  const request = {
+    authenticatedIdentity: {
+      verified: true,
+      actor_ref: "actor-1"
+    },
+    envelopeRef: "env-1",
+    artifactType: "policy_approval",
+    targetRef: "appr-1",
+    tenantId: "tenant-1",
+    scopeType: "institution",
+    institutionId: "inst-1",
+    expectedAuthorityRef: authorityRef,
+    expectedAuthorityRevision: 4,
+    envelope
+  };
+
+  // The signature is valid, but the distributed pre-commit check denies.
   await assert.rejects(
-    () =>
-      svc.recordGovernanceEnvelope({
-        authenticatedIdentity: { verified: true, actor_ref: "actor-1" },
-        envelopeRef: "env-1",
-        artifactType: "policy_approval",
-        targetRef: "appr-1",
-        tenantId: "tenant-1",
-        scopeType: "institution",
-        institutionId: "inst-1",
-        expectedAuthorityRef: "auth-1",
-        expectedAuthorityRevision: 4,
-        envelope: {
-          key_id: "key-gov-1",
-          algorithm: "EdDSA",
-          authority_ref: "auth-1",
-          signed_at: "2026-12-09T09:59:00.000Z",
-          detached_jws: "eyJhbGciOiJFZERTQSJ9..sig",
-          payload: { approval_ref: "appr-1", tenant_id: "tenant-1" }
-        }
-      })
+    () => svc.recordGovernanceEnvelope(request),
+    /fencing_rejected/
   );
-  assert.equal(persisted, false);
+
+  assert.equal(preCommitCalls, 1);
+  assert.equal(persistedRecords.length, 0);
+
+  // The same valid signed envelope is accepted when the pre-commit check allows it.
   allowPreCommit = true;
-  assert.equal(persisted, false);
+
+  const persisted = await svc.recordGovernanceEnvelope(request);
+
+  assert.equal(preCommitCalls, 2);
+  assert.equal(persistedRecords.length, 1);
+  assert.equal(persisted.envelope_ref, "env-1");
+  assert.equal(persisted.artifact_type, "policy_approval");
+  assert.equal(persisted.target_ref, "appr-1");
+  assert.equal(persistedRecords[0].expectedAuthorityRevision, 4);
+  assert.equal(persistedRecords[0].requireActiveKey, true);
+  assert.deepEqual(persistedRecords[0].envelope.payload, payload);
 });
