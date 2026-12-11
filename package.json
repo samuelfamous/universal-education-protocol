@@ -16,7 +16,10 @@
     "release:drill": "node scripts/recovery-exercise.mjs",
     "smoke:test": "node scripts/deployment-smoke-test.mjs",
     "pilot:gate": "node scripts/pilot-readiness-gate.mjs",
-    "drill:pilot": "node scripts/two-tenant-sandbox-drill.mjs"
+    "drill:pilot": "node scripts/two-tenant-sandbox-drill.mjs",
+    "pilot:24.1": "node scripts/phase24-pilot-package-check.mjs",
+    "pilot:24.2": "node scripts/phase24-onboarding-check.mjs",
+    "pilot:24": "node scripts/phase24-pilot-execution-report.mjs"
   },
   "engines": {
     "node": ">=22"
