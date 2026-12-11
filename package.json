@@ -15,7 +15,8 @@
     "release:gate": "node scripts/release-gate.mjs",
     "release:drill": "node scripts/recovery-exercise.mjs",
     "smoke:test": "node scripts/deployment-smoke-test.mjs",
-    "pilot:gate": "node scripts/pilot-readiness-gate.mjs"
+    "pilot:gate": "node scripts/pilot-readiness-gate.mjs",
+    "drill:pilot": "node scripts/two-tenant-sandbox-drill.mjs"
   },
   "engines": {
     "node": ">=22"
