@@ -79,7 +79,7 @@ Evidence currently available:
 - `recordSignedGovernanceEnvelope` re-checks `tenant_authority_revisions` and active key state inside `BEGIN IMMEDIATE` before inserting, and migration v17 atomically increments `tenant_authority_revisions` upon insertion.
 - Adversarial tests cover unauthenticated callers, policy denials, tampered signatures, wrong role/scope, suspended/compromised keys, and mid-flight revocation races.
 
-**Assessment:** The governance-envelope authoring boundary is closed at the service and SQLite repository layers. Runtime HTTP/API wiring for governance authoring remains subject to the Phase 18 protected-write inventory.
+**Assessment:** The governance-envelope authoring boundary (`W-7`) is closed end-to-end from `POST /api/v1/authority/governance-envelopes` (`868a86b`) through OIDC authentication, trusted context, PDP/PEP, `distributedConsistency.evaluatePreCommit` (`b011b27`), detached-JWS verification, and SQLite `BEGIN IMMEDIATE` authority-revision fencing.
 
 ## 3. Distributed-consistency capabilities: evidence classification
 
