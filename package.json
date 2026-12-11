@@ -13,7 +13,8 @@
     "backup:verify": "node scripts/backup-sqlite.mjs verify",
     "restore:sqlite": "node scripts/restore-sqlite.mjs",
     "release:gate": "node scripts/release-gate.mjs",
-    "release:drill": "node scripts/recovery-exercise.mjs"
+    "release:drill": "node scripts/recovery-exercise.mjs",
+    "smoke:test": "node scripts/deployment-smoke-test.mjs"
   },
   "engines": {
     "node": ">=22"
