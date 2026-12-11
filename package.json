@@ -22,7 +22,8 @@
     "pilot:24": "node scripts/phase24-pilot-execution-report.mjs",
     "pilot:25": "node scripts/phase25-deployment-check.mjs",
     "pilot:25:intake": "node scripts/phase25-partner-intake.mjs",
-    "pilot:25:verify": "node scripts/phase25-verify-signoff.mjs"
+    "pilot:25:verify": "node scripts/phase25-verify-signoff.mjs",
+    "pilot:26:evaluate": "node scripts/phase26-pilot-evaluate.mjs"
   },
   "engines": {
     "node": ">=22"
