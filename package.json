@@ -26,7 +26,8 @@
     "pilot:26:evaluate": "node scripts/phase26-pilot-evaluate.mjs",
     "adoption:27:evaluate": "node scripts/phase27-adoption-evaluate.mjs",
     "acquisition:28:verify": "node scripts/phase28-verify-acquisition.mjs",
-    "discovery:29:verify": "node scripts/phase29-verify-discovery.mjs"
+    "discovery:29:verify": "node scripts/phase29-verify-discovery.mjs",
+    "discovery:31:verify": "node scripts/phase31-verify-discovery.mjs"
   },
   "engines": {
     "node": ">=22"
