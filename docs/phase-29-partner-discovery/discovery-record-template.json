@@ -1,0 +1,27 @@
+{
+  "candidateId": "CAND-001",
+  "status": "NOT_STARTED",
+  "institutionName": "",
+  "authoritativeReference": "",
+  "geography": "",
+  "interviewDate": "",
+  "participantsAndRoles": [],
+  "currentSystems": {
+    "sis": "",
+    "identityProvider": "",
+    "availableInterfaces": ""
+  },
+  "operationalProblem": "",
+  "problemImpact": "",
+  "sponsorEmail": "",
+  "sponsorRole": "",
+  "technicalContactEmail": "",
+  "dataOwner": "",
+  "integrationFeasible": false,
+  "governanceIdentified": false,
+  "pilotInterestConfirmed": false,
+  "nextDecision": "",
+  "declined": false,
+  "disqualified": false,
+  "evidenceReferences": []
+}
