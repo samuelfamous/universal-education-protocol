@@ -15,7 +15,8 @@ test("Phase 18.2 protected-write inventory: HTTP surface exposes only expected w
     "/api/v1/events",
     "/api/v1/authority/signing-keys",
     "/api/v1/authority/governance-envelopes",
-    "/api/v1/records/exchanges"
+    "/api/v1/records/exchanges",
+      "/api/v1/records/reconciliation/cases"
   ]);
 });
 

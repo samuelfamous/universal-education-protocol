@@ -117,6 +117,26 @@ async function readJsonBody(request, maxBytes, bodyTimeoutMs) {
   return { ok: true, value };
 }
 
+const RECONCILIATION_CASES_BASE_PATH = "/api/v1/records/reconciliation/cases";
+function parseReconciliationPath(pathname) {
+  if (pathname === RECONCILIATION_CASES_BASE_PATH) return { kind: "collection" };
+  const prefix = `${RECONCILIATION_CASES_BASE_PATH}/`;
+  if (!pathname.startsWith(prefix)) return null;
+  const parts = pathname.slice(prefix.length).split("/").filter(Boolean);
+  if (parts.length === 1) return { kind: "case", caseId: decodeURIComponent(parts[0]) };
+  if (parts.length === 2 && parts[1] === "history") return { kind: "history", caseId: decodeURIComponent(parts[0]) };
+  if (parts.length === 2 && parts[1] === "decisions") return { kind: "decisions", caseId: decodeURIComponent(parts[0]) };
+  return null;
+}
+function sendReconciliationResult(response, result, requestId, method, draining, successStatus = 200) {
+  if (result && typeof result === "object" && result.status === "executed") { sendJson(response, successStatus, { status: "executed", data: result.data ?? null }, requestId, method, {}, draining); return; }
+  if (result && typeof result === "object" && result.status === "denied") { sendJson(response, 403, { status: "error", error: { code: "records_reconciliation_forbidden", message: "Records reconciliation operation is not authorized" } }, requestId, method, {}, draining); return; }
+  if (result && typeof result === "object" && result.status === "not_found") { sendJson(response, 404, { status: "error", error: { code: "records_reconciliation_not_found", message: "Reconciliation case was not found" } }, requestId, method, {}, draining); return; }
+  if (result && typeof result === "object" && result.status === "conflict") { sendJson(response, 409, { status: "error", error: { code: "records_reconciliation_conflict", message: "Reconciliation state or authority revision conflict" } }, requestId, method, {}, draining); return; }
+  if (result && typeof result === "object" && result.status === "invalid") { sendJson(response, 400, { status: "error", error: { code: "invalid_reconciliation_request", message: "Reconciliation request payload or parameters are invalid" } }, requestId, method, {}, draining); return; }
+  sendJson(response, 503, { status: "error", error: { code: "records_reconciliation_unavailable", message: "Records reconciliation service is unavailable" } }, requestId, method, {}, draining);
+}
+
 export function createHttpApplication({
   config,
   readinessCheck,
@@ -124,6 +144,7 @@ export function createHttpApplication({
   manageSigningKey,
   recordGovernanceEnvelope,
   manageRecordsExchange,
+  manageRecordsReconciliation,
   authenticateRequest,
   isDraining = () => false,
   operationalMonitor = null,
@@ -148,7 +169,10 @@ export function createHttpApplication({
   if (manageRecordsExchange !== undefined && typeof manageRecordsExchange !== "function") {
     throw new TypeError("manageRecordsExchange must be a function when provided");
   }
-  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function" || typeof manageRecordsExchange === "function") && typeof authenticateRequest !== "function") {
+  if (manageRecordsReconciliation !== undefined && typeof manageRecordsReconciliation !== "function") {
+    throw new TypeError("manageRecordsReconciliation must be a function when provided");
+  }
+  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function" || typeof manageRecordsExchange === "function" || typeof manageRecordsReconciliation === "function") && typeof authenticateRequest !== "function") {
     throw new TypeError("authenticateRequest is required when protected endpoints are configured");
   }
   if (authenticateRequest !== undefined && typeof authenticateRequest !== "function") {
@@ -522,6 +546,42 @@ export function createHttpApplication({
         return;
       }
 
+      const reconRoute = parseReconciliationPath(requestUrl.pathname);
+      if (reconRoute !== null) {
+        const draining = isDraining() === true;
+        if (typeof manageRecordsReconciliation !== "function") { request.resume(); sendJson(response, 503, { status: "error", error: { code: "records_reconciliation_unavailable", message: "Records reconciliation service is not configured" } }, requestId, request.method, {}, draining); return; }
+        let authentication; try { authentication = await authenticateRequest(request); } catch { authentication = { status: "unavailable" }; }
+        if (authentication?.status === "unauthenticated") { request.resume(); sendJson(response, 401, { status: "error", error: { code: "authentication_required", message: "A valid bearer token is required" } }, requestId, request.method, { "www-authenticate": `Bearer realm="uep-api"` }, draining); return; }
+        if (authentication?.status !== "authenticated" || !isVerifiedPrincipal(authentication.principal)) { request.resume(); sendJson(response, 503, { status: "error", error: { code: "authentication_unavailable", message: "Request authentication could not be verified" } }, requestId, request.method, {}, draining); return; }
+        let command; let successStatus = 200;
+        if (reconRoute.kind === "collection") {
+          if (request.method !== "POST") { request.resume(); sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, draining); return; }
+          const parsed = await readJsonBody(request, maxBytes, bodyTimeoutMs);
+          if (!parsed.ok) { sendJson(response, parsed.statusCode, { status: "error", error: { code: parsed.code, message: parsed.message } }, requestId, request.method, {}, draining); return; }
+          const candidate = parsed.value.candidate ?? parsed.value;
+          const expectedAuthorityRevision = parsed.value.expectedAuthorityRevision ?? parsed.value.expected_authority_revision;
+          command = { operation: "evaluate", payload: { candidate, expectedAuthorityRevision } };
+          successStatus = 201;
+        } else if (reconRoute.kind === "case" || reconRoute.kind === "history") {
+          if (request.method !== "GET") { request.resume(); sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, draining); return; }
+          const tenantId = requestUrl.searchParams.get("tenantId") ?? requestUrl.searchParams.get("tenant_id") ?? "";
+          const institutionId = requestUrl.searchParams.get("institutionId") ?? requestUrl.searchParams.get("institution_id") ?? "";
+          if (!tenantId || !institutionId || !reconRoute.caseId) { sendJson(response, 400, { status: "error", error: { code: "invalid_query_parameters", message: "tenantId and institutionId query parameters are required" } }, requestId, request.method, {}, draining); return; }
+          command = { operation: "inspect", payload: { tenantId, institutionId, caseId: reconRoute.caseId } };
+        } else if (reconRoute.kind === "decisions") {
+          if (request.method !== "POST") { request.resume(); sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, draining); return; }
+          const parsed = await readJsonBody(request, maxBytes, bodyTimeoutMs);
+          if (!parsed.ok) { sendJson(response, parsed.statusCode, { status: "error", error: { code: parsed.code, message: parsed.message } }, requestId, request.method, {}, draining); return; }
+          const baseResolution = parsed.value.resolution ?? parsed.value;
+          const expectedAuthorityRevision = parsed.value.expectedAuthorityRevision ?? parsed.value.expected_authority_revision;
+          command = { operation: "resolve", payload: { resolution: { ...baseResolution, caseId: reconRoute.caseId }, expectedAuthorityRevision } };
+        }
+        let result; try { result = await manageRecordsReconciliation({ command, requestId, authenticatedPrincipal: authentication.principal }); } catch { result = null; }
+        if (result?.status === "executed" && reconRoute.kind === "case") { sendJson(response, 200, { status: "executed", data: { reconciliationCase: result.data?.reconciliationCase ?? null } }, requestId, request.method, {}, draining); return; }
+        if (result?.status === "executed" && reconRoute.kind === "history") { sendJson(response, 200, { status: "executed", data: { caseId: reconRoute.caseId, evidence: result.data?.evidence ?? [], decisions: result.data?.decisions ?? [] } }, requestId, request.method, {}, draining); return; }
+        sendReconciliationResult(response, result, requestId, request.method, draining, successStatus);
+        return;
+      }
       if (requestUrl.pathname === RECORDS_EXCHANGE_PATH) {
         if (request.method !== "POST" && request.method !== "GET") {
           sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, isDraining() === true);

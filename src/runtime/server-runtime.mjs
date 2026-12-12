@@ -585,6 +585,16 @@ export function createServerRuntime({
                   return composedApplication.manageRecordsExchange(input);
                 }
               }
+            : {}),
+          ...(typeof composedApplication?.manageRecordsReconciliation === 'function' || compositionConfigured
+            ? {
+                manageRecordsReconciliation: async (input) => {
+                  if (composedApplication === null || typeof composedApplication.manageRecordsReconciliation !== 'function') {
+                    return Object.freeze({ status: 'unavailable', reason: 'application_not_composed' });
+                  }
+                  return composedApplication.manageRecordsReconciliation(input);
+                }
+              }
             : {})
         }
       : {})

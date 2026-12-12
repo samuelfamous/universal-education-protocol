@@ -18,6 +18,8 @@ import {
 import { createSigningKeyLifecycleService } from "../security/signing-key-lifecycle-service.mjs";
 import { createGovernanceEnvelopeAuthoringService } from "../security/governance-envelope-authoring-service.mjs";
 import { createAuthorizedRecordsExchangeService } from "../records/records-exchange-service.mjs";
+import { createAuthorizedRecordsReconciliationService } from "../records/records-reconciliation-service.mjs";
+import { ReconciliationBoundaryError, ReconciliationConflictError, ReconciliationNotFoundError, ReconciliationValidationError } from "../records/records-reconciliation.mjs";
 import {
   PROVENANCE_KIND,
   assertProductionProvenance,
@@ -115,6 +117,7 @@ export function createApplicationComposition({
   policyAuthorityRepository,
   keyLifecycleRepository = null,
   recordsExchangeRepository = null,
+  recordsReconciliationRepository = null,
   verifyGovernanceBootstrap = null,
   policyAuthorityOptions,
   policyInformationProviders,
@@ -617,6 +620,7 @@ export function createApplicationComposition({
 
 
   let recordsExchangeService = null;
+  let recordsReconciliationService = null;
   if (recordsExchangeRepository !== null) {
     assertNotTestFixture(recordsExchangeRepository, "recordsExchangeRepository");
     recordsExchangeService = createAuthorizedRecordsExchangeService({
@@ -700,6 +704,102 @@ export function createApplicationComposition({
     }
   }
 
+  if (recordsReconciliationRepository !== null) {
+    assertNotTestFixture(recordsReconciliationRepository, "recordsReconciliationRepository");
+    recordsReconciliationService = createAuthorizedRecordsReconciliationService({
+      repository: recordsReconciliationRepository,
+      resolveTrustedContext: resolveTrustedContextForOperation,
+      evaluatePolicy: ({ trustedContext, operationContext, occurredAt }) =>
+        evaluatePolicyForOperation({
+          trustedContext,
+          operationContext,
+          occurredAt,
+          purpose: "records_reconciliation",
+          enforcementContext: "records_reconciliation_workflow",
+          domainLabel: "Records reconciliation"
+        }),
+      enforceDecision: enforceDecisionForOperation,
+      resolveTenantAuthorityRevision: resolveAuthorityRevision,
+      ...(distributedConsistency !== null ? { distributedConsistency } : {}),
+      trustedClock: getTrustedIsoTimestamp
+    });
+  }
+
+  async function manageRecordsReconciliation({ command, authenticatedPrincipal } = {}) {
+    if (recordsReconciliationService === null) {
+      return Object.freeze({ status: "unavailable", reason: "records_reconciliation_unconfigured" });
+    }
+    if (
+      !command ||
+      typeof command !== "object" ||
+      typeof command.operation !== "string" ||
+      !command.payload ||
+      typeof command.payload !== "object"
+    ) {
+      return Object.freeze({ status: "invalid", reason: "invalid_records_reconciliation_command" });
+    }
+    if (
+      !authenticatedPrincipal ||
+      authenticatedPrincipal.verified !== true ||
+      typeof authenticatedPrincipal.issuer !== "string" ||
+      typeof authenticatedPrincipal.subject !== "string"
+    ) {
+      return Object.freeze({ status: "unavailable", reason: "authenticated_principal_unavailable" });
+    }
+    try {
+      const actorRecord = await identityAuthorityRepository.resolveActorByExternalIdentity({
+        issuer: authenticatedPrincipal.issuer,
+        subject: authenticatedPrincipal.subject
+      });
+      if (!actorRecord || typeof actorRecord.actor_ref !== "string") {
+        return Object.freeze({ status: "denied", reason: "actor_unresolved" });
+      }
+      const authenticatedIdentity = Object.freeze({
+        verified: true,
+        issuer: authenticatedPrincipal.issuer,
+        subject: authenticatedPrincipal.subject,
+        actor_ref: actorRecord.actor_ref
+      });
+      const input = { ...command.payload, authenticatedIdentity };
+      let data;
+      switch (command.operation) {
+        case "evaluate":
+          data = await recordsReconciliationService.evaluateCandidate(input);
+          break;
+        case "inspect":
+          data = await recordsReconciliationService.inspectReconciliationCase(input);
+          break;
+        case "resolve":
+          data = await recordsReconciliationService.resolveReconciliationCase(input);
+          break;
+        default:
+          return Object.freeze({ status: "invalid", reason: "unsupported_records_reconciliation_operation" });
+      }
+      return Object.freeze({ status: "executed", data });
+    } catch (error) {
+      if (/stale or invalid tenant authority revision/i.test(String(error?.message ?? ""))) {
+        return Object.freeze({ status: "conflict", reason: "stale_authority_revision" });
+      }
+      if (
+        error?.code === "POLICY_DENIED" ||
+        /denied by policy enforcement/i.test(String(error?.message ?? "")) ||
+        error instanceof ReconciliationBoundaryError
+      ) {
+        return Object.freeze({ status: "denied", reason: "policy_denied" });
+      }
+      if (error instanceof ReconciliationNotFoundError || error?.statusCode === 404) {
+        return Object.freeze({ status: "not_found", reason: "reconciliation_case_not_found" });
+      }
+      if (error instanceof ReconciliationConflictError || error?.statusCode === 409) {
+        return Object.freeze({ status: "conflict", reason: "reconciliation_conflict" });
+      }
+      if (error instanceof ReconciliationValidationError || error?.statusCode === 400) {
+        return Object.freeze({ status: "invalid", reason: "reconciliation_validation_error" });
+      }
+      return Object.freeze({ status: "unavailable", reason: "records_reconciliation_operation_failed" });
+    }
+  }
+
   async function recordGovernanceEnvelope({ command, authenticatedPrincipal } = {}) {
     if (governanceEnvelopeAuthoringService === null) {
       return Object.freeze({ status: "unavailable", reason: "governance_envelope_unconfigured" });
@@ -753,6 +853,7 @@ export function createApplicationComposition({
       ...(signingKeyLifecycleService !== null ? { manageSigningKey } : {}),
       ...(governanceEnvelopeAuthoringService !== null ? { recordGovernanceEnvelope } : {}),
       ...(recordsExchangeService !== null ? { manageRecordsExchange } : {}),
+      ...(recordsReconciliationService !== null ? { manageRecordsReconciliation } : {}),
       getAuthorizationStatus
     }),
     {

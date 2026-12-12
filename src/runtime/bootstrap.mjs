@@ -65,6 +65,7 @@ export function createRuntimeBootstrap({
   manageSigningKey,
   recordGovernanceEnvelope,
   manageRecordsExchange,
+  manageRecordsReconciliation,
   serverFactory = createHttpServer,
   databaseLifecycle = null,
   lifecycle = null,
@@ -132,6 +133,7 @@ export function createRuntimeBootstrap({
     manageSigningKey,
     recordGovernanceEnvelope,
     manageRecordsExchange,
+    manageRecordsReconciliation,
     authenticateRequest,
     operationalMonitor
   });
