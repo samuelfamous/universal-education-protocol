@@ -50,4 +50,9 @@ test("Phase 18.2 protected-write inventory: every SQLite write repository method
   );
   assert.match(ledgerRepoSource, /appendFencedSubmission/);
   assert.match(ledgerRepoSource, /appendDispositionTransition/);
+
+  const reconRepoSource = fs.readFileSync("src/records/sqlite-records-reconciliation-repository.mjs", "utf8");
+  assert.equal(reconRepoSource.includes("db.exec(\"BEGIN IMMEDIATE;\")"), true, "sqlite-records-reconciliation-repository.mjs must use BEGIN IMMEDIATE");
+  const reconFenceCount = reconRepoSource.split("assertCurrentTenantAuthorityRevision(").length - 1;
+  assert.equal(reconFenceCount, 3, "Both write methods in sqlite-records-reconciliation-repository.mjs must call assertCurrentTenantAuthorityRevision");
 });

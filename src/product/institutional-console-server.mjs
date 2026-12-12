@@ -29,6 +29,7 @@ function sendJson(res, status, body) {
 
 export function createInstitutionalConsoleServer({
   service = new RecordsExchangeService(),
+  reconciliationService = null,
   resolveActorFromToken,
 } = {}) {
   if (typeof resolveActorFromToken !== "function") {
@@ -84,6 +85,65 @@ export function createInstitutionalConsoleServer({
           return sendJson(res, 200, service.resolveException({ actor, tenantId: body.tenantId || actor.tenantId, ...body }));
         }
 
+        if (path === "/api/console/reconciliation/cases" || path.startsWith("/api/console/reconciliation/cases/")) {
+          if (!reconciliationService) {
+            return sendJson(res, 503, { error: "RECONCILIATION_SERVICE_UNAVAILABLE" });
+          }
+          const authenticatedIdentity = {
+            verified: true,
+            issuer: actor.issuer || "https://idp.institutional.example",
+            subject: actor.subject || actor.actorId,
+            actor_ref: actor.actorRef || actor.actorId,
+            actor_type: actor.actorType || "person",
+            tenant_id: actor.tenantId
+          };
+          const suffix = path.slice("/api/console/reconciliation/cases".length);
+          if (req.method === "POST" && suffix === "") {
+            const evaluated = await reconciliationService.evaluateCandidate({
+              authenticatedIdentity,
+              candidate: { tenantId: actor.tenantId, ...(body.candidate ?? body) },
+              expectedAuthorityRevision: body.expectedAuthorityRevision
+            });
+            return sendJson(res, 201, evaluated);
+          }
+          const parts = suffix.split("/").filter(Boolean);
+          if (parts.length === 1 && req.method === "GET") {
+            const inspected = await reconciliationService.inspectReconciliationCase({
+              authenticatedIdentity,
+              tenantId: url.searchParams.get("tenantId") || actor.tenantId,
+              institutionId: url.searchParams.get("institutionId") || actor.institutionId,
+              caseId: decodeURIComponent(parts[0])
+            });
+            return sendJson(res, 200, { reconciliationCase: inspected.reconciliationCase });
+          }
+          if (parts.length === 2 && parts[1] === "history" && req.method === "GET") {
+            const inspected = await reconciliationService.inspectReconciliationCase({
+              authenticatedIdentity,
+              tenantId: url.searchParams.get("tenantId") || actor.tenantId,
+              institutionId: url.searchParams.get("institutionId") || actor.institutionId,
+              caseId: decodeURIComponent(parts[0])
+            });
+            return sendJson(res, 200, {
+              caseId: decodeURIComponent(parts[0]),
+              evidence: inspected.evidence,
+              decisions: inspected.decisions
+            });
+          }
+          if (parts.length === 2 && parts[1] === "decisions" && req.method === "POST") {
+            const resolved = await reconciliationService.resolveReconciliationCase({
+              authenticatedIdentity,
+              resolution: {
+                tenantId: actor.tenantId,
+                reviewingInstitutionId: actor.institutionId,
+                ...(body.resolution ?? body),
+                caseId: decodeURIComponent(parts[0])
+              },
+              expectedAuthorityRevision: body.expectedAuthorityRevision
+            });
+            return sendJson(res, 200, resolved);
+          }
+        }
+
         return sendJson(res, 404, { error: "NOT_FOUND" });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "UNKNOWN_ERROR";
@@ -93,8 +153,16 @@ export function createInstitutionalConsoleServer({
           msg.includes("SELF_APPROVAL_FORBIDDEN") ||
           msg.includes("RECIPIENT_AUTHORITY_REQUIRED") ||
           msg.includes("ISSUER_SCOPE_MISMATCH") ||
-          msg.includes("GOVERNANCE_BOUNDARY_VIOLATION");
-        return sendJson(res, isForbidden ? 403 : 400, { error: msg });
+          msg.includes("GOVERNANCE_BOUNDARY_VIOLATION") ||
+          err?.code === "POLICY_DENIED" ||
+          /denied by policy enforcement/i.test(msg) ||
+          err?.name === "ReconciliationBoundaryError";
+        const isConflict =
+          err?.name === "ReconciliationConflictError" ||
+          /stale or invalid tenant authority revision/i.test(msg);
+        const isNotFound = err?.name === "ReconciliationNotFoundError";
+        const status = isForbidden ? 403 : isNotFound ? 404 : isConflict ? 409 : 400;
+        return sendJson(res, status, { error: msg });
       }
     }
 
