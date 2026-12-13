@@ -68,6 +68,18 @@ function initSchema(db) {
       PRIMARY KEY (tenant_id, institution_id, thread_id, note_seq)
     );
 
+    CREATE TRIGGER IF NOT EXISTS trg_fee_receipts_no_update
+    BEFORE UPDATE ON fee_receipts
+    BEGIN
+      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: fee_receipts are immutable once recorded.");
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_fee_receipts_no_delete
+    BEFORE DELETE ON fee_receipts
+    BEGIN
+      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: fee_receipts cannot be deleted.");
+    END;
+
     CREATE TABLE IF NOT EXISTS compliance_reports (
       tenant_id TEXT NOT NULL,
       institution_id TEXT NOT NULL,
@@ -132,6 +144,9 @@ export function createWave2AcademicFinanceCollabSlice({
       assertNonEmptyString(observation?.learner_ref, "observation.learner_ref");
       if (typeof observation?.safety_cleared !== "boolean") {
         throw new Error("INVALID_FIELD: observation.safety_cleared must be a boolean.");
+      }
+      if (observation.bench_competency_recorded === true && observation.safety_cleared !== true) {
+        throw new Error("LAB_SAFETY_CLEARANCE_REQUIRED: Cannot record bench competency without safety_cleared = true.");
       }
 
       const observationId =
@@ -271,7 +286,7 @@ export function createWave2AcademicFinanceCollabSlice({
 
       const now = new Date().toISOString();
       db.prepare(`
-        INSERT OR REPLACE INTO fee_receipts (
+        INSERT INTO fee_receipts (
           tenant_id, institution_id, receipt_ref, learner_ref, amount_minor,
           currency, authoritative_acceptance, recorded_by, recorded_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -361,7 +376,7 @@ export function createWave2AcademicFinanceCollabSlice({
 
       const now = new Date().toISOString();
       db.prepare(`
-        INSERT OR REPLACE INTO collaboration_notes (
+        INSERT INTO collaboration_notes (
           tenant_id, institution_id, thread_id, note_seq, contributor_ref,
           summary, authoritative_acceptance, recorded_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)

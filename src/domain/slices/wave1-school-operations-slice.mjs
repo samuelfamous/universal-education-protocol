@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
+export const MAX_LOW_DATA_MANIFEST_BYTES = 4096;
+
 function assertNonEmptyString(val, fieldName) {
   if (typeof val !== "string" || val.trim().length === 0) {
     throw new Error(`INVALID_FIELD: ${fieldName} must be a non-empty string.`);
@@ -58,6 +60,20 @@ function initSchema(db) {
       PRIMARY KEY (tenant_id, institution_id, task_id)
     );
 
+    CREATE TABLE IF NOT EXISTS operations_inventory (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      asset_id TEXT NOT NULL,
+      facility_ref TEXT NOT NULL,
+      asset_category TEXT NOT NULL,
+      quantity INTEGER NOT NULL,
+      condition_status TEXT NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, asset_id)
+    );
+
     CREATE TABLE IF NOT EXISTS family_notices (
       tenant_id TEXT NOT NULL,
       institution_id TEXT NOT NULL,
@@ -66,6 +82,8 @@ function initSchema(db) {
       guardian_ref TEXT NOT NULL,
       topic TEXT NOT NULL,
       message_summary TEXT NOT NULL,
+      delivery_recorded INTEGER NOT NULL DEFAULT 1,
+      underlying_action_completed INTEGER NOT NULL DEFAULT 0,
       authoritative_acceptance INTEGER NOT NULL,
       recorded_by TEXT NOT NULL,
       recorded_at TEXT NOT NULL,
@@ -80,6 +98,7 @@ function initSchema(db) {
       guardian_ref TEXT NOT NULL,
       consent_scope TEXT NOT NULL,
       consent_status TEXT NOT NULL,
+      supersedes_consent_id TEXT,
       authoritative_acceptance INTEGER NOT NULL,
       recorded_by TEXT NOT NULL,
       recorded_at TEXT NOT NULL,
@@ -152,6 +171,10 @@ export function createWave1SchoolOperationsSlice({
       assertNonEmptyString(bundle?.content_digest, "bundle.content_digest");
       const title = typeof bundle.title === "string" && bundle.title.trim() ? bundle.title.trim() : bundle.bundle_id;
       const sizeBytes = Number.isFinite(Number(bundle.size_bytes)) ? Number(bundle.size_bytes) : 1024;
+      const manifestBytes = Buffer.byteLength(JSON.stringify(bundle), "utf8");
+      if (manifestBytes > MAX_LOW_DATA_MANIFEST_BYTES) {
+        throw new Error(`LOW_DATA_MANIFEST_EXCEEDED: Bundle manifest (${manifestBytes}B) exceeds 4096B low-data limit.`);
+      }
 
       await authorize({
         domainId: "resources_and_content",
@@ -160,6 +183,14 @@ export function createWave1SchoolOperationsSlice({
         context,
         mode,
       });
+
+      const existing = db.prepare(`
+        SELECT bundle_id FROM content_bundles
+        WHERE tenant_id = ? AND institution_id = ? AND bundle_id = ?
+      `).get(context.tenant_id, context.institution_id, bundle.bundle_id);
+      if (existing) {
+        throw new Error(`CONFLICT_ALREADY_EXISTS: Content bundle ${bundle.bundle_id} already exists.`);
+      }
 
       const offlineMeta = await maybeQueueOffline({
         domainId: "resources_and_content",
@@ -178,7 +209,7 @@ export function createWave1SchoolOperationsSlice({
       });
 
       db.prepare(`
-        INSERT OR REPLACE INTO content_bundles (
+        INSERT INTO content_bundles (
           tenant_id, institution_id, bundle_id, subject_code, title,
           content_digest, manifest_digest, size_bytes, authoritative_acceptance,
           recorded_by, recorded_at
@@ -219,10 +250,29 @@ export function createWave1SchoolOperationsSlice({
         WHERE tenant_id = ? AND institution_id = ? AND bundle_id = ?
       `).get(tenantId, institutionId, bundleId);
       if (!row) return null;
+      const expectedManifest = computeManifestDigest({
+        tenant_id: row.tenant_id,
+        institution_id: row.institution_id,
+        bundle_id: row.bundle_id,
+        content_digest: row.content_digest,
+        size_bytes: row.size_bytes,
+      });
       return Object.freeze({
         ...row,
+        manifest_verified: expectedManifest === row.manifest_digest,
         authoritative_acceptance: Boolean(row.authoritative_acceptance),
       });
+    },
+
+    listContentBundles({ tenantId, institutionId, subjectCode = null }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      const rows = subjectCode
+        ? db.prepare(`SELECT * FROM content_bundles WHERE tenant_id = ? AND institution_id = ? AND subject_code = ? ORDER BY recorded_at ASC, bundle_id ASC`).all(tenantId, institutionId, subjectCode)
+        : db.prepare(`SELECT * FROM content_bundles WHERE tenant_id = ? AND institution_id = ? ORDER BY recorded_at ASC, bundle_id ASC`).all(tenantId, institutionId);
+      return Object.freeze(
+        rows.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
+      );
     },
 
     async recordOperationsTask({ context, task, mode = "ONLINE" }) {
@@ -299,6 +349,77 @@ export function createWave1SchoolOperationsSlice({
       );
     },
 
+    async recordInventoryAsset({ context, asset, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(asset?.asset_id, "asset.asset_id");
+      assertNonEmptyString(asset?.facility_ref, "asset.facility_ref");
+      assertNonEmptyString(asset?.asset_category, "asset.asset_category");
+      assertNonEmptyString(asset?.condition_status, "asset.condition_status");
+      const quantity = Number(asset.quantity);
+      if (!Number.isInteger(quantity) || quantity < 0) {
+        throw new Error("INVALID_FIELD: asset.quantity must be a non-negative integer.");
+      }
+
+      await authorize({
+        domainId: "institutional_operations",
+        action: "operations.record_inventory_asset",
+        resourceRef: `facility:${asset.facility_ref}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "institutional_operations",
+        action: "operations.record_inventory_asset",
+        payload: asset,
+        mode,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT OR REPLACE INTO operations_inventory (
+          tenant_id, institution_id, asset_id, facility_ref, asset_category,
+          quantity, condition_status, authoritative_acceptance, recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        asset.asset_id,
+        asset.facility_ref,
+        asset.asset_category,
+        quantity,
+        asset.condition_status,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        context.actor_ref,
+        now
+      );
+
+      return Object.freeze({
+        asset_id: asset.asset_id,
+        facility_ref: asset.facility_ref,
+        asset_category: asset.asset_category,
+        quantity,
+        condition_status: asset.condition_status,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        recorded_at: now,
+      });
+    },
+
+    listInventoryAssets({ tenantId, institutionId, facilityRef }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(facilityRef, "facilityRef");
+      const rows = db.prepare(`
+        SELECT * FROM operations_inventory
+        WHERE tenant_id = ? AND institution_id = ? AND facility_ref = ?
+        ORDER BY recorded_at ASC, asset_id ASC
+      `).all(tenantId, institutionId, facilityRef);
+      return Object.freeze(
+        rows.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
+      );
+    },
+
     async recordFamilyNotice({ context, notice, mode = "ONLINE" }) {
       assertScope(context);
       assertNonEmptyString(notice?.guardian_ref, "notice.guardian_ref");
@@ -315,6 +436,14 @@ export function createWave1SchoolOperationsSlice({
         mode,
       });
 
+      const existing = db.prepare(`
+        SELECT notice_ref FROM family_notices
+        WHERE tenant_id = ? AND institution_id = ? AND notice_ref = ?
+      `).get(context.tenant_id, context.institution_id, notice.notice_ref);
+      if (existing) {
+        throw new Error(`CONFLICT_ALREADY_EXISTS: Family notice ${notice.notice_ref} already exists.`);
+      }
+
       const offlineMeta = await maybeQueueOffline({
         domainId: "family_communication",
         action: "family.record_family_notice",
@@ -324,10 +453,11 @@ export function createWave1SchoolOperationsSlice({
 
       const now = new Date().toISOString();
       db.prepare(`
-        INSERT OR REPLACE INTO family_notices (
+        INSERT INTO family_notices (
           tenant_id, institution_id, notice_ref, learner_ref, guardian_ref,
-          topic, message_summary, authoritative_acceptance, recorded_by, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          topic, message_summary, delivery_recorded, underlying_action_completed,
+          authoritative_acceptance, recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)
       `).run(
         context.tenant_id,
         context.institution_id,
@@ -347,6 +477,8 @@ export function createWave1SchoolOperationsSlice({
         guardian_ref: notice.guardian_ref,
         topic: notice.topic,
         summary,
+        delivery_recorded: true,
+        underlying_action_completed: false,
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
@@ -363,7 +495,14 @@ export function createWave1SchoolOperationsSlice({
         ORDER BY recorded_at ASC, notice_ref ASC
       `).all(tenantId, institutionId, learnerRef);
       return Object.freeze(
-        rows.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
+        rows.map((r) =>
+          Object.freeze({
+            ...r,
+            delivery_recorded: Boolean(r.delivery_recorded),
+            underlying_action_completed: Boolean(r.underlying_action_completed),
+            authoritative_acceptance: Boolean(r.authoritative_acceptance),
+          })
+        )
       );
     },
 
@@ -386,6 +525,14 @@ export function createWave1SchoolOperationsSlice({
         mode,
       });
 
+      const existing = db.prepare(`
+        SELECT consent_id FROM parental_consents
+        WHERE tenant_id = ? AND institution_id = ? AND consent_id = ?
+      `).get(context.tenant_id, context.institution_id, consent.consent_id);
+      if (existing) {
+        throw new Error(`CONFLICT_ALREADY_EXISTS: Parental consent ${consent.consent_id} already exists; create a new record with supersedes_consent_id.`);
+      }
+
       const offlineMeta = await maybeQueueOffline({
         domainId: "family_communication",
         action: "family.record_parental_consent",
@@ -394,11 +541,16 @@ export function createWave1SchoolOperationsSlice({
       });
 
       const now = new Date().toISOString();
+      const supersedesId = typeof consent.supersedes_consent_id === "string" && consent.supersedes_consent_id.trim()
+        ? consent.supersedes_consent_id.trim()
+        : null;
+
       db.prepare(`
-        INSERT OR REPLACE INTO parental_consents (
+        INSERT INTO parental_consents (
           tenant_id, institution_id, consent_id, learner_ref, guardian_ref,
-          consent_scope, consent_status, authoritative_acceptance, recorded_by, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          consent_scope, consent_status, supersedes_consent_id, authoritative_acceptance,
+          recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         context.tenant_id,
         context.institution_id,
@@ -407,6 +559,7 @@ export function createWave1SchoolOperationsSlice({
         consent.guardian_ref,
         consent.consent_scope,
         status,
+        supersedesId,
         offlineMeta.authoritative_acceptance ? 1 : 0,
         context.actor_ref,
         now
@@ -418,6 +571,7 @@ export function createWave1SchoolOperationsSlice({
         guardian_ref: consent.guardian_ref,
         consent_scope: consent.consent_scope,
         consent_status: status,
+        supersedes_consent_id: supersedesId,
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
@@ -469,7 +623,7 @@ export function createWave1SchoolOperationsSlice({
 
       const now = new Date().toISOString();
       db.prepare(`
-        INSERT OR REPLACE INTO caregiver_conferences (
+        INSERT INTO caregiver_conferences (
           tenant_id, institution_id, conference_id, learner_ref, guardian_ref,
           educator_ref, topic, summary, scheduled_at, authoritative_acceptance, recorded_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

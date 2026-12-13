@@ -13,6 +13,60 @@ export const DOMAIN_IMPLEMENTATION_STATUS = Object.freeze({
  * Layer 1: The 15 Canonical Product Domains defining OmniEd's complete architectural scope.
 * Distinguishes product boundaries from executable runtime registrations and granular capabilities.
 */
+export const OMNIED_RECONCILED_LOGICAL_DOMAIN_IDS = Object.freeze([
+  "OM-D01",
+  "OM-D02",
+  "OM-D03",
+  "OM-D04",
+  "OM-D05",
+  "OM-D06",
+  "OM-D07",
+  "OM-D08",
+  "OM-D09",
+  "OM-D10",
+  "OM-D11",
+  "OM-D12",
+  "OM-D13"
+]);
+
+export const OMNIED_RECONCILED_LOGICAL_DOMAINS = Object.freeze([
+  Object.freeze({ logical_domain_id: "OM-D01", title: "Institutional Structure and Governance", runtime_domain_ids: Object.freeze(["identity_and_access", "institution_governance", "analytics_and_reporting"]) }),
+  Object.freeze({ logical_domain_id: "OM-D02", title: "Learning and Curriculum", runtime_domain_ids: Object.freeze(["teaching_and_curriculum", "learning_progress"]) }),
+  Object.freeze({ logical_domain_id: "OM-D03", title: "Teaching and Delivery", runtime_domain_ids: Object.freeze(["teaching_and_curriculum", "classroom_attendance"]) }),
+  Object.freeze({ logical_domain_id: "OM-D04", title: "Assessment and Academic Records", runtime_domain_ids: Object.freeze(["assessment", "learner_records", "credentials_and_certification"]) }),
+  Object.freeze({ logical_domain_id: "OM-D05", title: "Collaboration and Projects", runtime_domain_ids: Object.freeze(["collaboration"]) }),
+  Object.freeze({ logical_domain_id: "OM-D06", title: "Laboratories and Practical Learning", runtime_domain_ids: Object.freeze(["laboratories_and_practical_learning"]) }),
+  Object.freeze({ logical_domain_id: "OM-D07", title: "Intelligence and Personalization", runtime_domain_ids: Object.freeze(["ai_learning_companion"]) }),
+  Object.freeze({ logical_domain_id: "OM-D08", title: "Family Experience", runtime_domain_ids: Object.freeze(["family_communication"]) }),
+  Object.freeze({ logical_domain_id: "OM-D09", title: "Communication and Community", runtime_domain_ids: Object.freeze(["family_communication"]) }),
+  Object.freeze({ logical_domain_id: "OM-D10", title: "Institutional Operations and Safeguarding", runtime_domain_ids: Object.freeze(["institutional_operations", "child_safeguarding"]) }),
+  Object.freeze({ logical_domain_id: "OM-D11", title: "Finance and Institutional Commerce", runtime_domain_ids: Object.freeze(["finance_and_bursary"]) }),
+  Object.freeze({ logical_domain_id: "OM-D12", title: "Educational Resources and Content", runtime_domain_ids: Object.freeze(["resources_and_content"]) }),
+  Object.freeze({ logical_domain_id: "OM-D13", title: "Integration and Extension Ecosystem", runtime_domain_ids: Object.freeze(["integration_and_marketplace"]) })
+]);
+
+export const RUNTIME_TO_LOGICAL_DOMAIN_MAP = Object.freeze({
+  security_and_trust: "CROSS_CUTTING_SECURITY_AND_TRUST",
+  identity_and_access: "OM-D01",
+  institution_governance: "OM-D01",
+  analytics_and_reporting: "OM-D01",
+  teaching_and_curriculum: "OM-D02",
+  learning_progress: "OM-D02",
+  classroom_attendance: "OM-D03",
+  assessment: "OM-D04",
+  learner_records: "OM-D04",
+  credentials_and_certification: "OM-D04",
+  collaboration: "OM-D05",
+  laboratories_and_practical_learning: "OM-D06",
+  ai_learning_companion: "OM-D07",
+  family_communication: "OM-D08",
+  institutional_operations: "OM-D10",
+  child_safeguarding: "OM-D10",
+  finance_and_bursary: "OM-D11",
+  resources_and_content: "OM-D12",
+  integration_and_marketplace: "OM-D13"
+});
+
 export const OMNIED_CANONICAL_PRODUCT_DOMAIN_IDS = Object.freeze([
 "identity_and_access",
 "institution_governance",
@@ -84,7 +138,7 @@ Object.freeze({
 canonical_domain_id: "laboratories_and_practical_learning",
 title: "Laboratories and Practical Learning",
 scope_summary: "Science/technical lab bookings, safety clearance checklists, practical experiments, and bench competency observations.",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 assigned_runtime_domain_ids: Object.freeze(["laboratories_and_practical_learning"]),
 assigned_capabilities: Object.freeze(["lab_session_scheduling", "practical_safety_clearance", "bench_observation_recording"])
 }),
@@ -92,7 +146,7 @@ Object.freeze({
 canonical_domain_id: "resources_and_content",
 title: "Resources and Content",
 scope_summary: "Offline-first OER bundles, textbooks, syllabus media packages, and content provenance manifests.",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 assigned_runtime_domain_ids: Object.freeze(["resources_and_content"]),
 assigned_capabilities: Object.freeze(["offline_content_bundle_packaging", "resource_catalog_indexing", "content_provenance_verification"])
 }),
@@ -116,7 +170,7 @@ Object.freeze({
 canonical_domain_id: "ai_learning_and_teaching_companion",
 title: "AI Learning and Teaching Companion",
 scope_summary: "Policy-bounded AI study guidance, rubric drafting, and teacher assistance with child-safeguarding guardrails.",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 assigned_runtime_domain_ids: Object.freeze(["ai_learning_companion"]),
 assigned_capabilities: Object.freeze(["guardrailed_tutoring_sessions", "educator_rubric_drafting", "ai_guardrail_audit_logging"])
 }),
@@ -132,7 +186,7 @@ Object.freeze({
 canonical_domain_id: "finance_and_bursary",
 title: "Finance and Bursary",
 scope_summary: "Tuition schedules, scholarship/bursary allocations, and auditable fee payment receipts.",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 assigned_runtime_domain_ids: Object.freeze(["finance_and_bursary"]),
 assigned_capabilities: Object.freeze(["tuition_and_bursary_accounting", "fee_receipt_recording"])
 }),
@@ -140,7 +194,7 @@ Object.freeze({
 canonical_domain_id: "integration_and_marketplace",
 title: "Integration and Marketplace",
 scope_summary: "Contract-bound third-party edtech connectors, SIS/LMS adapters, and vetted institutional app integrations.",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 assigned_runtime_domain_ids: Object.freeze(["integration_and_marketplace"]),
 assigned_capabilities: Object.freeze(["partner_connector_registration", "scoped_external_data_exchange"])
 }),
@@ -458,7 +512,7 @@ critical: false
 {
 domain_id: "laboratories_and_practical_learning",
 canonical_domain_id: "laboratories_and_practical_learning",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 title: "Laboratories & Practical Learning Contract Module",
 responsibility: "Manages practical lab sessions, safety clearance checks, and bench observation records.",
 dependencies: { domains: ["learner_records", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
@@ -481,7 +535,7 @@ critical: false
 {
 domain_id: "resources_and_content",
 canonical_domain_id: "resources_and_content",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 title: "Resources & Offline Content Contract Module",
 responsibility: "Manages OER packages, offline syllabus bundles, and verified educational resource manifests.",
 dependencies: { domains: ["institution_governance", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
@@ -550,7 +604,7 @@ critical: false
 {
 domain_id: "ai_learning_companion",
 canonical_domain_id: "ai_learning_and_teaching_companion",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 title: "AI Learning & Teaching Companion Contract Module",
 responsibility: "Provides policy-bounded tutoring hints, rubric drafts, and study explanations with full safeguarding audit logs.",
 dependencies: { domains: ["identity_and_access", "teaching_and_curriculum", "learning_progress", "child_safeguarding"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
@@ -596,7 +650,7 @@ critical: false
 {
 domain_id: "finance_and_bursary",
 canonical_domain_id: "finance_and_bursary",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 title: "Finance & Bursary Contract Module",
 responsibility: "Records fee assessments, bursary awards, and offline/online payment receipts.",
 dependencies: { domains: ["identity_and_access", "learner_records", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
@@ -642,7 +696,7 @@ critical: false
 {
 domain_id: "integration_and_marketplace",
 canonical_domain_id: "integration_and_marketplace",
-implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CONTRACT_DEFINED,
+implementation_status: DOMAIN_IMPLEMENTATION_STATUS.CORE_IMPLEMENTED,
 title: "Integration & Marketplace Contract Module",
 responsibility: "Governs external SIS/LMS connectors and vetted third-party educational app integrations.",
 dependencies: { domains: ["security_and_trust", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
@@ -707,8 +761,13 @@ return Object.freeze(runtimeRegistrations.slice());
 }
 
 function getDomain(domainId) {
-return runtimeById.get(domainId) ?? null;
-}
+    const mod = runtimeById.get(domainId);
+    if (!mod) return null;
+    return Object.freeze({
+      ...mod,
+      logical_domain_id: RUNTIME_TO_LOGICAL_DOMAIN_MAP[mod.domain_id] ?? "OM-D01",
+    });
+  }
 
 function listRuntimeDomainsForCanonical(canonicalDomainId) {
 return Object.freeze(
@@ -727,7 +786,23 @@ registered.push(platform.registerDomain(entry.contract));
 return Object.freeze(registered);
 }
 
-return Object.freeze({
+const logicalById = new Map(OMNIED_RECONCILED_LOGICAL_DOMAINS.map((l) => [l.logical_domain_id, l]));
+  function listLogicalDomains() {
+    return OMNIED_RECONCILED_LOGICAL_DOMAINS;
+  }
+  function getLogicalDomain(logicalDomainId) {
+    return logicalById.get(logicalDomainId) ?? null;
+  }
+  function listRuntimeDomainsForLogicalDomain(logicalDomainId) {
+    const entry = logicalById.get(logicalDomainId);
+    if (!entry) return Object.freeze([]);
+    return Object.freeze(entry.runtime_domain_ids.map((id) => getDomain(id)).filter(Boolean));
+  }
+  return Object.freeze({
+    reconciled_logical_domain_ids: OMNIED_RECONCILED_LOGICAL_DOMAIN_IDS,
+    listLogicalDomains,
+    getLogicalDomain,
+    listRuntimeDomainsForLogicalDomain,
 canonical_product_domain_ids: OMNIED_CANONICAL_PRODUCT_DOMAIN_IDS,
 runtime_domain_ids: OMNIED_RUNTIME_DOMAIN_IDS,
 offline_type_map: OMNIED_DOMAIN_TO_OFFLINE_TYPE_MAP,
