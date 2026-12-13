@@ -207,3 +207,106 @@ test("blocks synchronization when offline authority is missing or stale and pres
   journalService.close();
   db.close();
 });
+
+test("rejects missing server submission_id, invalid disposition/identity_result, and sanitizes raw error messages in retry history", async () => {
+  const { db, journalService } = createTestHarness();
+  const nowMs = Date.parse("2026-12-11T10:00:00Z");
+
+  const captured = journalService.captureOfflineAction(
+    sampleActionInput({
+      action_id: "act-contract-hardening",
+      event_id: "evt-contract-hardening",
+      idempotency_key: "idem-contract-hardening",
+      device_sequence: 1
+    }),
+    { nowMs }
+  );
+
+  const diagnostics = [];
+  let mode = "secret_error";
+  let attemptIdx = 0;
+
+  const syncService = createOfflineSynchronizationService({
+    journalService,
+    messageIdFactory: () => `msg-hardening-${++attemptIdx}`,
+    onDiagnosticEvent: (evt) => diagnostics.push(evt),
+    resolveTrustedScope: async () => ({
+      tenant_id: "tenant-ng-01",
+      record_scope: "institution_scoped",
+      record_owner_institution_id: "inst-lagos-01"
+    }),
+    resolveAuthorizationEvidence: async () => ({
+      evidence_schema_version: "0.5.0",
+      outcome: "PERMIT"
+    }),
+    verifyServerDisposition: async () => ({ verified: true }),
+    submitAuthorizedEvent: async () => {
+      if (mode === "secret_error") {
+        throw new Error("Bearer secret-jwt-token-999 leaked from upstream socket");
+      }
+      if (mode === "missing_sub_id") {
+        return { disposition: "PENDING", identity_result: "FIRST_SEEN" };
+      }
+      if (mode === "unverified_accepted") {
+        return { submission_id: "sub-001", disposition: "ACCEPTED", identity_result: "FIRST_SEEN" };
+      }
+      return {
+        submission_id: "sub-hardening-001",
+        disposition: "PENDING",
+        identity_result: "FIRST_SEEN"
+      };
+    }
+  });
+
+  // 1. Sensitive error message never persists in journal transition history
+  const r1 = await syncService.synchronizeAction("act-contract-hardening", {
+    localScope: scopeLagos,
+    nowIso: "2026-12-11T10:05:00Z"
+  });
+  assert.equal(r1.status, "retry_required");
+  assert.equal(r1.failure_code, "TRANSPORT_OR_SUBMISSION_FAILURE");
+  assert.equal(r1.retry_identity.attempt_message_id, "msg-hardening-1");
+  assert.equal(r1.retry_identity.event_id, "evt-contract-hardening");
+  assert.equal(r1.retry_identity.idempotency_key, "idem-contract-hardening");
+
+  const historyAfterR1 = journalService.getTransitionHistory("act-contract-hardening", scopeLagos);
+  const serializedHistory = JSON.stringify(historyAfterR1);
+  assert.equal(serializedHistory.includes("secret-jwt-token-999"), false);
+  assert.equal(diagnostics.length, 1);
+
+  // 2. Missing submission_id fails closed to RETRY_REQUIRED without fabricating sub-unassigned-*
+  mode = "missing_sub_id";
+  const r2 = await syncService.synchronizeAction("act-contract-hardening", {
+    localScope: scopeLagos,
+    nowIso: "2026-12-11T10:06:00Z"
+  });
+  assert.equal(r2.status, "retry_required");
+  assert.equal(r2.failure_code, "MISSING_SERVER_SUBMISSION_ID");
+  assert.equal(r2.action.server_submission_id, null);
+
+  // 3. Unverified ACCEPTED disposition during initial ingestion is rejected fail-closed
+  mode = "unverified_accepted";
+  const r3 = await syncService.synchronizeAction("act-contract-hardening", {
+    localScope: scopeLagos,
+    nowIso: "2026-12-11T10:07:00Z"
+  });
+  assert.equal(r3.status, "retry_required");
+  assert.equal(r3.failure_code, "INVALID_SERVER_INGESTION_RESPONSE");
+  assert.equal(r3.action.authoritative_acceptance, false);
+
+  // 4. Valid server response preserves original event_id, idempotency_key, and payload_digest across 4 attempts
+  mode = "valid";
+  const r4 = await syncService.synchronizeAction("act-contract-hardening", {
+    localScope: scopeLagos,
+    nowIso: "2026-12-11T10:08:00Z"
+  });
+  assert.equal(r4.status, "awaiting_disposition");
+  assert.equal(r4.action.attempt_count, 4);
+  assert.equal(r4.action.event_id, captured.event_id);
+  assert.equal(r4.action.idempotency_key, captured.idempotency_key);
+  assert.equal(r4.action.payload_digest, captured.payload_digest);
+  assert.equal(r4.action.server_submission_id, "sub-hardening-001");
+
+  journalService.close();
+  db.close();
+});

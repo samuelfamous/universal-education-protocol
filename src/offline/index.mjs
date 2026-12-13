@@ -141,3 +141,10 @@ export {
   deriveSafeguardingActionIdentity,
   createChildSafeguardingWorkflow
 } from "./child-safeguarding-workflow.mjs";
+
+export {
+  ALLOWED_INGESTION_DISPOSITIONS,
+  ALLOWED_INGESTION_IDENTITY_RESULTS,
+  SYNC_FAILURE_REASON_CODE,
+  validateIngestionResponseContract
+} from "./synchronization-service.mjs";

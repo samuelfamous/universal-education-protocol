@@ -6,6 +6,27 @@ import {
 import { LOCAL_ACTION_STATE } from "./local-action-lifecycle.mjs";
 import { assertLocalActionScope } from "./local-action-journal-repository.mjs";
 
+export const ALLOWED_INGESTION_DISPOSITIONS = Object.freeze([
+  "PENDING",
+  "REJECTED",
+  "QUARANTINED"
+]);
+
+export const ALLOWED_INGESTION_IDENTITY_RESULTS = Object.freeze([
+  "FIRST_SEEN",
+  "DUPLICATE",
+  "INTEGRITY_CONFLICT"
+]);
+
+export const SYNC_FAILURE_REASON_CODE = Object.freeze({
+  TRANSPORT_OR_SUBMISSION_FAILURE: "TRANSPORT_OR_SUBMISSION_FAILURE",
+  MISSING_SERVER_SUBMISSION_ID: "MISSING_SERVER_SUBMISSION_ID",
+  INVALID_SERVER_INGESTION_RESPONSE: "INVALID_SERVER_INGESTION_RESPONSE"
+});
+
+const ALLOWED_DISP_SET = new Set(ALLOWED_INGESTION_DISPOSITIONS);
+const ALLOWED_ID_RES_SET = new Set(ALLOWED_INGESTION_IDENTITY_RESULTS);
+
 function requireFunction(fn, name) {
   if (typeof fn !== "function") {
     throw new TypeError(`${name} must be a function.`);
@@ -18,6 +39,67 @@ function requireNonEmptyString(value, name) {
     throw new TypeError(`${name} must be a non-empty string.`);
   }
   return value.trim();
+}
+
+export function validateIngestionResponseContract(ingestionResponse) {
+  if (!ingestionResponse || typeof ingestionResponse !== "object" || Array.isArray(ingestionResponse)) {
+    return Object.freeze({
+      valid: false,
+      failure_code: SYNC_FAILURE_REASON_CODE.INVALID_SERVER_INGESTION_RESPONSE,
+      reason: "Server ingestion response must be a plain object."
+    });
+  }
+
+  const rawSubId = ingestionResponse.submission_id;
+  if (typeof rawSubId !== "string" || rawSubId.trim().length === 0) {
+    return Object.freeze({
+      valid: false,
+      failure_code: SYNC_FAILURE_REASON_CODE.MISSING_SERVER_SUBMISSION_ID,
+      reason: "Server ingestion response omitted server-issued submission_id."
+    });
+  }
+  const submissionId = rawSubId.trim();
+  if (submissionId.startsWith("sub-unassigned-")) {
+    return Object.freeze({
+      valid: false,
+      failure_code: SYNC_FAILURE_REASON_CODE.MISSING_SERVER_SUBMISSION_ID,
+      reason: "Client-fabricated submission_id prefix is prohibited."
+    });
+  }
+
+  const rawDisposition = ingestionResponse.disposition;
+  if (typeof rawDisposition !== "string" || !ALLOWED_DISP_SET.has(rawDisposition.trim())) {
+    return Object.freeze({
+      valid: false,
+      failure_code: SYNC_FAILURE_REASON_CODE.INVALID_SERVER_INGESTION_RESPONSE,
+      reason: `Unsupported or missing ingestion disposition: ${String(rawDisposition)}`
+    });
+  }
+  const serverDisposition = rawDisposition.trim();
+
+  const rawIdentityResult = ingestionResponse.identity_result;
+  if (typeof rawIdentityResult !== "string" || !ALLOWED_ID_RES_SET.has(rawIdentityResult.trim())) {
+    return Object.freeze({
+      valid: false,
+      failure_code: SYNC_FAILURE_REASON_CODE.INVALID_SERVER_INGESTION_RESPONSE,
+      reason: `Unsupported or missing ingestion identity_result: ${String(rawIdentityResult)}`
+    });
+  }
+  const identityResult = rawIdentityResult.trim();
+
+  const serverEvidenceRef =
+    typeof ingestionResponse.server_evidence_ref === "string" &&
+    ingestionResponse.server_evidence_ref.trim().length > 0
+      ? ingestionResponse.server_evidence_ref.trim()
+      : submissionId;
+
+  return Object.freeze({
+    valid: true,
+    submission_id: submissionId,
+    disposition: serverDisposition,
+    identity_result: identityResult,
+    server_evidence_ref: serverEvidenceRef
+  });
 }
 
 export function buildSynchronizationCommandEnvelope(
@@ -68,6 +150,7 @@ export function createOfflineSynchronizationService({
   resolveAuthorizationEvidence,
   verifyServerDisposition,
   getCurrentAuthorityRevision = null,
+  onDiagnosticEvent = null,
   messageIdFactory = () => `msg-${randomUUID()}`
 }) {
   if (!journalService || typeof journalService !== "object") {
@@ -78,6 +161,16 @@ export function createOfflineSynchronizationService({
   requireFunction(resolveAuthorizationEvidence, "resolveAuthorizationEvidence");
   requireFunction(verifyServerDisposition, "verifyServerDisposition");
   requireFunction(messageIdFactory, "messageIdFactory");
+
+  function emitDiagnostic(event) {
+    if (typeof onDiagnosticEvent === "function") {
+      try {
+        onDiagnosticEvent(Object.freeze(event));
+      } catch {
+        // Diagnostic sink must never break synchronization safety transitions
+      }
+    }
+  }
 
   async function synchronizeAction(actionId, { localScope, nowIso = new Date().toISOString() } = {}) {
     const id = requireNonEmptyString(actionId, "actionId");
@@ -153,7 +246,17 @@ export function createOfflineSynchronizationService({
       });
     }
 
+    const attemptNumber = action.attempt_count + 1;
     const attemptMessageId = requireNonEmptyString(messageIdFactory(action), "attemptMessageId");
+    const retryIdentity = Object.freeze({
+      action_id: action.action_id,
+      event_id: action.event_id,
+      idempotency_key: action.idempotency_key,
+      payload_digest: action.payload_digest,
+      attempt_message_id: attemptMessageId,
+      attempt_number: attemptNumber
+    });
+
     const commandEnvelope = buildSynchronizationCommandEnvelope(action, {
       nowIso,
       messageId: attemptMessageId
@@ -164,6 +267,7 @@ export function createOfflineSynchronizationService({
         status: "blocked_invalid_contract",
         authoritative_acceptance: false,
         reason: "Outbound command failed UEP message-envelope schema validation",
+        retry_identity: retryIdentity,
         action
       });
     }
@@ -186,7 +290,7 @@ export function createOfflineSynchronizationService({
       actor_ref: action.actor_ref,
       attempt_message_id: attemptMessageId,
       occurred_at: nowIso,
-      reason: `Submitting attempt ${action.attempt_count + 1} via message ${attemptMessageId}`
+      reason: `Submitting attempt ${attemptNumber} via message ${attemptMessageId}`
     });
 
     // 7. Execute authorized UEP submission; transient or unknown outcomes move SUBMITTING -> RETRY_REQUIRED
@@ -202,33 +306,65 @@ export function createOfflineSynchronizationService({
         received_at: nowIso
       });
     } catch (error) {
+      emitDiagnostic({
+        category: "sync_submission_transport_error",
+        action_id: id,
+        attempt_message_id: attemptMessageId,
+        attempt_number: attemptNumber,
+        failure_code: SYNC_FAILURE_REASON_CODE.TRANSPORT_OR_SUBMISSION_FAILURE,
+        error_name: typeof error?.name === "string" ? error.name : "Error",
+        occurred_at: nowIso
+      });
       const retried = journalService.markRetryRequired({
         action_id: id,
         localScope: scope,
         actor_ref: action.actor_ref,
         attempt_message_id: attemptMessageId,
         occurred_at: nowIso,
-        reason: `Unknown or interrupted submission outcome: ${error?.message ?? "transport failure"}`
+        reason: `Unknown or interrupted submission outcome (${SYNC_FAILURE_REASON_CODE.TRANSPORT_OR_SUBMISSION_FAILURE})`
       });
       return Object.freeze({
         status: "retry_required",
+        failure_code: SYNC_FAILURE_REASON_CODE.TRANSPORT_OR_SUBMISSION_FAILURE,
         authoritative_acceptance: false,
+        retry_identity: retryIdentity,
         action: retried
       });
     }
 
-    const submissionId =
-      typeof ingestionResponse?.submission_id === "string" &&
-      ingestionResponse.submission_id.trim().length > 0
-        ? ingestionResponse.submission_id.trim()
-        : `sub-unassigned-${attemptMessageId}`;
-    const serverDisposition = ingestionResponse?.disposition ?? "PENDING";
-    const identityResult = ingestionResponse?.identity_result ?? "FIRST_SEEN";
-    const serverEvidenceRef =
-      typeof ingestionResponse?.server_evidence_ref === "string" &&
-      ingestionResponse.server_evidence_ref.trim().length > 0
-        ? ingestionResponse.server_evidence_ref.trim()
-        : submissionId;
+    // 7b. Validate explicit server ingestion response contract; never fabricate submission IDs or default missing fields
+    const validatedResponse = validateIngestionResponseContract(ingestionResponse);
+    if (!validatedResponse.valid) {
+      emitDiagnostic({
+        category: "sync_ingestion_response_invalid",
+        action_id: id,
+        attempt_message_id: attemptMessageId,
+        attempt_number: attemptNumber,
+        failure_code: validatedResponse.failure_code,
+        detail: validatedResponse.reason,
+        occurred_at: nowIso
+      });
+      const retried = journalService.markRetryRequired({
+        action_id: id,
+        localScope: scope,
+        actor_ref: action.actor_ref,
+        attempt_message_id: attemptMessageId,
+        occurred_at: nowIso,
+        reason: `Unverified or incomplete server ingestion response (${validatedResponse.failure_code})`
+      });
+      return Object.freeze({
+        status: "retry_required",
+        failure_code: validatedResponse.failure_code,
+        authoritative_acceptance: false,
+        retry_identity: retryIdentity,
+        action: retried
+      });
+    }
+
+    const submissionId = validatedResponse.submission_id;
+    const serverDisposition = validatedResponse.disposition;
+    const identityResult = validatedResponse.identity_result;
+    const serverEvidenceRef = validatedResponse.server_evidence_ref;
 
     // 8. Record transport receipt (SUBMITTING -> SUBMITTED)
     journalService.recordSubmitted({
@@ -255,6 +391,7 @@ export function createOfflineSynchronizationService({
       return Object.freeze({
         status: "conflicted",
         authoritative_acceptance: false,
+        retry_identity: retryIdentity,
         action: conflicted
       });
     }
@@ -289,6 +426,7 @@ export function createOfflineSynchronizationService({
       return Object.freeze({
         status: "rejected",
         authoritative_acceptance: false,
+        retry_identity: retryIdentity,
         action: rejected
       });
     }
@@ -313,6 +451,7 @@ export function createOfflineSynchronizationService({
       return Object.freeze({
         status: "quarantined",
         authoritative_acceptance: false,
+        retry_identity: retryIdentity,
         action: quarantined
       });
     }
@@ -320,6 +459,7 @@ export function createOfflineSynchronizationService({
     return Object.freeze({
       status: "awaiting_disposition",
       authoritative_acceptance: false,
+      retry_identity: retryIdentity,
       action: pending
     });
   }
@@ -353,7 +493,6 @@ export function createOfflineSynchronizationService({
       );
     }
 
-    // Independent verifier must confirm server-issued disposition bound to this exact action, submission, tenant, and institution
     const verification = await verifyServerDisposition({
       action: current,
       localScope: scope,
