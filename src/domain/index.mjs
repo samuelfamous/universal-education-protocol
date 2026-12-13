@@ -59,3 +59,5 @@ export * from "./omnied-domain-catalog.mjs";
 export * from "./omnied-capability-map.mjs";
 export * from "./omnied-shared-services.mjs";
 export * from "./omnied-interoperability.mjs";
+export * from "./omnied-implementation-maturity.mjs";
+export * from "./slices/identity-and-institutions-slice.mjs";
