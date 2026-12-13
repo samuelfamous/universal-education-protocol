@@ -54,3 +54,8 @@ export {
 INTEROP_OPERATION_KIND,
 createOmniEdInteroperabilityBus
 } from "./omnied-interoperability.mjs";
+
+export * from "./omnied-domain-catalog.mjs";
+export * from "./omnied-capability-map.mjs";
+export * from "./omnied-shared-services.mjs";
+export * from "./omnied-interoperability.mjs";
