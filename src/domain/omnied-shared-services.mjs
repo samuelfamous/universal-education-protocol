@@ -1,0 +1,443 @@
+import { randomUUID, createHash } from "node:crypto";
+
+function requireNonEmptyString(value, fieldName) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new TypeError(`${fieldName} must be a non-empty string.`);
+  }
+  return value.trim();
+}
+
+function deepFreeze(value) {
+  if (value === null || typeof value !== "object" || ArrayBuffer.isView(value)) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      deepFreeze(item);
+    }
+    return Object.freeze(value);
+  }
+  for (const key of Object.keys(value)) {
+    deepFreeze(value[key]);
+  }
+  return Object.freeze(value);
+}
+
+export const SHARED_SERVICE_NAMES = Object.freeze([
+  "identity",
+  "authorization",
+  "notifications",
+  "search",
+  "files",
+  "audit"
+]);
+
+export function createOmniEdSharedServices({
+  registry,
+  dataBoundary,
+  authorizeUepAction,
+  resolveVerifiedActor = null,
+  deliverNotification = null,
+  executeScopedSearch = null,
+  storeFileObject = null,
+  readFileObject = null,
+  nowFn = () => new Date().toISOString()
+}) {
+  if (!registry || typeof registry.getDomain !== "function") {
+    throw new TypeError("A valid universal domain registry is required.");
+  }
+  if (!dataBoundary || typeof dataBoundary.guardRead !== "function" || typeof dataBoundary.guardWrite !== "function") {
+    throw new TypeError("A valid domain dataBoundary is required.");
+  }
+  if (typeof authorizeUepAction !== "function") {
+    throw new TypeError("authorizeUepAction function is required.");
+  }
+
+  const auditEntries = [];
+  const notificationOutbox = [];
+  const fileRegistry = new Map();
+
+  function recordAuditEntry({
+    domain_id,
+    service_name,
+    action,
+    tenant_id,
+    institution_id = null,
+    actor_ref,
+    resource_ref = null,
+    outcome,
+    evidence_ref = null,
+    metadata = {}
+  }) {
+    const cleanDomain = requireNonEmptyString(domain_id, "domain_id");
+    const cleanService = requireNonEmptyString(service_name, "service_name");
+    const cleanAction = requireNonEmptyString(action, "action");
+    const cleanTenant = requireNonEmptyString(tenant_id, "tenant_id");
+    const cleanActor = requireNonEmptyString(actor_ref, "actor_ref");
+    const cleanOutcome = requireNonEmptyString(outcome, "outcome");
+
+    const entry = deepFreeze({
+      audit_id: `aud-${randomUUID()}`,
+      domain_id: cleanDomain,
+      service_name: cleanService,
+      action: cleanAction,
+      tenant_id: cleanTenant,
+      institution_id: institution_id ? requireNonEmptyString(institution_id, "institution_id") : null,
+      actor_ref: cleanActor,
+      resource_ref,
+      outcome: cleanOutcome,
+      evidence_ref,
+      metadata: metadata && typeof metadata === "object" ? metadata : {},
+      recorded_at: nowFn()
+    });
+    auditEntries.push(entry);
+    return entry;
+  }
+
+  function listAuditEntries({ tenant_id = null, domain_id = null } = {}) {
+    return Object.freeze(
+      auditEntries.filter((e) => {
+        if (tenant_id && e.tenant_id !== tenant_id) return false;
+        if (domain_id && e.domain_id !== domain_id) return false;
+        return true;
+      })
+    );
+  }
+
+  async function resolveIdentity({ requesting_domain_id, actor_context }) {
+    const domainId = requireNonEmptyString(requesting_domain_id, "requesting_domain_id");
+    if (!registry.getDomain(domainId)) {
+      throw new Error(`UNKNOWN_DOMAIN: Domain "${domainId}" is not registered.`);
+    }
+    if (!actor_context || typeof actor_context !== "object" || Array.isArray(actor_context)) {
+      throw new Error("UNVERIFIED_ACTOR_CONTEXT: actor_context is required.");
+    }
+    const actorRef = requireNonEmptyString(actor_context.actor_ref, "actor_context.actor_ref");
+    const tenantId = requireNonEmptyString(actor_context.tenant_id, "actor_context.tenant_id");
+    const institutionId = actor_context.institution_id
+      ? requireNonEmptyString(actor_context.institution_id, "actor_context.institution_id")
+      : null;
+
+    const resolved = typeof resolveVerifiedActor === "function"
+      ? await resolveVerifiedActor({ actor_ref: actorRef, tenant_id: tenantId, institution_id: institutionId })
+      : {
+          verified: true,
+          actor_ref: actorRef,
+          tenant_id: tenantId,
+          institution_id: institutionId,
+          roles: Array.isArray(actor_context.roles) ? actor_context.roles : []
+        };
+
+    if (!resolved || resolved.verified !== true) {
+      recordAuditEntry({
+        domain_id: domainId,
+        service_name: "identity",
+        action: "resolve_identity",
+        tenant_id: tenantId,
+        institution_id: institutionId,
+        actor_ref: actorRef,
+        outcome: "DENIED"
+      });
+      throw new Error(`IDENTITY_VERIFICATION_FAILED: Unable to verify actor "${actorRef}" in tenant "${tenantId}".`);
+    }
+
+    const identityRecord = deepFreeze({
+      verified: true,
+      actor_ref: resolved.actor_ref,
+      tenant_id: resolved.tenant_id,
+      institution_id: resolved.institution_id ?? institutionId,
+      roles: Object.freeze(Array.isArray(resolved.roles) ? resolved.roles.slice() : [])
+    });
+
+    recordAuditEntry({
+      domain_id: domainId,
+      service_name: "identity",
+      action: "resolve_identity",
+      tenant_id: tenantId,
+      institution_id: identityRecord.institution_id,
+      actor_ref: actorRef,
+      outcome: "VERIFIED"
+    });
+
+    return identityRecord;
+  }
+
+  async function authorizeOperation({
+    requesting_domain_id,
+    action,
+    resource_ref = null,
+    actor_context,
+    execution_mode = "ONLINE"
+  }) {
+    const domainId = requireNonEmptyString(requesting_domain_id, "requesting_domain_id");
+    const domain = registry.getDomain(domainId);
+    if (!domain) {
+      throw new Error(`UNKNOWN_DOMAIN: Domain "${domainId}" is not registered.`);
+    }
+    const cleanAction = requireNonEmptyString(action, "action");
+    const identity = await resolveIdentity({ requesting_domain_id: domainId, actor_context });
+
+    const decision = await authorizeUepAction({
+      domain_id: domainId,
+      policy_scope: domain.authority.policy_scope,
+      action: cleanAction,
+      resource_ref,
+      execution_mode,
+      actor_context: identity
+    });
+
+    const permitted = Boolean(decision && decision.permitted === true);
+    recordAuditEntry({
+      domain_id: domainId,
+      service_name: "authorization",
+      action: cleanAction,
+      tenant_id: identity.tenant_id,
+      institution_id: identity.institution_id,
+      actor_ref: identity.actor_ref,
+      resource_ref,
+      outcome: permitted ? "PERMIT" : "DENY",
+      evidence_ref: decision?.evidence_ref ?? null
+    });
+
+    if (!permitted) {
+      throw new Error(
+        `UEP_AUTHORIZATION_DENIED: Shared authorization denied "${domainId}.${cleanAction}" (${decision?.reason ?? "DENY"}).`
+      );
+    }
+
+    return deepFreeze({
+      permitted: true,
+      decision: "PERMIT",
+      domain_id: domainId,
+      policy_scope: domain.authority.policy_scope,
+      evidence_ref: decision.evidence_ref ?? `uep-shared-${randomUUID()}`,
+      actor: identity
+    });
+  }
+
+  async function sendNotification({
+    requesting_domain_id,
+    actor_context,
+    recipient_ref,
+    channel = "IN_APP",
+    template_code,
+    payload = {}
+  }) {
+    const auth = await authorizeOperation({
+      requesting_domain_id,
+      action: `notify:${requireNonEmptyString(template_code, "template_code")}`,
+      resource_ref: requireNonEmptyString(recipient_ref, "recipient_ref"),
+      actor_context
+    });
+
+    const message = deepFreeze({
+      notification_id: `ntf-${randomUUID()}`,
+      domain_id: requesting_domain_id,
+      tenant_id: auth.actor.tenant_id,
+      institution_id: auth.actor.institution_id,
+      recipient_ref: recipient_ref.trim(),
+      channel: requireNonEmptyString(channel, "channel"),
+      template_code: template_code.trim(),
+      payload,
+      authorization_evidence_ref: auth.evidence_ref,
+      queued_at: nowFn()
+    });
+
+    if (typeof deliverNotification === "function") {
+      await deliverNotification(message);
+    }
+    notificationOutbox.push(message);
+
+    recordAuditEntry({
+      domain_id: requesting_domain_id,
+      service_name: "notifications",
+      action: "send_notification",
+      tenant_id: auth.actor.tenant_id,
+      institution_id: auth.actor.institution_id,
+      actor_ref: auth.actor.actor_ref,
+      resource_ref: message.notification_id,
+      outcome: "DISPATCHED",
+      evidence_ref: auth.evidence_ref
+    });
+
+    return message;
+  }
+
+  async function querySearch({
+    requesting_domain_id,
+    namespace,
+    actor_context,
+    query_text,
+    filters = {}
+  }) {
+    const cleanQuery = requireNonEmptyString(query_text, "query_text");
+    const identity = await resolveIdentity({ requesting_domain_id, actor_context });
+    const scope = {
+      tenant_id: identity.tenant_id,
+      ...(identity.institution_id ? { institution_id: identity.institution_id } : {})
+    };
+
+    const readGrant = await dataBoundary.guardRead({
+      requesting_domain_id,
+      namespace,
+      scope,
+      actor_context: identity
+    });
+
+    const hits = typeof executeScopedSearch === "function"
+      ? await executeScopedSearch({
+          domain_id: requesting_domain_id,
+          owner_domain_id: readGrant.owner_domain_id,
+          namespace: readGrant.namespace,
+          scope,
+          query_text: cleanQuery,
+          filters
+        })
+      : [];
+
+    recordAuditEntry({
+      domain_id: requesting_domain_id,
+      service_name: "search",
+      action: "query_search",
+      tenant_id: identity.tenant_id,
+      institution_id: identity.institution_id,
+      actor_ref: identity.actor_ref,
+      resource_ref: readGrant.namespace,
+      outcome: "EXECUTED",
+      metadata: { hit_count: Array.isArray(hits) ? hits.length : 0 }
+    });
+
+    return deepFreeze({
+      namespace: readGrant.namespace,
+      owner_domain_id: readGrant.owner_domain_id,
+      tenant_id: identity.tenant_id,
+      hits: Array.isArray(hits) ? hits : []
+    });
+  }
+
+  async function registerFile({
+    requesting_domain_id,
+    namespace,
+    actor_context,
+    file_name,
+    mime_type,
+    content_bytes
+  }) {
+    const cleanName = requireNonEmptyString(file_name, "file_name");
+    const cleanMime = requireNonEmptyString(mime_type, "mime_type");
+    if (!content_bytes || (typeof content_bytes !== "string" && !Buffer.isBuffer(content_bytes))) {
+      throw new TypeError("content_bytes must be a string or Buffer.");
+    }
+
+    const identity = await resolveIdentity({ requesting_domain_id, actor_context });
+    const scope = {
+      tenant_id: identity.tenant_id,
+      ...(identity.institution_id ? { institution_id: identity.institution_id } : {})
+    };
+
+    const writeGrant = await dataBoundary.guardWrite({
+      requesting_domain_id,
+      namespace,
+      scope,
+      actor_context: identity
+    });
+
+    const buf = Buffer.isBuffer(content_bytes) ? content_bytes : Buffer.from(content_bytes, "utf8");
+    const sha256 = createHash("sha256").update(buf).digest("hex");
+    const fileId = `file-${randomUUID()}`;
+
+    const descriptor = deepFreeze({
+      file_id: fileId,
+      owner_domain_id: writeGrant.owner_domain_id,
+      namespace: writeGrant.namespace,
+      tenant_id: identity.tenant_id,
+      institution_id: identity.institution_id,
+      file_name: cleanName,
+      mime_type: cleanMime,
+      byte_length: buf.byteLength,
+      sha256,
+      uploaded_by: identity.actor_ref,
+      created_at: nowFn()
+    });
+
+    if (typeof storeFileObject === "function") {
+      await storeFileObject({ descriptor, content_bytes: buf });
+    }
+    fileRegistry.set(fileId, { descriptor, content_bytes: buf });
+
+    recordAuditEntry({
+      domain_id: requesting_domain_id,
+      service_name: "files",
+      action: "register_file",
+      tenant_id: identity.tenant_id,
+      institution_id: identity.institution_id,
+      actor_ref: identity.actor_ref,
+      resource_ref: fileId,
+      outcome: "STORED",
+      metadata: { namespace: writeGrant.namespace, sha256 }
+    });
+
+    return descriptor;
+  }
+
+  async function readFile({
+    requesting_domain_id,
+    file_id,
+    actor_context
+  }) {
+    const cleanFileId = requireNonEmptyString(file_id, "file_id");
+    const stored = fileRegistry.get(cleanFileId);
+    if (!stored) {
+      throw new Error(`UNKNOWN_FILE: File "${cleanFileId}" does not exist.`);
+    }
+    const identity = await resolveIdentity({ requesting_domain_id, actor_context });
+    if (stored.descriptor.tenant_id !== identity.tenant_id) {
+      throw new Error(`TENANT_BOUNDARY_VIOLATION: File "${cleanFileId}" belongs to another tenant.`);
+    }
+
+    const scope = {
+      tenant_id: identity.tenant_id,
+      ...(stored.descriptor.institution_id ? { institution_id: stored.descriptor.institution_id } : {})
+    };
+    await dataBoundary.guardRead({
+      requesting_domain_id,
+      namespace: stored.descriptor.namespace,
+      scope,
+      actor_context: identity
+    });
+
+    const content = typeof readFileObject === "function"
+      ? await readFileObject({ descriptor: stored.descriptor })
+      : stored.content_bytes;
+
+    recordAuditEntry({
+      domain_id: requesting_domain_id,
+      service_name: "files",
+      action: "read_file",
+      tenant_id: identity.tenant_id,
+      institution_id: identity.institution_id,
+      actor_ref: identity.actor_ref,
+      resource_ref: cleanFileId,
+      outcome: "READ"
+    });
+
+    return deepFreeze({
+      descriptor: stored.descriptor,
+      content_bytes: content
+    });
+  }
+
+  return Object.freeze({
+    service_names: SHARED_SERVICE_NAMES,
+    identity: Object.freeze({ resolveIdentity }),
+    authorization: Object.freeze({ authorizeOperation }),
+    notifications: Object.freeze({
+      sendNotification,
+      listOutbox: () => Object.freeze(notificationOutbox.slice())
+    }),
+    search: Object.freeze({ querySearch }),
+    files: Object.freeze({ registerFile, readFile }),
+    audit: Object.freeze({ recordAuditEntry, listAuditEntries })
+  });
+}
+

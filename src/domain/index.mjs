@@ -1,32 +1,56 @@
 export {
-  EXECUTION_MODES,
-  validateDomainRegistrationContract
+EXECUTION_MODES,
+validateDomainRegistrationContract
 } from "./domain-registration-contract.mjs";
 
 export {
-  createUniversalDomainRegistry
+createUniversalDomainRegistry
 } from "./universal-domain-registry.mjs";
 
 export {
-  DOMAIN_LIFECYCLE_STATE,
-  createDomainLifecycleManager
+DOMAIN_LIFECYCLE_STATE,
+createDomainLifecycleManager
 } from "./domain-lifecycle-manager.mjs";
 
 export {
-  createDomainDispatcher
+createDomainDispatcher
 } from "./domain-dispatcher.mjs";
 
 export {
-  DATA_ACCESS_MODE,
-  createDomainDataBoundary
+DATA_ACCESS_MODE,
+createDomainDataBoundary
 } from "./domain-data-boundary.mjs";
 
 export {
-  WORKFLOW_STEP_KIND,
-  WORKFLOW_RUN_STATUS,
-  createCrossDomainWorkflowOrchestrator
+WORKFLOW_STEP_KIND,
+WORKFLOW_RUN_STATUS,
+createCrossDomainWorkflowOrchestrator
 } from "./cross-domain-workflow-orchestrator.mjs";
 
 export {
-  createOmniEdDomainPlatform
+createOmniEdDomainPlatform
 } from "./omnied-domain-platform.mjs";
+
+export {
+DOMAIN_IMPLEMENTATION_STATUS,
+OMNIED_CANONICAL_PRODUCT_DOMAIN_IDS,
+OMNIED_CANONICAL_PRODUCT_DOMAINS,
+OMNIED_RUNTIME_DOMAIN_IDS,
+OMNIED_DOMAIN_TO_OFFLINE_TYPE_MAP,
+createOmniEdDomainCatalog
+} from "./omnied-domain-catalog.mjs";
+
+export {
+OMNIED_CAPABILITY_IDS,
+createOmniEdCapabilityMap
+} from "./omnied-capability-map.mjs";
+
+export {
+SHARED_SERVICE_NAMES,
+createOmniEdSharedServices
+} from "./omnied-shared-services.mjs";
+
+export {
+INTEROP_OPERATION_KIND,
+createOmniEdInteroperabilityBus
+} from "./omnied-interoperability.mjs";
