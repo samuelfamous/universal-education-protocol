@@ -193,3 +193,4 @@ export {
   projectOfflineUserExperienceState,
   createUniversalOfflineRuntime
 } from "./universal-offline-runtime.mjs";
+export { createOfflineHttpSyncAdapter } from "./offline-http-sync-adapter.mjs";

@@ -145,6 +145,7 @@ export function createHttpApplication({
   recordGovernanceEnvelope,
   manageRecordsExchange,
   manageRecordsReconciliation,
+  manageOfflinePlatform,
   authenticateRequest,
   isDraining = () => false,
   operationalMonitor = null,
@@ -172,7 +173,10 @@ export function createHttpApplication({
   if (manageRecordsReconciliation !== undefined && typeof manageRecordsReconciliation !== "function") {
     throw new TypeError("manageRecordsReconciliation must be a function when provided");
   }
-  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function" || typeof manageRecordsExchange === "function" || typeof manageRecordsReconciliation === "function") && typeof authenticateRequest !== "function") {
+  if (manageOfflinePlatform !== undefined && typeof manageOfflinePlatform !== "function") {
+    throw new TypeError("manageOfflinePlatform must be a function when provided");
+  }
+  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function" || typeof manageRecordsExchange === "function" || typeof manageRecordsReconciliation === "function" || typeof manageOfflinePlatform === "function") && typeof authenticateRequest !== "function") {
     throw new TypeError("authenticateRequest is required when protected endpoints are configured");
   }
   if (authenticateRequest !== undefined && typeof authenticateRequest !== "function") {
@@ -543,6 +547,75 @@ export function createHttpApplication({
           return;
         }
         sendJson(response, 503, { status: "error", error: { code: "governance_envelope_unavailable", message: "Governance envelope authoring could not be authorized or completed" } }, requestId, request.method, {}, isDraining() === true);
+        return;
+      }
+
+if (requestUrl.pathname.startsWith("/api/v1/offline/")) {
+        const draining = isDraining() === true;
+        if (typeof manageOfflinePlatform !== "function") {
+          request.resume();
+          sendJson(response, 503, { status: "error", error: { code: "offline_platform_unavailable", message: "Offline platform service is not configured" } }, requestId, request.method, {}, draining);
+          return;
+        }
+        let authentication;
+        try { authentication = await authenticateRequest(request); } catch { authentication = { status: "unavailable" }; }
+        if (authentication?.status === "unauthenticated") {
+          request.resume();
+          sendJson(response, 401, { status: "error", error: { code: "authentication_required", message: "A valid bearer token is required" } }, requestId, request.method, { "www-authenticate": `Bearer realm="uep-api"` }, draining);
+          return;
+        }
+        if (authentication?.status !== "authenticated" || !isVerifiedPrincipal(authentication.principal)) {
+          request.resume();
+          sendJson(response, 503, { status: "error", error: { code: "authentication_unavailable", message: "Request authentication could not be verified" } }, requestId, request.method, {}, draining);
+          return;
+        }
+
+        let payload = {};
+        if (request.method === "POST") {
+          const parsed = await readJsonBody(request, maxBytes, bodyTimeoutMs);
+          if (!parsed.ok) {
+            sendJson(response, parsed.statusCode, { status: "error", error: { code: parsed.code, message: parsed.message } }, requestId, request.method, {}, draining);
+            return;
+          }
+          payload = parsed.value;
+        } else if (request.method !== "GET") {
+          request.resume();
+          sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, draining);
+          return;
+        }
+
+        const route = requestUrl.pathname.slice("/api/v1/offline/".length);
+        let result;
+        try {
+          result = await manageOfflinePlatform({
+            route,
+            method: request.method,
+            query: Object.fromEntries(requestUrl.searchParams.entries()),
+            payload,
+            requestId,
+            authenticatedPrincipal: authentication.principal
+          });
+        } catch {
+          result = null;
+        }
+
+        if (result?.status === "executed") {
+          sendJson(response, result.statusCode ?? 200, { status: "executed", data: result.data ?? null }, requestId, request.method, {}, draining);
+          return;
+        }
+        if (result?.status === "denied") {
+          sendJson(response, 403, { status: "error", error: { code: result.code ?? "offline_platform_forbidden", message: result.message ?? "Offline platform operation is not authorized" } }, requestId, request.method, {}, draining);
+          return;
+        }
+        if (result?.status === "conflict") {
+          sendJson(response, 409, { status: "error", error: { code: result.code ?? "offline_platform_conflict", message: result.message ?? "Offline platform state or authority conflict" } }, requestId, request.method, {}, draining);
+          return;
+        }
+        if (result?.status === "invalid") {
+          sendJson(response, 400, { status: "error", error: { code: result.code ?? "invalid_offline_request", message: result.message ?? "Offline platform request is invalid" } }, requestId, request.method, {}, draining);
+          return;
+        }
+        sendJson(response, 503, { status: "error", error: { code: "offline_platform_unavailable", message: "Offline platform service is unavailable" } }, requestId, request.method, {}, draining);
         return;
       }
 

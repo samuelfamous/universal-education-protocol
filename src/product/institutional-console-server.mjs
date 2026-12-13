@@ -30,6 +30,7 @@ function sendJson(res, status, body) {
 export function createInstitutionalConsoleServer({
   service = new RecordsExchangeService(),
   reconciliationService = null,
+  offlinePlatformService = null,
   resolveActorFromToken,
 } = {}) {
   if (typeof resolveActorFromToken !== "function") {
@@ -83,6 +84,40 @@ export function createInstitutionalConsoleServer({
         }
         if (req.method === "POST" && path === "/api/console/exceptions/resolve") {
           return sendJson(res, 200, service.resolveException({ actor, tenantId: body.tenantId || actor.tenantId, ...body }));
+        }
+
+if (path === "/api/console/offline/status" && req.method === "GET") {
+          if (!offlinePlatformService) {
+            return sendJson(res, 503, { error: "OFFLINE_PLATFORM_SERVICE_UNAVAILABLE" });
+          }
+          const tenantId = url.searchParams.get("tenantId") || actor.tenantId;
+          const institutionId = url.searchParams.get("institutionId") || actor.institutionId;
+          const status = await offlinePlatformService.getOfflineStatus({ actor, tenantId, institutionId });
+          return sendJson(res, 200, status);
+        }
+        if (path === "/api/console/offline/sync" && req.method === "POST") {
+          if (!offlinePlatformService) {
+            return sendJson(res, 503, { error: "OFFLINE_PLATFORM_SERVICE_UNAVAILABLE" });
+          }
+          const outcome = await offlinePlatformService.triggerOfflineSync({
+            actor,
+            tenantId: body.tenantId || actor.tenantId,
+            institutionId: body.institutionId || actor.institutionId,
+            deviceId: body.deviceId
+          });
+          return sendJson(res, 200, outcome);
+        }
+        if (path === "/api/console/offline/conflicts/resolve" && req.method === "POST") {
+          if (!offlinePlatformService) {
+            return sendJson(res, 503, { error: "OFFLINE_PLATFORM_SERVICE_UNAVAILABLE" });
+          }
+          const resolved = await offlinePlatformService.resolveOfflineConflict({
+            actor,
+            tenantId: body.tenantId || actor.tenantId,
+            institutionId: body.institutionId || actor.institutionId,
+            ...body
+          });
+          return sendJson(res, 200, resolved);
         }
 
         if (path === "/api/console/reconciliation/cases" || path.startsWith("/api/console/reconciliation/cases/")) {

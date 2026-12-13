@@ -55,6 +55,11 @@ This operational specification defines the reliability, conflict resolution, low
 - **Honest Offline User Experience Projection (`universal-offline-runtime.mjs`):** `projectOfflineUserExperienceState` projects `SAVED_LOCALLY_UNVERIFIED`, `PENDING_SERVER_DISPOSITION`, `INSTITUTIONALLY_ACCEPTED`, and `ACTION_REQUIRED` states while keeping `authoritative_acceptance_guaranteed: false` until verified server disposition.
 - **Cross-Domain Isolation & Safeguarding Assurance (`universal-offline-runtime.mjs`):** `assertCrossDomainBoundary` prevents cross-tenant, cross-institution, and domain-contract spoofing across all OmniEd workflows.
 
+## 10. Phase 37 Universal Offline-to-Cloud API & Institutional Console Integration
+- **Authenticated Offline Sync & Disposition API (`src/runtime/http-application.mjs`):** Exposes `/api/v1/offline/*` endpoints (`sync/batch`, `dispositions`, `continuity/handoffs`, `continuity/accept`, `conflicts/:conflictId/resolve`, `devices`, and `devices/:deviceId/transition`) behind strict bearer authentication (`401`/`503`) and fail-closed authorization (`403`).
+- **Offline HTTP Sync Client Adapter (`src/offline/offline-http-sync-adapter.mjs`):** `createOfflineHttpSyncAdapter` connects `createUniversalOfflineRuntime` to HTTP batch submission and Ed25519 `disposition_proof` verification, mapping `401`/`403` denials to permanent quarantine without retry loops while keeping transient transport/5xx errors retryable.
+- **Institutional Console Offline Operations & Dual-Reviewer Safeguarding (`src/product/institutional-console-server.mjs`):** Exposes `/api/console/offline/status`, `/api/console/offline/sync`, and `/api/console/offline/conflicts/resolve` with live `projectOfflineUserExperienceState` visibility and mandatory dual-reviewer verification for `SAFEGUARDING_HOLD` conflicts.
+
 ## Verification References
 - **Synchronization Reliability & Conflict Resolution:** `src/offline/synchronization-conflict-assurance.mjs` & `tests/offline/synchronization-conflict-assurance.test.mjs`
 - **Low-Bandwidth Efficiency & Observability:** `src/offline/sync-efficiency-observability.mjs` & `tests/offline/sync-efficiency-observability.test.mjs`
