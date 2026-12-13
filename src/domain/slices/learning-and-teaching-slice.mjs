@@ -1,21 +1,31 @@
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
 
-export const SLICE_LOW_DATA_MAX_BYTES = 4096;
+export const LEARNING_AND_TEACHING_SLICE_VERSION = "v2";
+export const MAX_LOW_DATA_PAYLOAD_BYTES = 4096;
 
-function assertLowDataBound(payload, label) {
-  const bytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
-  if (bytes > SLICE_LOW_DATA_MAX_BYTES) {
-    throw new Error(`LOW_DATA_BOUND_EXCEEDED: ${label} payload (${bytes}B) exceeds ${SLICE_LOW_DATA_MAX_BYTES}B limit.`);
+function assertNonEmptyString(value, field) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`INVALID_FIELD: ${field} must be a non-empty string.`);
   }
-  return bytes;
 }
 
-function openSliceDb(dbPath = ":memory:") {
-  const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA foreign_keys = ON;");
-  return db;
+function assertContext(context) {
+  if (!context || typeof context !== "object") {
+    throw new Error("INVALID_CONTEXT: Execution context is required.");
+  }
+  assertNonEmptyString(context.tenant_id, "context.tenant_id");
+  assertNonEmptyString(context.institution_id, "context.institution_id");
+  assertNonEmptyString(context.actor_ref, "context.actor_ref");
+}
+
+function assertLowDataBound(payload) {
+  const bytes = Buffer.byteLength(JSON.stringify(payload), "utf8");
+  if (bytes > MAX_LOW_DATA_PAYLOAD_BYTES) {
+    throw new Error(
+      `LOW_DATA_BOUND_EXCEEDED: Payload size ${bytes}B exceeds ${MAX_LOW_DATA_PAYLOAD_BYTES}B limit.`
+    );
+  }
+  return bytes;
 }
 
 async function authorizeAndGuardWrite({
@@ -26,13 +36,11 @@ async function authorizeAndGuardWrite({
   action,
   resourceRef,
   context,
-  mode = "ONLINE",
-  payload = {},
+  mode,
+  payload,
 }) {
-  if (!context?.tenant_id || !context?.institution_id || !context?.actor_ref) {
-    throw new Error("INVALID_AUTHORIZATION_CONTEXT: tenant_id, institution_id, and actor_ref are required.");
-  }
-  const payloadBytes = assertLowDataBound(payload, `${domainId}.${action}`);
+  assertContext(context);
+  const bytes = assertLowDataBound(payload);
 
   const actorContext = {
     actor_ref: context.actor_ref,
@@ -42,184 +50,576 @@ async function authorizeAndGuardWrite({
     authenticated: context.authenticated !== false,
   };
 
-  const authz = await sharedServices.authorization.authorizeOperation({
-    requesting_domain_id: domainId,
-    action,
-    resource_ref: resourceRef,
-    actor_context: actorContext,
-    execution_mode: mode,
-  });
-
-  if (!authz || authz.permitted === false) {
-    throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied.`);
-  }
-
-  await dataBoundary.guardWrite({
-    requesting_domain_id: domainId,
-    namespace,
-    scope: {
-      tenant_id: context.tenant_id,
-      institution_id: context.institution_id,
-    },
-    actor_context: actorContext,
-  });
-
-  if (sharedServices?.audit?.recordAuditEvent) {
-    await sharedServices.audit.recordAuditEvent({
-      domain_id: domainId,
-      namespace,
+  let evidenceRef = null;
+  if (sharedServices?.authorization?.authorizeOperation) {
+    const authz = await sharedServices.authorization.authorizeOperation({
+      requesting_domain_id: domainId,
       action,
       resource_ref: resourceRef,
-      tenant_id: context.tenant_id,
-      institution_id: context.institution_id,
-      actor_ref: context.actor_ref,
+      actor_context: actorContext,
       execution_mode: mode,
-      payload_bytes: payloadBytes,
-      evidence_ref: authz.evidence_ref ?? "uep-verified",
+    });
+    if (!authz || authz.permitted === false) {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied.`);
+    }
+    evidenceRef = authz.evidence_ref ?? authz.decision_id ?? null;
+  }
+
+  if (dataBoundary && typeof dataBoundary.guardWrite === "function") {
+    await dataBoundary.guardWrite({
+      requesting_domain_id: domainId,
+      namespace,
+      scope: {
+        tenant_id: context.tenant_id,
+        institution_id: context.institution_id,
+      },
+      actor_context: actorContext,
     });
   }
 
-  return authz;
+  return Object.freeze({ bytes, evidenceRef });
 }
 
 export function createLearningAndTeachingSlice({
   dbPath = ":memory:",
-  sharedServices,
-  dataBoundary,
+  sharedServices = null,
+  dataBoundary = null,
   offlineBridge = null,
+  learningProgressWorkflow = null,
+  classroomAttendanceWorkflow = null,
 } = {}) {
-  if (!sharedServices || !dataBoundary) {
-    throw new Error("SLICE_DEPENDENCY_MISSING: sharedServices and dataBoundary are required.");
-  }
-  const db = openSliceDb(dbPath);
+  const db = new DatabaseSync(dbPath);
   db.exec(`
-    CREATE TABLE IF NOT EXISTS curriculum_lesson_plans (
-      lesson_id TEXT PRIMARY KEY,
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS curriculum_units (
+      unit_id TEXT NOT NULL,
       tenant_id TEXT NOT NULL,
       institution_id TEXT NOT NULL,
+      subject_code TEXT NOT NULL,
+      grade_band TEXT NOT NULL,
+      title TEXT NOT NULL,
+      outcomes_json TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
+      sync_status TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, unit_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS teaching_lesson_plans (
+      lesson_id TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      unit_id TEXT,
       course_code TEXT NOT NULL,
       title TEXT NOT NULL,
       objectives_json TEXT NOT NULL,
-      published_by TEXT NOT NULL,
-      published_at TEXT NOT NULL
+      resource_refs_json TEXT NOT NULL,
+      sync_status TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, lesson_id)
     );
-    CREATE TABLE IF NOT EXISTS attendance_marks (
-      mark_id TEXT PRIMARY KEY,
+
+    CREATE TABLE IF NOT EXISTS instructional_sessions (
+      session_id TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      lesson_id TEXT NOT NULL,
+      cohort_id TEXT NOT NULL,
+      scheduled_date TEXT NOT NULL,
+      delivery_mode TEXT NOT NULL,
+      sync_status TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, session_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS instructional_assignments (
+      assignment_id TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      lesson_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      instructions_summary TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      sync_status TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, assignment_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS classroom_attendance_marks (
+      mark_id TEXT NOT NULL,
       tenant_id TEXT NOT NULL,
       institution_id TEXT NOT NULL,
       session_id TEXT NOT NULL,
       learner_ref TEXT NOT NULL,
       status TEXT NOT NULL,
+      sync_status TEXT NOT NULL,
       recorded_by TEXT NOT NULL,
       recorded_at TEXT NOT NULL,
-      sync_status TEXT NOT NULL
+      PRIMARY KEY (tenant_id, institution_id, mark_id)
     );
-    CREATE TABLE IF NOT EXISTS learning_progress_checkpoints (
-      checkpoint_id TEXT PRIMARY KEY,
+
+    CREATE TABLE IF NOT EXISTS learner_activity_submissions (
+      submission_id TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      assignment_id TEXT NOT NULL,
+      learner_ref TEXT NOT NULL,
+      submission_state TEXT NOT NULL,
+      artifact_digest TEXT NOT NULL,
+      summary_notes TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      sync_status TEXT NOT NULL,
+      submitted_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, submission_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS educator_formative_feedback (
+      feedback_id TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      submission_id TEXT NOT NULL,
+      learner_ref TEXT NOT NULL,
+      guidance_notes TEXT NOT NULL,
+      mastery_signal TEXT NOT NULL,
+      sync_status TEXT NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, feedback_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS learner_progress_checkpoints (
+      checkpoint_id TEXT NOT NULL,
       tenant_id TEXT NOT NULL,
       institution_id TEXT NOT NULL,
       learner_ref TEXT NOT NULL,
       lesson_id TEXT NOT NULL,
       mastery_score REAL NOT NULL,
-      completed_at TEXT NOT NULL,
-      sync_status TEXT NOT NULL
+      revision INTEGER NOT NULL DEFAULT 1,
+      sync_status TEXT NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, checkpoint_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS learning_audit_log (
+      audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      domain_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      resource_ref TEXT NOT NULL,
+      actor_ref TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      evidence_ref TEXT,
+      recorded_at TEXT NOT NULL
     );
   `);
 
-  const insertLesson = db.prepare(`
-    INSERT INTO curriculum_lesson_plans (
-      lesson_id, tenant_id, institution_id, course_code, title, objectives_json, published_by, published_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(lesson_id) DO UPDATE SET
-      title = excluded.title,
-      objectives_json = excluded.objectives_json,
-      published_by = excluded.published_by,
-      published_at = excluded.published_at
-  `);
-
-  const insertAttendance = db.prepare(`
-    INSERT INTO attendance_marks (
-      mark_id, tenant_id, institution_id, session_id, learner_ref, status, recorded_by, recorded_at, sync_status
+  const insertAudit = db.prepare(`
+    INSERT INTO learning_audit_log (
+      tenant_id, institution_id, domain_id, action, resource_ref, actor_ref, mode, evidence_ref, recorded_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(mark_id) DO UPDATE SET
-      status = excluded.status,
-      recorded_by = excluded.recorded_by,
-      recorded_at = excluded.recorded_at,
-      sync_status = excluded.sync_status
   `);
 
-  const insertProgress = db.prepare(`
-    INSERT INTO learning_progress_checkpoints (
-      checkpoint_id, tenant_id, institution_id, learner_ref, lesson_id, mastery_score, completed_at, sync_status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(checkpoint_id) DO UPDATE SET
-      mastery_score = excluded.mastery_score,
-      completed_at = excluded.completed_at,
-      sync_status = excluded.sync_status
-  `);
+  async function captureOfflineIfNeeded({ mode, domainId, action, context, payload, localScope }) {
+    if (mode !== "OFFLINE") return null;
+
+    if (
+      domainId === "learning_progress" &&
+      learningProgressWorkflow &&
+      typeof learningProgressWorkflow.recordOfflineProgress === "function" &&
+      localScope
+    ) {
+      return learningProgressWorkflow.recordOfflineProgress(localScope, {
+        learner_ref: payload.learner_ref,
+        lesson_id: payload.lesson_id,
+        status: payload.mastery_score >= 0.8 ? "completed" : "in_progress",
+        completion_percent: Math.round((payload.mastery_score ?? 0) * 100),
+      });
+    }
+
+    if (
+      domainId === "classroom_attendance" &&
+      classroomAttendanceWorkflow &&
+      typeof classroomAttendanceWorkflow.recordOfflineAttendance === "function" &&
+      localScope
+    ) {
+      return classroomAttendanceWorkflow.recordOfflineAttendance(localScope, {
+        session_id: payload.session_id,
+        session_date: (payload.recorded_at ?? new Date().toISOString()).slice(0, 10),
+        learner_ref: payload.learner_ref,
+        attendance_status: String(payload.status || "present").toLowerCase(),
+      });
+    }
+
+    if (offlineBridge && typeof offlineBridge.captureOfflineCommand === "function") {
+      return offlineBridge.captureOfflineCommand({
+        domain_id: domainId,
+        action,
+        context,
+        payload,
+      });
+    }
+
+    return null;
+  }
 
   return Object.freeze({
+    // 39.3.1 — Learning & Curriculum Foundation
+    async defineCurriculumUnit({ context, unit, mode = "ONLINE" }) {
+      assertNonEmptyString(unit?.unit_id, "unit.unit_id");
+      assertNonEmptyString(unit?.subject_code, "unit.subject_code");
+      assertNonEmptyString(unit?.grade_band, "unit.grade_band");
+      assertNonEmptyString(unit?.title, "unit.title");
+
+      const expectedRevision = unit.expected_revision ?? 0;
+      const existing = db.prepare(`
+        SELECT revision FROM curriculum_units
+        WHERE tenant_id = ? AND institution_id = ? AND unit_id = ?
+      `).get(context.tenant_id, context.institution_id, unit.unit_id);
+
+      if (existing && existing.revision !== expectedRevision) {
+        throw new Error(
+          `CURRICULUM_REVISION_CONFLICT: Expected revision ${expectedRevision}, found ${existing.revision}. Last-write-wins is prohibited.`
+        );
+      }
+
+      const nextRevision = (existing?.revision ?? 0) + 1;
+      const outcomes = Array.isArray(unit.outcomes) ? unit.outcomes : [];
+      const payload = {
+        unit_id: unit.unit_id,
+        subject_code: unit.subject_code,
+        grade_band: unit.grade_band,
+        title: unit.title,
+        outcomes,
+        revision: nextRevision,
+      };
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
+        sharedServices,
+        dataBoundary,
+        domainId: "teaching_and_curriculum",
+        namespace: "teaching.syllabi",
+        action: "teaching.define_curriculum_unit",
+        resourceRef: `unit:${unit.unit_id}`,
+        context,
+        mode,
+        payload,
+      });
+
+      const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
+      const now = unit.updated_at ?? new Date().toISOString();
+
+      db.prepare(`
+        INSERT INTO curriculum_units (
+          unit_id, tenant_id, institution_id, subject_code, grade_band, title, outcomes_json, revision, sync_status, created_by, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, institution_id, unit_id) DO UPDATE SET
+          subject_code = excluded.subject_code,
+          grade_band = excluded.grade_band,
+          title = excluded.title,
+          outcomes_json = excluded.outcomes_json,
+          revision = excluded.revision,
+          sync_status = excluded.sync_status,
+          updated_at = excluded.updated_at
+      `).run(
+        unit.unit_id,
+        context.tenant_id,
+        context.institution_id,
+        unit.subject_code,
+        unit.grade_band,
+        unit.title,
+        JSON.stringify(outcomes),
+        nextRevision,
+        syncStatus,
+        context.actor_ref,
+        now
+      );
+
+      insertAudit.run(
+        context.tenant_id,
+        context.institution_id,
+        "teaching_and_curriculum",
+        "teaching.define_curriculum_unit",
+        `unit:${unit.unit_id}`,
+        context.actor_ref,
+        mode,
+        evidenceRef,
+        now
+      );
+
+      await captureOfflineIfNeeded({
+        mode,
+        domainId: "teaching_and_curriculum",
+        action: "teaching.define_curriculum_unit",
+        context,
+        payload,
+      });
+
+      return Object.freeze({
+        unit_id: unit.unit_id,
+        revision: nextRevision,
+        sync_status: syncStatus,
+        authoritative_acceptance: mode === "ONLINE",
+      });
+    },
+
+    // 39.3.2 — Teaching Execution: Lesson Preparation
     async publishLessonPlan({ context, lesson, mode = "ONLINE" }) {
+      assertNonEmptyString(lesson?.lesson_id, "lesson.lesson_id");
+      assertNonEmptyString(lesson?.course_code, "lesson.course_code");
+      assertNonEmptyString(lesson?.title, "lesson.title");
+
+      const objectives = Array.isArray(lesson.objectives) ? lesson.objectives : [];
+      const resourceRefs = Array.isArray(lesson.resource_refs) ? lesson.resource_refs : [];
       const payload = {
         lesson_id: lesson.lesson_id,
+        unit_id: lesson.unit_id ?? null,
         course_code: lesson.course_code,
         title: lesson.title,
-        objectives: lesson.objectives ?? [],
+        objectives,
+        resource_refs: resourceRefs,
       };
-      await authorizeAndGuardWrite({
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
         sharedServices,
         dataBoundary,
         domainId: "teaching_and_curriculum",
         namespace: "teaching.lesson_plans",
-        action: "curriculum.publish_lesson",
+        action: "teaching.publish_lesson_plan",
         resourceRef: `lesson:${lesson.lesson_id}`,
         context,
         mode,
         payload,
       });
 
-      const publishedAt = lesson.published_at ?? new Date().toISOString();
-      insertLesson.run(
+      const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
+      const now = lesson.updated_at ?? new Date().toISOString();
+
+      db.prepare(`
+        INSERT INTO teaching_lesson_plans (
+          lesson_id, tenant_id, institution_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, institution_id, lesson_id) DO UPDATE SET
+          unit_id = excluded.unit_id,
+          course_code = excluded.course_code,
+          title = excluded.title,
+          objectives_json = excluded.objectives_json,
+          resource_refs_json = excluded.resource_refs_json,
+          sync_status = excluded.sync_status,
+          updated_at = excluded.updated_at
+      `).run(
         lesson.lesson_id,
         context.tenant_id,
         context.institution_id,
+        lesson.unit_id ?? null,
         lesson.course_code,
         lesson.title,
-        JSON.stringify(lesson.objectives ?? []),
+        JSON.stringify(objectives),
+        JSON.stringify(resourceRefs),
+        syncStatus,
         context.actor_ref,
-        publishedAt
+        now
       );
 
-      if (mode === "OFFLINE" && offlineBridge?.captureOfflineCommand) {
-        await offlineBridge.captureOfflineCommand({
-          domain_id: "teaching_and_curriculum",
-          action: "curriculum.publish_lesson",
-          context,
-          payload,
-        });
-      }
+      insertAudit.run(
+        context.tenant_id,
+        context.institution_id,
+        "teaching_and_curriculum",
+        "teaching.publish_lesson_plan",
+        `lesson:${lesson.lesson_id}`,
+        context.actor_ref,
+        mode,
+        evidenceRef,
+        now
+      );
+
+      await captureOfflineIfNeeded({
+        mode,
+        domainId: "teaching_and_curriculum",
+        action: "teaching.publish_lesson_plan",
+        context,
+        payload,
+      });
 
       return Object.freeze({
         lesson_id: lesson.lesson_id,
-        course_code: lesson.course_code,
-        title: lesson.title,
+        sync_status: syncStatus,
         authoritative_acceptance: mode === "ONLINE",
-        sync_status: mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE",
       });
     },
 
-    async recordAttendanceMark({ context, mark, mode = "ONLINE" }) {
-      const validStatuses = new Set(["PRESENT", "ABSENT", "LATE", "EXCUSED"]);
-      if (!validStatuses.has(mark.status)) {
-        throw new Error(`INVALID_ATTENDANCE_STATUS: ${mark.status}`);
-      }
+    // 39.3.2 — Teaching Execution: Instructional Sessions
+    async scheduleInstructionalSession({ context, session, mode = "ONLINE" }) {
+      assertNonEmptyString(session?.session_id, "session.session_id");
+      assertNonEmptyString(session?.lesson_id, "session.lesson_id");
+      assertNonEmptyString(session?.cohort_id, "session.cohort_id");
+      assertNonEmptyString(session?.scheduled_date, "session.scheduled_date");
+
+      const payload = {
+        session_id: session.session_id,
+        lesson_id: session.lesson_id,
+        cohort_id: session.cohort_id,
+        scheduled_date: session.scheduled_date,
+        delivery_mode: session.delivery_mode ?? "IN_PERSON_LOW_DATA",
+      };
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
+        sharedServices,
+        dataBoundary,
+        domainId: "teaching_and_curriculum",
+        namespace: "teaching.lesson_plans",
+        action: "teaching.schedule_session",
+        resourceRef: `session:${session.session_id}`,
+        context,
+        mode,
+        payload,
+      });
+
+      const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
+      const now = session.created_at ?? new Date().toISOString();
+
+      db.prepare(`
+        INSERT INTO instructional_sessions (
+          session_id, tenant_id, institution_id, lesson_id, cohort_id, scheduled_date, delivery_mode, sync_status, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        session.session_id,
+        context.tenant_id,
+        context.institution_id,
+        session.lesson_id,
+        session.cohort_id,
+        session.scheduled_date,
+        payload.delivery_mode,
+        syncStatus,
+        context.actor_ref,
+        now
+      );
+
+      insertAudit.run(
+        context.tenant_id,
+        context.institution_id,
+        "teaching_and_curriculum",
+        "teaching.schedule_session",
+        `session:${session.session_id}`,
+        context.actor_ref,
+        mode,
+        evidenceRef,
+        now
+      );
+
+      await captureOfflineIfNeeded({
+        mode,
+        domainId: "teaching_and_curriculum",
+        action: "teaching.schedule_session",
+        context,
+        payload,
+      });
+
+      return Object.freeze({
+        session_id: session.session_id,
+        sync_status: syncStatus,
+        authoritative_acceptance: mode === "ONLINE",
+      });
+    },
+
+    // 39.3.2 — Teaching Execution: Assignments
+    async publishAssignment({ context, assignment, mode = "ONLINE" }) {
+      assertNonEmptyString(assignment?.assignment_id, "assignment.assignment_id");
+      assertNonEmptyString(assignment?.lesson_id, "assignment.lesson_id");
+      assertNonEmptyString(assignment?.title, "assignment.title");
+      assertNonEmptyString(assignment?.due_date, "assignment.due_date");
+
+      const payload = {
+        assignment_id: assignment.assignment_id,
+        lesson_id: assignment.lesson_id,
+        title: assignment.title,
+        instructions_summary: assignment.instructions_summary ?? "",
+        due_date: assignment.due_date,
+      };
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
+        sharedServices,
+        dataBoundary,
+        domainId: "teaching_and_curriculum",
+        namespace: "teaching.lesson_plans",
+        action: "teaching.publish_assignment",
+        resourceRef: `assignment:${assignment.assignment_id}`,
+        context,
+        mode,
+        payload,
+      });
+
+      const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
+      const now = assignment.created_at ?? new Date().toISOString();
+
+      db.prepare(`
+        INSERT INTO instructional_assignments (
+          assignment_id, tenant_id, institution_id, lesson_id, title, instructions_summary, due_date, sync_status, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        assignment.assignment_id,
+        context.tenant_id,
+        context.institution_id,
+        assignment.lesson_id,
+        assignment.title,
+        payload.instructions_summary,
+        assignment.due_date,
+        syncStatus,
+        context.actor_ref,
+        now
+      );
+
+      insertAudit.run(
+        context.tenant_id,
+        context.institution_id,
+        "teaching_and_curriculum",
+        "teaching.publish_assignment",
+        `assignment:${assignment.assignment_id}`,
+        context.actor_ref,
+        mode,
+        evidenceRef,
+        now
+      );
+
+      await captureOfflineIfNeeded({
+        mode,
+        domainId: "teaching_and_curriculum",
+        action: "teaching.publish_assignment",
+        context,
+        payload,
+      });
+
+      return Object.freeze({
+        assignment_id: assignment.assignment_id,
+        sync_status: syncStatus,
+        authoritative_acceptance: mode === "ONLINE",
+      });
+    },
+
+    // 39.3.2 — Classroom Attendance
+    async recordAttendanceMark({ context, mark, mode = "ONLINE", localScope = null }) {
+      assertNonEmptyString(mark?.mark_id, "mark.mark_id");
+      assertNonEmptyString(mark?.session_id, "mark.session_id");
+      assertNonEmptyString(mark?.learner_ref, "mark.learner_ref");
+      assertNonEmptyString(mark?.status, "mark.status");
+
+      const now = mark.recorded_at ?? new Date().toISOString();
       const payload = {
         mark_id: mark.mark_id,
         session_id: mark.session_id,
         learner_ref: mark.learner_ref,
         status: mark.status,
+        recorded_at: now,
       };
-      await authorizeAndGuardWrite({
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
         sharedServices,
         dataBoundary,
         domainId: "classroom_attendance",
@@ -232,54 +632,268 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const recordedAt = mark.recorded_at ?? new Date().toISOString();
-      insertAttendance.run(
+
+      db.prepare(`
+        INSERT INTO classroom_attendance_marks (
+          mark_id, tenant_id, institution_id, session_id, learner_ref, status, sync_status, recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
         mark.mark_id,
         context.tenant_id,
         context.institution_id,
         mark.session_id,
         mark.learner_ref,
         mark.status,
+        syncStatus,
         context.actor_ref,
-        recordedAt,
-        syncStatus
+        now
       );
 
-      if (mode === "OFFLINE" && offlineBridge?.captureOfflineCommand) {
-        await offlineBridge.captureOfflineCommand({
-          domain_id: "classroom_attendance",
-          action: "attendance.record_mark",
-          context,
-          payload,
-        });
-      }
+      insertAudit.run(
+        context.tenant_id,
+        context.institution_id,
+        "classroom_attendance",
+        "attendance.record_mark",
+        `attendance:${mark.mark_id}`,
+        context.actor_ref,
+        mode,
+        evidenceRef,
+        now
+      );
+
+      await captureOfflineIfNeeded({
+        mode,
+        domainId: "classroom_attendance",
+        action: "attendance.record_mark",
+        context,
+        payload,
+        localScope,
+      });
 
       return Object.freeze({
         mark_id: mark.mark_id,
-        session_id: mark.session_id,
-        learner_ref: mark.learner_ref,
-        status: mark.status,
-        authoritative_acceptance: mode === "ONLINE",
         sync_status: syncStatus,
+        authoritative_acceptance: mode === "ONLINE",
       });
     },
 
-    async recordMasteryCheckpoint({ context, checkpoint, mode = "ONLINE" }) {
-      if (typeof checkpoint.mastery_score !== "number" || checkpoint.mastery_score < 0 || checkpoint.mastery_score > 1) {
-        throw new Error("INVALID_MASTERY_SCORE: mastery_score must be between 0 and 1.");
+    // 39.3.3 — Learner Activity, Drafts & Participation Evidence
+    async submitLearnerActivity({ context, submission, mode = "ONLINE" }) {
+      assertNonEmptyString(submission?.submission_id, "submission.submission_id");
+      assertNonEmptyString(submission?.assignment_id, "submission.assignment_id");
+      assertNonEmptyString(submission?.learner_ref, "submission.learner_ref");
+      assertNonEmptyString(submission?.artifact_digest, "submission.artifact_digest");
+
+      const state = submission.submission_state ?? "SUBMITTED";
+      if (state !== "DRAFT" && state !== "SUBMITTED") {
+        throw new Error(`INVALID_SUBMISSION_STATE: Expected DRAFT or SUBMITTED, got ${state}.`);
       }
+
+      const expectedVersion = submission.expected_version ?? 0;
+      const existing = db.prepare(`
+        SELECT version FROM learner_activity_submissions
+        WHERE tenant_id = ? AND institution_id = ? AND submission_id = ?
+      `).get(context.tenant_id, context.institution_id, submission.submission_id);
+
+      if (existing && existing.version !== expectedVersion) {
+        throw new Error(
+          `SUBMISSION_VERSION_CONFLICT: Expected version ${expectedVersion}, found ${existing.version}. Last-write-wins is prohibited.`
+        );
+      }
+
+      const nextVersion = (existing?.version ?? 0) + 1;
+      const payload = {
+        submission_id: submission.submission_id,
+        assignment_id: submission.assignment_id,
+        learner_ref: submission.learner_ref,
+        submission_state: state,
+        artifact_digest: submission.artifact_digest,
+        summary_notes: submission.summary_notes ?? "",
+        version: nextVersion,
+      };
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
+        sharedServices,
+        dataBoundary,
+        domainId: "learning_progress",
+        namespace: "learning.activity",
+        action: "learning.submit_activity",
+        resourceRef: `submission:${submission.submission_id}`,
+        context,
+        mode,
+        payload,
+      });
+
+      const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
+      const now = submission.submitted_at ?? new Date().toISOString();
+
+      db.prepare(`
+        INSERT INTO learner_activity_submissions (
+          submission_id, tenant_id, institution_id, assignment_id, learner_ref, submission_state, artifact_digest, summary_notes, version, sync_status, submitted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, institution_id, submission_id) DO UPDATE SET
+          submission_state = excluded.submission_state,
+          artifact_digest = excluded.artifact_digest,
+          summary_notes = excluded.summary_notes,
+          version = excluded.version,
+          sync_status = excluded.sync_status,
+          submitted_at = excluded.submitted_at
+      `).run(
+        submission.submission_id,
+        context.tenant_id,
+        context.institution_id,
+        submission.assignment_id,
+        submission.learner_ref,
+        state,
+        submission.artifact_digest,
+        payload.summary_notes,
+        nextVersion,
+        syncStatus,
+        now
+      );
+
+      insertAudit.run(
+        context.tenant_id,
+        context.institution_id,
+        "learning_progress",
+        "learning.submit_activity",
+        `submission:${submission.submission_id}`,
+        context.actor_ref,
+        mode,
+        evidenceRef,
+        now
+      );
+
+      await captureOfflineIfNeeded({
+        mode,
+        domainId: "learning_progress",
+        action: "learning.submit_activity",
+        context,
+        payload,
+      });
+
+      return Object.freeze({
+        submission_id: submission.submission_id,
+        submission_state: state,
+        version: nextVersion,
+        sync_status: syncStatus,
+        official_grade_created: false,
+        authoritative_acceptance: mode === "ONLINE",
+      });
+    },
+
+    // 39.3.3 — Formative Educator Feedback (Never Official Grades)
+    async recordEducatorFeedback({ context, feedback, mode = "ONLINE" }) {
+      assertNonEmptyString(feedback?.feedback_id, "feedback.feedback_id");
+      assertNonEmptyString(feedback?.submission_id, "feedback.submission_id");
+      assertNonEmptyString(feedback?.learner_ref, "feedback.learner_ref");
+      assertNonEmptyString(feedback?.guidance_notes, "feedback.guidance_notes");
+
+      const payload = {
+        feedback_id: feedback.feedback_id,
+        submission_id: feedback.submission_id,
+        learner_ref: feedback.learner_ref,
+        guidance_notes: feedback.guidance_notes,
+        mastery_signal: feedback.mastery_signal ?? "DEVELOPING",
+      };
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
+        sharedServices,
+        dataBoundary,
+        domainId: "learning_progress",
+        namespace: "learning.activity",
+        action: "learning.record_feedback",
+        resourceRef: `feedback:${feedback.feedback_id}`,
+        context,
+        mode,
+        payload,
+      });
+
+      const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
+      const now = feedback.recorded_at ?? new Date().toISOString();
+
+      db.prepare(`
+        INSERT INTO educator_formative_feedback (
+          feedback_id, tenant_id, institution_id, submission_id, learner_ref, guidance_notes, mastery_signal, sync_status, recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        feedback.feedback_id,
+        context.tenant_id,
+        context.institution_id,
+        feedback.submission_id,
+        feedback.learner_ref,
+        feedback.guidance_notes,
+        payload.mastery_signal,
+        syncStatus,
+        context.actor_ref,
+        now
+      );
+
+      insertAudit.run(
+        context.tenant_id,
+        context.institution_id,
+        "learning_progress",
+        "learning.record_feedback",
+        `feedback:${feedback.feedback_id}`,
+        context.actor_ref,
+        mode,
+        evidenceRef,
+        now
+      );
+
+      await captureOfflineIfNeeded({
+        mode,
+        domainId: "learning_progress",
+        action: "learning.record_feedback",
+        context,
+        payload,
+      });
+
+      return Object.freeze({
+        feedback_id: feedback.feedback_id,
+        sync_status: syncStatus,
+        official_grade_created: false,
+        authoritative_acceptance: mode === "ONLINE",
+      });
+    },
+
+    // 39.3.3 & 39.3.4 — Self-Paced Mastery Checkpoints
+    async recordMasteryCheckpoint({ context, checkpoint, mode = "ONLINE", localScope = null }) {
+      assertNonEmptyString(checkpoint?.checkpoint_id, "checkpoint.checkpoint_id");
+      assertNonEmptyString(checkpoint?.learner_ref, "checkpoint.learner_ref");
+      assertNonEmptyString(checkpoint?.lesson_id, "checkpoint.lesson_id");
+
+      if (typeof checkpoint.mastery_score !== "number" || !Number.isFinite(checkpoint.mastery_score)) {
+        throw new Error("INVALID_FIELD: checkpoint.mastery_score must be a finite number.");
+      }
+
+      const expectedRevision = checkpoint.expected_revision ?? 0;
+      const existing = db.prepare(`
+        SELECT revision FROM learner_progress_checkpoints
+        WHERE tenant_id = ? AND institution_id = ? AND checkpoint_id = ?
+      `).get(context.tenant_id, context.institution_id, checkpoint.checkpoint_id);
+
+      if (existing && existing.revision !== expectedRevision) {
+        throw new Error(
+          `MASTERY_REVISION_CONFLICT: Expected revision ${expectedRevision}, found ${existing.revision}. Last-write-wins is prohibited.`
+        );
+      }
+
+      const nextRevision = (existing?.revision ?? 0) + 1;
       const payload = {
         checkpoint_id: checkpoint.checkpoint_id,
         learner_ref: checkpoint.learner_ref,
         lesson_id: checkpoint.lesson_id,
         mastery_score: checkpoint.mastery_score,
+        revision: nextRevision,
       };
-      await authorizeAndGuardWrite({
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
         sharedServices,
         dataBoundary,
         domainId: "learning_progress",
         namespace: "learning.mastery",
-        action: "learning.record_checkpoint",
+        action: "learning.record_mastery",
         resourceRef: `checkpoint:${checkpoint.checkpoint_id}`,
         context,
         mode,
@@ -287,55 +901,124 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const completedAt = checkpoint.completed_at ?? new Date().toISOString();
-      insertProgress.run(
+      const now = checkpoint.recorded_at ?? new Date().toISOString();
+
+      db.prepare(`
+        INSERT INTO learner_progress_checkpoints (
+          checkpoint_id, tenant_id, institution_id, learner_ref, lesson_id, mastery_score, revision, sync_status, recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(tenant_id, institution_id, checkpoint_id) DO UPDATE SET
+          mastery_score = excluded.mastery_score,
+          revision = excluded.revision,
+          sync_status = excluded.sync_status,
+          recorded_at = excluded.recorded_at
+      `).run(
         checkpoint.checkpoint_id,
         context.tenant_id,
         context.institution_id,
         checkpoint.learner_ref,
         checkpoint.lesson_id,
         checkpoint.mastery_score,
-        completedAt,
-        syncStatus
+        nextRevision,
+        syncStatus,
+        context.actor_ref,
+        now
       );
 
-      if (mode === "OFFLINE" && offlineBridge?.captureOfflineCommand) {
-        await offlineBridge.captureOfflineCommand({
-          domain_id: "learning_progress",
-          action: "learning.record_checkpoint",
-          context,
-          payload,
-        });
-      }
+      insertAudit.run(
+        context.tenant_id,
+        context.institution_id,
+        "learning_progress",
+        "learning.record_mastery",
+        `checkpoint:${checkpoint.checkpoint_id}`,
+        context.actor_ref,
+        mode,
+        evidenceRef,
+        now
+      );
+
+      await captureOfflineIfNeeded({
+        mode,
+        domainId: "learning_progress",
+        action: "learning.record_mastery",
+        context,
+        payload,
+        localScope,
+      });
 
       return Object.freeze({
         checkpoint_id: checkpoint.checkpoint_id,
-        learner_ref: checkpoint.learner_ref,
-        lesson_id: checkpoint.lesson_id,
-        mastery_score: checkpoint.mastery_score,
-        authoritative_acceptance: mode === "ONLINE",
+        revision: nextRevision,
         sync_status: syncStatus,
+        official_grade_created: false,
+        authoritative_acceptance: mode === "ONLINE",
       });
     },
 
     listLearnerProgress({ tenantId, institutionId, learnerRef }) {
       const rows = db.prepare(`
-        SELECT checkpoint_id, learner_ref, lesson_id, mastery_score, completed_at, sync_status
-        FROM learning_progress_checkpoints
+        SELECT checkpoint_id, learner_ref, lesson_id, mastery_score, revision, sync_status, recorded_by, recorded_at
+        FROM learner_progress_checkpoints
         WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
-        ORDER BY completed_at ASC
+        ORDER BY recorded_at ASC
       `).all(tenantId, institutionId, learnerRef);
       return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
     },
 
-    listSessionAttendance({ tenantId, institutionId, sessionId }) {
+    listLearnerSubmissions({ tenantId, institutionId, learnerRef }) {
       const rows = db.prepare(`
-        SELECT mark_id, session_id, learner_ref, status, recorded_by, recorded_at, sync_status
-        FROM attendance_marks
-        WHERE tenant_id = ? AND institution_id = ? AND session_id = ?
-        ORDER BY learner_ref ASC
-      `).all(tenantId, institutionId, sessionId);
+        SELECT submission_id, assignment_id, learner_ref, submission_state, artifact_digest, summary_notes, version, sync_status, submitted_at
+        FROM learner_activity_submissions
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+        ORDER BY submitted_at ASC
+      `).all(tenantId, institutionId, learnerRef);
       return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
+    },
+
+    // 39.3.5 — Governed Cross-Domain Handoff Envelopes (Assessment, Family, Operations, Resources, Collaboration)
+    buildAssessmentHandoffEnvelope({ tenantId, institutionId, learnerRef }) {
+      const submissions = this.listLearnerSubmissions({ tenantId, institutionId, learnerRef });
+      const checkpoints = this.listLearnerProgress({ tenantId, institutionId, learnerRef });
+
+      return Object.freeze({
+        contract_type: "learning_to_assessment_evidence_v1",
+        source_domain: "learning_progress",
+        target_domain: "assessment",
+        tenant_id: tenantId,
+        institution_id: institutionId,
+        learner_ref: learnerRef,
+        authoritative_grade_granted: false,
+        requires_assessment_domain_moderation: true,
+        activity_submissions: submissions,
+        mastery_checkpoints: checkpoints,
+      });
+    },
+
+    buildFamilyProgressDigest({ tenantId, institutionId, learnerRef }) {
+      const attendanceCount = db.prepare(`
+        SELECT COUNT(*) AS cnt FROM classroom_attendance_marks
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+      `).get(tenantId, institutionId, learnerRef).cnt;
+
+      const feedbackRows = db.prepare(`
+        SELECT feedback_id, submission_id, mastery_signal, guidance_notes, recorded_at
+        FROM educator_formative_feedback
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+        ORDER BY recorded_at ASC
+      `).all(tenantId, institutionId, learnerRef);
+
+      const digest = {
+        contract_type: "learning_to_family_digest_v1",
+        source_domain: "learning_progress",
+        target_domain: "family_communication",
+        tenant_id: tenantId,
+        institution_id: institutionId,
+        learner_ref: learnerRef,
+        attendance_marks_recorded: attendanceCount,
+        formative_feedback: feedbackRows.map((f) => ({ ...f })),
+      };
+      assertLowDataBound(digest);
+      return Object.freeze(digest);
     },
 
     close() {
