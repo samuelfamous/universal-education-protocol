@@ -1,0 +1,424 @@
+import { randomUUID } from "node:crypto";
+import {
+  validateEventEnvelope,
+  validateMessageEnvelope
+} from "../validation/uep-validators.mjs";
+import { LOCAL_ACTION_STATE } from "./local-action-lifecycle.mjs";
+import { assertLocalActionScope } from "./local-action-journal-repository.mjs";
+
+function requireFunction(fn, name) {
+  if (typeof fn !== "function") {
+    throw new TypeError(`${name} must be a function.`);
+  }
+  return fn;
+}
+
+function requireNonEmptyString(value, name) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new TypeError(`${name} must be a non-empty string.`);
+  }
+  return value.trim();
+}
+
+export function buildSynchronizationCommandEnvelope(
+  action,
+  {
+    nowIso = new Date().toISOString(),
+    messageId = `msg-${randomUUID()}`,
+    contractVersion = "1.0.0"
+  } = {}
+) {
+  if (!action || typeof action !== "object") {
+    throw new TypeError("Local action record is required.");
+  }
+
+  const attemptMessageId = requireNonEmptyString(messageId, "messageId");
+
+  return Object.freeze({
+    message_id: attemptMessageId,
+    message_type: "command",
+    protocol_version: "0.1.0",
+    contract_id: `omnied.${action.domain}.${action.operation_type}`,
+    contract_version: contractVersion,
+    producer_identity: `device:${action.device_id}`,
+    created_at: nowIso,
+    ...(action.correlation_id ? { correlation_id: action.correlation_id } : {}),
+    causation_id: action.event_id,
+    context_references: Object.freeze({
+      tenant_id: action.tenant_id,
+      ...(action.record_owner_institution_id
+        ? { record_owner_institution_id: action.record_owner_institution_id }
+        : {}),
+      idempotency_key: action.idempotency_key,
+      source_device_ref: action.device_id
+    }),
+    payload: Object.freeze({
+      action_id: action.action_id,
+      idempotency_key: action.idempotency_key,
+      payload_digest: action.payload_digest,
+      event: action.event
+    })
+  });
+}
+
+export function createOfflineSynchronizationService({
+  journalService,
+  submitAuthorizedEvent,
+  resolveTrustedScope,
+  resolveAuthorizationEvidence,
+  verifyServerDisposition,
+  getCurrentAuthorityRevision = null,
+  messageIdFactory = () => `msg-${randomUUID()}`
+}) {
+  if (!journalService || typeof journalService !== "object") {
+    throw new TypeError("journalService is required.");
+  }
+  requireFunction(submitAuthorizedEvent, "submitAuthorizedEvent");
+  requireFunction(resolveTrustedScope, "resolveTrustedScope");
+  requireFunction(resolveAuthorizationEvidence, "resolveAuthorizationEvidence");
+  requireFunction(verifyServerDisposition, "verifyServerDisposition");
+  requireFunction(messageIdFactory, "messageIdFactory");
+
+  async function synchronizeAction(actionId, { localScope, nowIso = new Date().toISOString() } = {}) {
+    const id = requireNonEmptyString(actionId, "actionId");
+    const scope = assertLocalActionScope(localScope);
+    const action = journalService.getAction(id, scope);
+    if (!action) {
+      throw new Error(`Local action ${id} was not found in scope.`);
+    }
+
+    if (
+      action.lifecycle_state !== LOCAL_ACTION_STATE.QUEUED &&
+      action.lifecycle_state !== LOCAL_ACTION_STATE.RETRY_REQUIRED
+    ) {
+      throw new Error(
+        `Action ${id} is in state ${action.lifecycle_state} and cannot be synchronized.`
+      );
+    }
+
+    const nowMs = Date.parse(nowIso);
+    if (Number.isNaN(nowMs)) {
+      throw new TypeError("nowIso must be a valid ISO-8601 timestamp.");
+    }
+
+    // 1. Fail closed when institutional authority evidence was not captured locally
+    if (
+      action.authority_revision === null ||
+      action.authority_expires_at === null ||
+      action.authority_available !== true
+    ) {
+      return Object.freeze({
+        status: "blocked_missing_authority",
+        authoritative_acceptance: false,
+        reason: "Offline action lacks institutionally issued authority revision or expiry",
+        action
+      });
+    }
+
+    // 2. Fail closed before server submission if offline authority window expired
+    if (Date.parse(action.authority_expires_at) <= nowMs) {
+      return Object.freeze({
+        status: "blocked_stale_authority",
+        authoritative_acceptance: false,
+        reason: "Offline authority window expired prior to synchronization",
+        action
+      });
+    }
+
+    // 3. Fail closed before server submission if tenant authority revision advanced
+    let observedRevision = action.authority_revision;
+    if (typeof getCurrentAuthorityRevision === "function") {
+      observedRevision = await getCurrentAuthorityRevision(action.tenant_id);
+      if (
+        typeof observedRevision === "number" &&
+        observedRevision > action.authority_revision
+      ) {
+        return Object.freeze({
+          status: "blocked_stale_authority",
+          authoritative_acceptance: false,
+          reason: `Stale authority revision: captured at ${action.authority_revision}, current is ${observedRevision}`,
+          action
+        });
+      }
+    }
+
+    // 4. Validate UEP event and message contracts before transmitting
+    const eventValidation = validateEventEnvelope(action.event);
+    if (!eventValidation.valid) {
+      return Object.freeze({
+        status: "blocked_invalid_contract",
+        authoritative_acceptance: false,
+        reason: "Event payload failed UEP event-envelope schema validation",
+        action
+      });
+    }
+
+    const attemptMessageId = requireNonEmptyString(messageIdFactory(action), "attemptMessageId");
+    const commandEnvelope = buildSynchronizationCommandEnvelope(action, {
+      nowIso,
+      messageId: attemptMessageId
+    });
+    const messageValidation = validateMessageEnvelope(commandEnvelope);
+    if (!messageValidation.valid) {
+      return Object.freeze({
+        status: "blocked_invalid_contract",
+        authoritative_acceptance: false,
+        reason: "Outbound command failed UEP message-envelope schema validation",
+        action
+      });
+    }
+
+    // 5. Layer 1 requires RETRY_REQUIRED -> QUEUED before SUBMITTING
+    if (action.lifecycle_state === LOCAL_ACTION_STATE.RETRY_REQUIRED) {
+      journalService.queueAction({
+        action_id: id,
+        localScope: scope,
+        actor_ref: action.actor_ref,
+        occurred_at: nowIso,
+        reason: "Re-queued action after transient retry state"
+      });
+    }
+
+    // 6. Transition QUEUED -> SUBMITTING
+    journalService.beginSubmission({
+      action_id: id,
+      localScope: scope,
+      actor_ref: action.actor_ref,
+      attempt_message_id: attemptMessageId,
+      occurred_at: nowIso,
+      reason: `Submitting attempt ${action.attempt_count + 1} via message ${attemptMessageId}`
+    });
+
+    // 7. Execute authorized UEP submission; transient or unknown outcomes move SUBMITTING -> RETRY_REQUIRED
+    let ingestionResponse;
+    try {
+      const trustedScope = await resolveTrustedScope(action);
+      const authorizationEvidence = await resolveAuthorizationEvidence(action, trustedScope);
+      ingestionResponse = await submitAuthorizedEvent({
+        command_envelope: commandEnvelope,
+        event: action.event,
+        trusted_scope: trustedScope,
+        authorization_evidence: authorizationEvidence,
+        received_at: nowIso
+      });
+    } catch (error) {
+      const retried = journalService.markRetryRequired({
+        action_id: id,
+        localScope: scope,
+        actor_ref: action.actor_ref,
+        attempt_message_id: attemptMessageId,
+        occurred_at: nowIso,
+        reason: `Unknown or interrupted submission outcome: ${error?.message ?? "transport failure"}`
+      });
+      return Object.freeze({
+        status: "retry_required",
+        authoritative_acceptance: false,
+        action: retried
+      });
+    }
+
+    const submissionId =
+      typeof ingestionResponse?.submission_id === "string" &&
+      ingestionResponse.submission_id.trim().length > 0
+        ? ingestionResponse.submission_id.trim()
+        : `sub-unassigned-${attemptMessageId}`;
+    const serverDisposition = ingestionResponse?.disposition ?? "PENDING";
+    const identityResult = ingestionResponse?.identity_result ?? "FIRST_SEEN";
+    const serverEvidenceRef =
+      typeof ingestionResponse?.server_evidence_ref === "string" &&
+      ingestionResponse.server_evidence_ref.trim().length > 0
+        ? ingestionResponse.server_evidence_ref.trim()
+        : submissionId;
+
+    // 8. Record transport receipt (SUBMITTING -> SUBMITTED)
+    journalService.recordSubmitted({
+      action_id: id,
+      localScope: scope,
+      actor_ref: action.actor_ref,
+      attempt_message_id: attemptMessageId,
+      server_submission_id: submissionId,
+      occurred_at: nowIso,
+      reason: `Submission received by UEP service (submission_id=${submissionId})`
+    });
+
+    // 9. Integrity conflict moves SUBMITTED -> CONFLICTED
+    if (identityResult === "INTEGRITY_CONFLICT") {
+      const conflicted = journalService.markConflicted({
+        action_id: id,
+        localScope: scope,
+        actor_ref: action.actor_ref,
+        server_submission_id: submissionId,
+        server_disposition: serverDisposition,
+        occurred_at: nowIso,
+        reason: "UEP ledger detected an integrity conflict for event_id"
+      });
+      return Object.freeze({
+        status: "conflicted",
+        authoritative_acceptance: false,
+        action: conflicted
+      });
+    }
+
+    // 10. Enter server-backed PENDING state (never authoritative acceptance)
+    const pending = journalService.recordAwaitingDisposition({
+      action_id: id,
+      localScope: scope,
+      actor_ref: action.actor_ref,
+      server_submission_id: submissionId,
+      server_disposition: "PENDING",
+      server_evidence_ref: serverEvidenceRef,
+      observed_authority_revision: observedRevision,
+      occurred_at: nowIso,
+      reason: "Recorded in UEP event ledger; awaiting institutional disposition"
+    });
+
+    if (serverDisposition === "REJECTED") {
+      const rejected = journalService.recordVerifiedDispositionOutcome({
+        action_id: id,
+        localScope: scope,
+        actor_ref: action.actor_ref,
+        to_state: LOCAL_ACTION_STATE.REJECTED,
+        server_submission_id: submissionId,
+        server_disposition: "REJECTED",
+        server_evidence_ref: serverEvidenceRef,
+        verified_acceptance: false,
+        observed_authority_revision: observedRevision,
+        occurred_at: nowIso,
+        reason: "UEP submission rejected by receiving authority"
+      });
+      return Object.freeze({
+        status: "rejected",
+        authoritative_acceptance: false,
+        action: rejected
+      });
+    }
+
+    if (serverDisposition === "QUARANTINED" || identityResult === "DUPLICATE") {
+      const quarantined = journalService.recordVerifiedDispositionOutcome({
+        action_id: id,
+        localScope: scope,
+        actor_ref: action.actor_ref,
+        to_state: LOCAL_ACTION_STATE.QUARANTINED,
+        server_submission_id: submissionId,
+        server_disposition: "QUARANTINED",
+        server_evidence_ref: serverEvidenceRef,
+        verified_acceptance: false,
+        observed_authority_revision: observedRevision,
+        occurred_at: nowIso,
+        reason:
+          identityResult === "DUPLICATE"
+            ? "Duplicate event identity quarantined by UEP ledger without secondary effect"
+            : "Submission quarantined pending institutional verification"
+      });
+      return Object.freeze({
+        status: "quarantined",
+        authoritative_acceptance: false,
+        action: quarantined
+      });
+    }
+
+    return Object.freeze({
+      status: "awaiting_disposition",
+      authoritative_acceptance: false,
+      action: pending
+    });
+  }
+
+  async function reconcileDispositionUpdate({
+    action_id,
+    localScope,
+    actor_ref,
+    transition_id,
+    server_submission_id,
+    disposition,
+    server_evidence_ref,
+    disposition_proof,
+    observed_authority_revision,
+    occurred_at = new Date().toISOString(),
+    reason
+  }) {
+    const id = requireNonEmptyString(action_id, "action_id");
+    const scope = assertLocalActionScope(localScope);
+    const subId = requireNonEmptyString(server_submission_id, "server_submission_id");
+    const disp = requireNonEmptyString(disposition, "disposition");
+    const evidenceRef = requireNonEmptyString(server_evidence_ref, "server_evidence_ref");
+
+    const current = journalService.getAction(id, scope);
+    if (!current) {
+      throw new Error(`Local action ${id} was not found in scope.`);
+    }
+    if (current.server_submission_id && current.server_submission_id !== subId) {
+      throw new Error(
+        `Submission ID mismatch for action ${id}: expected ${current.server_submission_id}, got ${subId}.`
+      );
+    }
+
+    // Independent verifier must confirm server-issued disposition bound to this exact action, submission, tenant, and institution
+    const verification = await verifyServerDisposition({
+      action: current,
+      localScope: scope,
+      server_submission_id: subId,
+      disposition: disp,
+      server_evidence_ref: evidenceRef,
+      disposition_proof,
+      observed_authority_revision
+    });
+
+    if (!verification || verification.verified !== true) {
+      throw new Error(
+        `Server disposition verification failed for action ${id}: ${verification?.reason ?? "unverified disposition evidence"}`
+      );
+    }
+
+    let targetState;
+    if (disp === "ACCEPTED") {
+      targetState = LOCAL_ACTION_STATE.ACCEPTED;
+    } else if (disp === "REJECTED") {
+      targetState = LOCAL_ACTION_STATE.REJECTED;
+    } else if (disp === "QUARANTINED") {
+      targetState = LOCAL_ACTION_STATE.QUARANTINED;
+    } else if (disp === "PENDING") {
+      targetState = LOCAL_ACTION_STATE.PENDING;
+    } else {
+      throw new TypeError(`Unsupported disposition reconciliation target: ${disp}`);
+    }
+
+    const updated = journalService.recordVerifiedDispositionOutcome({
+      action_id: id,
+      localScope: scope,
+      actor_ref: actor_ref ?? current.actor_ref,
+      transition_id,
+      to_state: targetState,
+      server_submission_id: subId,
+      server_disposition: disp,
+      server_evidence_ref: evidenceRef,
+      verified_acceptance: disp === "ACCEPTED",
+      observed_authority_revision,
+      occurred_at,
+      reason: reason ?? `Verified institutional disposition updated to ${disp}`
+    });
+
+    return Object.freeze({
+      status: disp.toLowerCase(),
+      authoritative_acceptance: updated.authoritative_acceptance,
+      action: updated
+    });
+  }
+
+  async function synchronizePendingBatch({ localScope, limit = 100, nowIso = new Date().toISOString() } = {}) {
+    const scope = assertLocalActionScope(localScope);
+    const queue = journalService.getQueuedActions(limit, scope);
+    const results = [];
+    for (const item of queue) {
+      const res = await synchronizeAction(item.action_id, { localScope: scope, nowIso });
+      results.push(res);
+    }
+    return Object.freeze(results);
+  }
+
+  return Object.freeze({
+    synchronizeAction,
+    reconcileDispositionUpdate,
+    synchronizePendingBatch
+  });
+}

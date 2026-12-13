@@ -1,0 +1,102 @@
+export {
+  LOCAL_ACTION_STATE,
+  isLocalActionState,
+  isTerminalLocalActionState,
+  getAllowedLocalActionTransitions,
+  assertLocalActionTransition
+} from "./local-action-lifecycle.mjs";
+
+export {
+  LOCAL_ACTION_REPOSITORY_METHODS,
+  LOCAL_ACTION_REPOSITORY_RESULT,
+  assertLocalActionScope,
+  assertLocalActionRecord,
+  assertLocalActionJournalRepository,
+  assertLocalActionRepositoryTransition
+} from "./local-action-journal-repository.mjs";
+
+export {
+  initializeLocalDeviceJournalDatabase,
+  createSqliteLocalActionJournalRepository
+} from "./sqlite-local-action-journal-repository.mjs";
+
+export {
+  LOCAL_ACTION_SCOPE,
+  computePayloadDigest,
+  createLocalActionJournalService
+} from "./local-action-journal.mjs";
+
+export {
+  buildSynchronizationCommandEnvelope,
+  createOfflineSynchronizationService
+} from "./synchronization-service.mjs";
+
+export {
+  deriveProgressActionIdentity,
+  createLearningProgressWorkflow
+} from "./learning-progress-workflow.mjs";
+
+export {
+  ALLOWED_ATTENDANCE_STATUSES,
+  deriveAttendanceActionIdentity,
+  createClassroomAttendanceWorkflow
+} from "./classroom-attendance-workflow.mjs";
+
+export {
+  SERVER_DISPOSITION_PROOF_DOMAIN,
+  buildCanonicalDispositionPayload,
+  signServerDispositionProof,
+  createCryptographicServerDispositionVerifier
+} from "./server-disposition-verifier.mjs";
+
+export {
+  defineDomainActionContract,
+  createContractOfflineWorkflow
+} from "./domain-action-contract.mjs";
+
+export {
+  AT_REST_CIPHER_ALGORITHM,
+  buildRecordAad,
+  encryptLocalRecordAtRest,
+  decryptLocalRecordAtRest
+} from "./device-at-rest-cipher.mjs";
+export {
+  DEVICE_TRUST_STATE,
+  createDeviceTrustManager
+} from "./device-trust-manager.mjs";
+export {
+  OFFLINE_AUTHORITY_SNAPSHOT_DOMAIN,
+  buildCanonicalAuthoritySnapshotPayload,
+  signOfflineAuthoritySnapshot,
+  createOfflineAuthoritySnapshotVerifier,
+  DEFAULT_MAX_OFFLINE_VALIDITY_MS,
+  AUTHORITY_SNAPSHOT_STATUS
+} from "./offline-authority-snapshot.mjs";
+
+export {
+  KEY_PROTECTION_LEVEL,
+  DEVICE_KEY_STATUS,
+  assertDeviceKeyProvider,
+  createUnavailableDeviceKeyProvider,
+  createEphemeralTestDeviceKeyProvider
+} from "./device-key-provider.mjs";
+
+export {
+  LOCAL_DATA_PROTECTION_VERSION,
+  LOCAL_CIPHER_ALGORITHM,
+  LOCAL_DATA_CLASSIFICATION,
+  buildLocalProtectionAad,
+  createLocalDataProtection
+} from "./local-data-protection.mjs";
+
+export {
+  DEVICE_REGISTRATION_STATE,
+  isTerminalDeviceRegistrationState,
+  createDeviceRegistrationService
+} from "./device-registration-service.mjs";
+
+export {
+  createLocalIntegrityVerifier,
+  createLocalRetentionService,
+  createSecureSynchronizationBoundary
+} from "./local-security-boundary.mjs";
