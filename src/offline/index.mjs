@@ -114,3 +114,23 @@ export {
   createMacOsKeychainDeviceKeyProvider,
   createLinuxTpmDeviceKeyProvider
 } from './platform-device-key-provider.mjs';
+
+export {
+  OFFLINE_CONFLICT_CLASSIFICATION,
+  CONFLICT_RESOLUTION_DISPOSITION,
+  isSafeguardingAction,
+  evaluateSafeguardingSyncGuard,
+  computeRetryBackoff,
+  createOfflineConflictRegistry,
+  createResumableSyncCoordinator
+} from './synchronization-conflict-assurance.mjs';
+
+export {
+  SYNC_HEALTH_STATUS,
+  sanitizeSyncDiagnosticSnapshot,
+  buildIncrementalSyncBatch,
+  decodeIncrementalSyncBatch,
+  createBandwidthBudgetTracker,
+  evaluateQueueAgeDiagnostics,
+  createSyncHealthMonitor
+} from "./sync-efficiency-observability.mjs";
