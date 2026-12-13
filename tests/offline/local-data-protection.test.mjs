@@ -119,3 +119,58 @@ test("encrypts and decrypts with wrapped DEK, blocks cross-scope/tamper/revocati
     /COMPROMISED_REVOKED/i
   );
 });
+
+test("zeroizes unwrapped DEK buffer on both success and failure exit paths", () => {
+  const baseProvider = createEphemeralTestDeviceKeyProvider({
+    tenant_id: "tenant-1",
+    institution_id: "inst-1",
+    device_id: "dev-1"
+  });
+  baseProvider.provisionKey({ key_id: "master-k1" });
+
+  let lastUnwrappedDek = null;
+  const wrappedProvider = {
+    ...baseProvider,
+    unwrapDataKey(wrappedDek) {
+      const dek = baseProvider.unwrapDataKey(wrappedDek);
+      lastUnwrappedDek = dek;
+      return dek;
+    }
+  };
+
+  const aadContext = {
+    tenant_id: "tenant-1",
+    institution_id: "inst-1",
+    device_id: "dev-1",
+    action_id: "act-1",
+    event_id: "evt-1",
+    payload_digest: "sha256:abc",
+    data_classification: LOCAL_DATA_CLASSIFICATION.EDUCATIONAL_RECORD
+  };
+
+  const protector = createLocalDataProtection({
+    deviceKeyProvider: wrappedProvider,
+    allowEphemeralTestProvider: true
+  });
+
+  const protectedRec = protector.protectRecord({
+    plaintext: JSON.stringify({ lesson: "fractions" }),
+    aadContext,
+    wrappingKeyId: "master-k1"
+  });
+
+  const plain = protector.unprotectRecord({ protectedRecord: protectedRec, aadContext });
+  assert.equal(plain, JSON.stringify({ lesson: "fractions" }));
+  assert.ok(Buffer.isBuffer(lastUnwrappedDek));
+  assert.ok(lastUnwrappedDek.every((byte) => byte === 0));
+
+  const badIvRec = {
+    ...protectedRec,
+    iv: Buffer.from("short").toString("base64url")
+  };
+  assert.throws(
+    () => protector.unprotectRecord({ protectedRecord: badIvRec, aadContext }),
+    /Invalid IV or authentication tag length/i
+  );
+  assert.ok(lastUnwrappedDek.every((byte) => byte === 0));
+});

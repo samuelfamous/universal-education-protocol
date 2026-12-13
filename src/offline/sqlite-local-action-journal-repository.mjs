@@ -13,6 +13,7 @@ import {
   encryptLocalRecordAtRest,
   decryptLocalRecordAtRest
 } from "./device-at-rest-cipher.mjs";
+import { LOCAL_DATA_CLASSIFICATION } from "./local-data-protection.mjs";
 
 const GENESIS_CHAIN_HASH = "0".repeat(64);
 
@@ -261,14 +262,14 @@ export function initializeLocalDeviceJournalDatabase(db) {
 
 export function createSqliteLocalActionJournalRepository(
   databaseOrPath,
-  { deviceTrustManager = null, requireAtRestEncryption = false } = {}
+  { deviceTrustManager = null, localDataProtection = null, requireAtRestEncryption = false } = {}
 ) {
   const ownsDatabase = typeof databaseOrPath === "string";
   if (ownsDatabase && databaseOrPath.trim().length === 0) {
     throw new TypeError("databasePath must be a non-empty string.");
   }
-  if (requireAtRestEncryption && !deviceTrustManager) {
-    throw new TypeError("deviceTrustManager is required when requireAtRestEncryption is enabled.");
+  if (requireAtRestEncryption && !deviceTrustManager && !localDataProtection) {
+    throw new TypeError("deviceTrustManager or localDataProtection is required when requireAtRestEncryption is enabled.");
   }
 
   if (ownsDatabase) {
@@ -318,6 +319,33 @@ export function createSqliteLocalActionJournalRepository(
       throw new Error(`Local integrity error on action ${row.action_id}: corrupt JSON (${err.message}).`);
     }
 
+    const rowAadContext = {
+      tenant_id: row.tenant_id,
+      institution_id: row.record_owner_institution_id,
+      device_id: row.device_id,
+      action_id: row.action_id,
+      event_id: row.event_id,
+      payload_digest: row.payload_digest
+    };
+
+    if (parsed && parsed.__local_data_protection === true) {
+      if (!localDataProtection || typeof localDataProtection.unprotectRecord !== "function") {
+        throw new Error(
+          `Action ${row.action_id} is protected with LocalDataProtection, but no localDataProtection instance was provided.`
+        );
+      }
+      const ldpAadContext = {
+        ...rowAadContext,
+        data_classification: parsed.data_classification ?? LOCAL_DATA_CLASSIFICATION.EDUCATIONAL_RECORD
+      };
+      const unprotected = localDataProtection.unprotectRecord({
+        protectedRecord: parsed.envelope,
+        aadContext: ldpAadContext
+      });
+      const decryptedText = typeof unprotected === "string" ? unprotected : JSON.stringify(unprotected);
+      return JSON.parse(decryptedText);
+    }
+
     if (parsed && parsed.__encrypted_at_rest === true) {
       if (!deviceTrustManager) {
         throw new Error(
@@ -327,14 +355,7 @@ export function createSqliteLocalActionJournalRepository(
       const decryptedText = decryptLocalRecordAtRest({
         encryptedEnvelopeJson: rawText,
         resolveDekByKeyId: (keyId) => deviceTrustManager.resolveDekByKeyId(keyId),
-        aadContext: {
-          tenant_id: row.tenant_id,
-          institution_id: row.record_owner_institution_id,
-          device_id: row.device_id,
-          action_id: row.action_id,
-          event_id: row.event_id,
-          payload_digest: row.payload_digest
-        }
+        aadContext: rowAadContext
       });
       return JSON.parse(decryptedText);
     }
@@ -576,28 +597,64 @@ export function createSqliteLocalActionJournalRepository(
       let storedPayloadJson = JSON.stringify(record.payload);
       let storedEventJson = JSON.stringify(eventEnvelope);
 
-      if (deviceTrustManager) {
-        const { key_id, dek } = deviceTrustManager.getActiveEncryptionKey();
+      if (localDataProtection && typeof localDataProtection.protectRecord === "function") {
+        const dataClassification =
+          input.data_classification ??
+          record.payload?.data_classification ??
+          LOCAL_DATA_CLASSIFICATION.EDUCATIONAL_RECORD;
         const aadContext = {
           tenant_id: scope.tenant_id,
           institution_id: scope.institution_id,
           device_id: scope.device_id,
           action_id: record.action_id,
           event_id: eventId,
-          payload_digest: payloadDigest
+          payload_digest: payloadDigest,
+          data_classification: dataClassification
         };
-        storedPayloadJson = encryptLocalRecordAtRest({
-          plaintextJson: storedPayloadJson,
-          keyId: key_id,
-          dek,
-          aadContext
+        storedPayloadJson = JSON.stringify({
+          __local_data_protection: true,
+          data_classification: dataClassification,
+          envelope: localDataProtection.protectRecord({
+            plaintext: storedPayloadJson,
+            aadContext
+          })
         });
-        storedEventJson = encryptLocalRecordAtRest({
-          plaintextJson: storedEventJson,
-          keyId: key_id,
-          dek,
-          aadContext
+        storedEventJson = JSON.stringify({
+          __local_data_protection: true,
+          data_classification: dataClassification,
+          envelope: localDataProtection.protectRecord({
+            plaintext: storedEventJson,
+            aadContext
+          })
         });
+      } else if (deviceTrustManager) {
+        const { key_id, dek } = deviceTrustManager.getActiveEncryptionKey();
+        try {
+          const aadContext = {
+            tenant_id: scope.tenant_id,
+            institution_id: scope.institution_id,
+            device_id: scope.device_id,
+            action_id: record.action_id,
+            event_id: eventId,
+            payload_digest: payloadDigest
+          };
+          storedPayloadJson = encryptLocalRecordAtRest({
+            plaintextJson: storedPayloadJson,
+            keyId: key_id,
+            dek,
+            aadContext
+          });
+          storedEventJson = encryptLocalRecordAtRest({
+            plaintextJson: storedEventJson,
+            keyId: key_id,
+            dek,
+            aadContext
+          });
+        } finally {
+          if (Buffer.isBuffer(dek)) {
+            dek.fill(0);
+          }
+        }
       }
 
       db.prepare(`

@@ -238,3 +238,63 @@ export function createDeviceTrustManager({
     getAuditTrail: () => Object.freeze([...auditTrail])
   });
 }
+
+
+export const DEVICE_TRUST_CAPABILITY = Object.freeze({
+  READ: "read",
+  WRITE: "write",
+  SYNC: "sync",
+  RETAIN: "retain"
+});
+
+export function evaluateDeviceTrustCapability({ trustState, capability }) {
+  const state = typeof trustState === "string" ? trustState : "";
+  const cap = typeof capability === "string" ? capability : "";
+  if (!Object.values(DEVICE_TRUST_CAPABILITY).includes(cap)) {
+    return Object.freeze({
+      allowed: false,
+      cryptoShredded: state === DEVICE_TRUST_STATE.LOST_WIPED,
+      reason: "Unknown device trust capability requested."
+    });
+  }
+  if (state === DEVICE_TRUST_STATE.ACTIVE || state === DEVICE_TRUST_STATE.RESTRICTED) {
+    return Object.freeze({
+      allowed: true,
+      cryptoShredded: false,
+      reason: null
+    });
+  }
+  if (state === DEVICE_TRUST_STATE.REVOKED || state === DEVICE_TRUST_STATE.REPLACED) {
+    const allowed = cap === DEVICE_TRUST_CAPABILITY.READ || cap === DEVICE_TRUST_CAPABILITY.RETAIN;
+    return Object.freeze({
+      allowed,
+      cryptoShredded: false,
+      reason: allowed
+        ? null
+        : `Device in ${state} state cannot perform ${cap} operations.`
+    });
+  }
+  if (state === DEVICE_TRUST_STATE.LOST_WIPED) {
+    const allowed = cap === DEVICE_TRUST_CAPABILITY.RETAIN;
+    return Object.freeze({
+      allowed,
+      cryptoShredded: true,
+      reason: allowed
+        ? null
+        : `Device in ${state} state is crypto-shredded and cannot perform ${cap} operations.`
+    });
+  }
+  return Object.freeze({
+    allowed: false,
+    cryptoShredded: false,
+    reason: "Device trust state is unrecognized or untrusted."
+  });
+}
+
+export function assertDeviceTrustCapability({ trustState, capability }) {
+  const decision = evaluateDeviceTrustCapability({ trustState, capability });
+  if (!decision.allowed) {
+    throw new Error(decision.reason || "Device trust capability denied.");
+  }
+  return decision;
+}

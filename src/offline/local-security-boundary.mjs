@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { LOCAL_ACTION_STATE, isTerminalLocalActionState } from "./local-action-lifecycle.mjs";
 import { LOCAL_DATA_CLASSIFICATION } from "./local-data-protection.mjs";
+import { DEVICE_TRUST_CAPABILITY, assertDeviceTrustCapability } from "./device-trust-manager.mjs";
 
 function requireNonEmpty(value, fieldName) {
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -135,7 +136,7 @@ export function createLocalIntegrityVerifier({
             anomalies.push(`Decrypted payload digest mismatch on action ${action.action_id}`);
           }
         } catch (err) {
-          anomalies.push(`AEAD decryption failed on action ${action.action_id}: ${err.message}`);
+          anomalies.push(`AEAD decryption or authentication tag verification failed on action ${action.action_id}.`);
         }
       }
 
@@ -188,6 +189,7 @@ export function createLocalRetentionService({
     [LOCAL_DATA_CLASSIFICATION.EDUCATIONAL_RECORD]: 14 * 24 * 60 * 60 * 1000, // 14 days
     [LOCAL_DATA_CLASSIFICATION.OPERATIONAL_METADATA]: 30 * 24 * 60 * 60 * 1000 // 30 days
   },
+  deviceTrustManager = null,
   nowFn = () => new Date().toISOString()
 } = {}) {
   const deletionAuditLog = [];
@@ -247,9 +249,17 @@ export function createLocalRetentionService({
     actions,
     deleteSettledActionFn,
     actor_ref,
+    trustState = null,
     reason = "Scheduled retention enforcement",
     now_iso = nowFn()
   }) {
+    const resolvedTrustState = trustState ?? deviceTrustManager?.getStatus?.().trust_state ?? null;
+    if (resolvedTrustState !== null) {
+      assertDeviceTrustCapability({
+        trustState: resolvedTrustState,
+        capability: DEVICE_TRUST_CAPABILITY.RETAIN
+      });
+    }
     if (!localScope || typeof localScope !== "object") {
       throw new TypeError("localScope is required.");
     }
@@ -348,6 +358,7 @@ export function createLocalRetentionService({
  */
 export function createSecureSynchronizationBoundary({
   journalService = null,
+  deviceTrustManager = null,
   deviceRegistrationService,
   authoritySnapshotVerifier,
   synchronizationService,
@@ -395,10 +406,19 @@ export function createSecureSynchronizationBoundary({
     expected_credential_version,
     authority_snapshot,
     safeguarding_verification = null,
+    trustState = null,
     nowIso = new Date().toISOString()
   }) {
     if (!localScope || typeof localScope !== "object") {
       throw new TypeError("localScope is required.");
+    }
+
+    const resolvedTrustState = trustState ?? deviceTrustManager?.getStatus?.().trust_state ?? null;
+    if (resolvedTrustState !== null) {
+      assertDeviceTrustCapability({
+        trustState: resolvedTrustState,
+        capability: DEVICE_TRUST_CAPABILITY.SYNC
+      });
     }
 
     const journalRef = journalService ?? synchronizationService.journal ?? synchronizationService.journalService;

@@ -135,44 +135,51 @@ export function createLocalDataProtection({
       throw new Error("Unsupported or unrecognized protected record format.");
     }
 
-    const aad = buildLocalProtectionAad({
-      ...aadContext,
-      data_classification:
-        aadContext?.data_classification ?? protectedRecord.data_classification
-    });
-
     const dek = provider.unwrapDataKey(protectedRecord.wrapped_dek);
-    if (!Buffer.isBuffer(dek) || dek.length !== 32) {
-      zeroizeBuffer(dek);
-      throw new Error("DeviceKeyProvider.unwrapDataKey did not return a valid 32-byte DEK.");
-    }
-
-    const iv = Buffer.from(requireNonEmpty(protectedRecord.iv, "protectedRecord.iv"), "base64url");
-    const tag = Buffer.from(requireNonEmpty(protectedRecord.tag, "protectedRecord.tag"), "base64url");
-    const ct = Buffer.from(
-      requireNonEmpty(protectedRecord.ciphertext, "protectedRecord.ciphertext"),
-      "base64url"
-    );
-
-    if (iv.length !== IV_LENGTH || tag.length !== TAG_LENGTH) {
-      zeroizeBuffer(dek);
-      throw new Error("Invalid IV or authentication tag length in protected record.");
-    }
-
+    let decrypted = null;
     try {
+      if (!Buffer.isBuffer(dek) || dek.length !== 32) {
+        throw new Error("DeviceKeyProvider.unwrapDataKey did not return a valid 32-byte DEK.");
+      }
+
+      const aad = buildLocalProtectionAad({
+        ...aadContext,
+        data_classification:
+          aadContext?.data_classification ?? protectedRecord.data_classification
+      });
+
+      const iv = Buffer.from(requireNonEmpty(protectedRecord.iv, "protectedRecord.iv"), "base64url");
+      const tag = Buffer.from(requireNonEmpty(protectedRecord.tag, "protectedRecord.tag"), "base64url");
+      const ct = Buffer.from(
+        requireNonEmpty(protectedRecord.ciphertext, "protectedRecord.ciphertext"),
+        "base64url"
+      );
+
+      if (iv.length !== IV_LENGTH || tag.length !== TAG_LENGTH) {
+        throw new Error("Invalid IV or authentication tag length in protected record.");
+      }
+
       const decipher = createDecipheriv(LOCAL_CIPHER_ALGORITHM, dek, iv, {
         authTagLength: TAG_LENGTH
       });
       decipher.setAAD(aad);
       decipher.setAuthTag(tag);
 
-      const decrypted = Buffer.concat([decipher.update(ct), decipher.final()]);
+      decrypted = Buffer.concat([decipher.update(ct), decipher.final()]);
       return decrypted.toString("utf8");
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof TypeError ||
+        error.message === "DeviceKeyProvider.unwrapDataKey did not return a valid 32-byte DEK." ||
+        error.message === "Invalid IV or authentication tag length in protected record."
+      ) {
+        throw error;
+      }
       throw new Error(
         "LocalDataProtection integrity failure: ciphertext, tag, or AAD verification failed."
       );
     } finally {
+      zeroizeBuffer(decrypted);
       zeroizeBuffer(dek);
     }
   }

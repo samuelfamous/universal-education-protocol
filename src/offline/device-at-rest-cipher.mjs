@@ -91,8 +91,8 @@ export function decryptLocalRecordAtRest({
   let parsed;
   try {
     parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new Error(`Corrupt encrypted at-rest envelope JSON: ${err.message}`);
+  } catch {
+    throw new Error("Corrupt encrypted at-rest envelope JSON.");
   }
 
   if (!parsed || parsed.__encrypted_at_rest !== true || parsed.alg !== AT_REST_CIPHER_ALGORITHM) {
@@ -104,30 +104,41 @@ export function decryptLocalRecordAtRest({
   if (!dek) {
     throw new Error(`Data encryption key "${keyId}" is unavailable or destroyed (crypto-shredded).`);
   }
-  assertAes256Key(dek, `dek(${keyId})`);
 
-  const iv = Buffer.from(requireNonEmpty(parsed.iv, "envelope.iv"), "base64url");
-  const tag = Buffer.from(requireNonEmpty(parsed.tag, "envelope.tag"), "base64url");
-  const ct = Buffer.from(requireNonEmpty(parsed.ct, "envelope.ct"), "base64url");
-
-  if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) {
-    throw new Error("Invalid IV or authentication tag length in encrypted at-rest envelope.");
-  }
-
-  const aad = buildRecordAad(aadContext);
-  const decipher = createDecipheriv(AT_REST_CIPHER_ALGORITHM, dek, iv, {
-    authTagLength: TAG_BYTES
-  });
-  decipher.setAAD(aad);
-  decipher.setAuthTag(tag);
-
+  let plaintext = null;
   try {
-    const plaintext = Buffer.concat([
-      decipher.update(ct),
-      decipher.final()
-    ]);
-    return plaintext.toString("utf8");
-  } catch {
-    throw new Error("At-rest AEAD integrity verification failed: local record tampered or AAD mismatch.");
+    assertAes256Key(dek, `dek(${keyId})`);
+
+    const iv = Buffer.from(requireNonEmpty(parsed.iv, "envelope.iv"), "base64url");
+    const tag = Buffer.from(requireNonEmpty(parsed.tag, "envelope.tag"), "base64url");
+    const ct = Buffer.from(requireNonEmpty(parsed.ct, "envelope.ct"), "base64url");
+
+    if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) {
+      throw new Error("Invalid IV or authentication tag length in encrypted at-rest envelope.");
+    }
+
+    const aad = buildRecordAad(aadContext);
+    const decipher = createDecipheriv(AT_REST_CIPHER_ALGORITHM, dek, iv, {
+      authTagLength: TAG_BYTES
+    });
+    decipher.setAAD(aad);
+    decipher.setAuthTag(tag);
+
+    try {
+      plaintext = Buffer.concat([
+        decipher.update(ct),
+        decipher.final()
+      ]);
+      return plaintext.toString("utf8");
+    } catch {
+      throw new Error("At-rest AEAD integrity verification failed: local record tampered or AAD mismatch.");
+    }
+  } finally {
+    if (Buffer.isBuffer(plaintext)) {
+      plaintext.fill(0);
+    }
+    if (Buffer.isBuffer(dek)) {
+      dek.fill(0);
+    }
   }
 }
