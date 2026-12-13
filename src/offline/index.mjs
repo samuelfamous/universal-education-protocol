@@ -98,3 +98,13 @@ export {
   createLocalRetentionService,
   createSecureSynchronizationBoundary
 } from "./local-security-boundary.mjs";
+
+export {
+  JOURNAL_METADATA_EXPOSURE_TIER,
+  JOURNAL_COLUMN_CLASSIFICATION,
+  auditJournalMetadataExposure,
+  minimizeJournalRecordForExport,
+  enforceSqliteStorageBoundary,
+  auditStorageBoundaryArtifacts,
+  evaluatePlatformKeyProviderReadiness
+} from "./offline-security-lifecycle-assurance.mjs";

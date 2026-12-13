@@ -233,11 +233,13 @@ function enforcePosixFileSecurity(dbPath) {
   } catch {
     // Ignore on filesystems that do not support POSIX chmod
   }
-  if (fs.existsSync(resolved)) {
-    try {
-      fs.chmodSync(resolved, 0o600);
-    } catch {
-      // Ignore on non-POSIX filesystems
+  for (const candidate of [resolved, `${resolved}-wal`, `${resolved}-shm`, `${resolved}-journal`]) {
+    if (fs.existsSync(candidate)) {
+      try {
+        fs.chmodSync(candidate, 0o600);
+      } catch {
+        // Ignore on non-POSIX filesystems
+      }
     }
   }
 }
