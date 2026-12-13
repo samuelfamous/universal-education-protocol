@@ -179,3 +179,35 @@ export function createImplementationMaturityRegistry(initialEvidence = {}) {
     generateHonestReadinessReport,
   });
 }
+
+export const PHASE_39_VERIFIED_RUNTIME_DOMAINS = Object.freeze([
+  "identity_and_access",
+  "institution_governance",
+  "teaching_and_curriculum",
+  "classroom_attendance",
+  "learning_progress",
+  "assessment",
+  "learner_records",
+  "credentials_and_certification",
+  "child_safeguarding",
+]);
+
+export function createPhase39VerifiedMaturityRegistry({ externalSignoffs = {} } = {}) {
+  const workflowVerifiedEvidence = [
+    "domain_owned_sqlite_persistence",
+    "versioned_api_contract",
+    "shared_services_wired",
+    "offline_sync_and_low_data_verified",
+    "domain_acceptance_tests_passing",
+  ];
+
+  const initialEvidence = {};
+  for (const domainId of PHASE_39_VERIFIED_RUNTIME_DOMAINS) {
+    const signoffs = Array.isArray(externalSignoffs[domainId])
+      ? externalSignoffs[domainId].filter((s) => s === "external_institution_signoff")
+      : [];
+    initialEvidence[domainId] = [...workflowVerifiedEvidence, ...signoffs];
+  }
+
+  return createImplementationMaturityRegistry(initialEvidence);
+}
