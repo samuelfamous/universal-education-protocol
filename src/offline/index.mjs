@@ -61,7 +61,7 @@ export {
   decryptLocalRecordAtRest
 } from "./device-at-rest-cipher.mjs";
 export { DEVICE_TRUST_STATE,
-  createDeviceTrustManager, DEVICE_TRUST_CAPABILITY, evaluateDeviceTrustCapability, assertDeviceTrustCapability } from "./device-trust-manager.mjs";
+  createDeviceTrustManager, WRAPPING_KEY_RETENTION_POLICY, DEVICE_TRUST_CAPABILITY, evaluateDeviceTrustCapability, assertDeviceTrustCapability } from "./device-trust-manager.mjs";
 export {
   OFFLINE_AUTHORITY_SNAPSHOT_DOMAIN,
   buildCanonicalAuthoritySnapshotPayload,
