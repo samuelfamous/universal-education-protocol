@@ -1,0 +1,522 @@
+import crypto from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+
+function assertNonEmptyString(val, fieldName) {
+  if (typeof val !== "string" || val.trim().length === 0) {
+    throw new Error(`INVALID_FIELD: ${fieldName} must be a non-empty string.`);
+  }
+}
+
+function assertScope(context, requiredTenantId = null, requiredInstitutionId = null) {
+  assertNonEmptyString(context?.tenant_id, "context.tenant_id");
+  assertNonEmptyString(context?.institution_id, "context.institution_id");
+  assertNonEmptyString(context?.actor_ref, "context.actor_ref");
+  if (requiredTenantId && context.tenant_id !== requiredTenantId) {
+    throw new Error("TENANT_SCOPE_MISMATCH: Context tenant does not match target tenant.");
+  }
+  if (requiredInstitutionId && context.institution_id !== requiredInstitutionId) {
+    throw new Error("INSTITUTION_SCOPE_MISMATCH: Context institution does not match target institution.");
+  }
+}
+
+function computeManifestDigest(obj) {
+  return crypto.createHash("sha256").update(JSON.stringify(obj)).digest("hex");
+}
+
+function initSchema(db) {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS content_bundles (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      bundle_id TEXT NOT NULL,
+      subject_code TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content_digest TEXT NOT NULL,
+      manifest_digest TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, bundle_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS operations_tasks (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      facility_ref TEXT NOT NULL,
+      task_code TEXT NOT NULL,
+      cycle_ref TEXT NOT NULL,
+      status_label TEXT NOT NULL,
+      notes TEXT NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, task_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS family_notices (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      notice_ref TEXT NOT NULL,
+      learner_ref TEXT NOT NULL,
+      guardian_ref TEXT NOT NULL,
+      topic TEXT NOT NULL,
+      message_summary TEXT NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, notice_ref)
+    );
+
+    CREATE TABLE IF NOT EXISTS parental_consents (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      consent_id TEXT NOT NULL,
+      learner_ref TEXT NOT NULL,
+      guardian_ref TEXT NOT NULL,
+      consent_scope TEXT NOT NULL,
+      consent_status TEXT NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, consent_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS caregiver_conferences (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      conference_id TEXT NOT NULL,
+      learner_ref TEXT NOT NULL,
+      guardian_ref TEXT NOT NULL,
+      educator_ref TEXT NOT NULL,
+      topic TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      scheduled_at TEXT NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, conference_id)
+    );
+  `);
+}
+
+export function createWave1SchoolOperationsSlice({
+  dbPath = ":memory:",
+  sharedServices = null,
+  offlineBridge = null,
+} = {}) {
+  const db = new DatabaseSync(dbPath);
+  initSchema(db);
+
+  async function authorize({ domainId, action, resourceRef, context, mode }) {
+    if (typeof sharedServices?.authorization?.authorizeOperation === "function") {
+      return sharedServices.authorization.authorizeOperation({
+        requesting_domain_id: domainId,
+        action,
+        resource_ref: resourceRef,
+        actor_context: {
+          actor_ref: context.actor_ref,
+          tenant_id: context.tenant_id,
+          institution_id: context.institution_id,
+          roles: Array.isArray(context.roles) ? context.roles : ["member"],
+          authenticated: context.authenticated !== false,
+        },
+        execution_mode: mode === "OFFLINE" ? "OFFLINE" : "ONLINE",
+      });
+    }
+    return { permitted: true, decision: "PERMIT_LOCAL" };
+  }
+
+  async function maybeQueueOffline({ domainId, action, payload, mode }) {
+    if (String(mode).toUpperCase() !== "OFFLINE") {
+      return { queued: false, authoritative_acceptance: true };
+    }
+    if (typeof offlineBridge?.captureOfflineCommand === "function") {
+      await offlineBridge.captureOfflineCommand({ domain_id: domainId, action, payload });
+    }
+    return {
+      queued: true,
+      sync_state: "PROVISIONAL_OFFLINE",
+      authoritative_acceptance: false,
+    };
+  }
+
+  return Object.freeze({
+    async registerContentBundle({ context, bundle, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(bundle?.bundle_id, "bundle.bundle_id");
+      assertNonEmptyString(bundle?.subject_code, "bundle.subject_code");
+      assertNonEmptyString(bundle?.content_digest, "bundle.content_digest");
+      const title = typeof bundle.title === "string" && bundle.title.trim() ? bundle.title.trim() : bundle.bundle_id;
+      const sizeBytes = Number.isFinite(Number(bundle.size_bytes)) ? Number(bundle.size_bytes) : 1024;
+
+      await authorize({
+        domainId: "resources_and_content",
+        action: "resources.register_content_bundle",
+        resourceRef: `bundle:${bundle.bundle_id}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "resources_and_content",
+        action: "resources.register_content_bundle",
+        payload: bundle,
+        mode,
+      });
+
+      const now = new Date().toISOString();
+      const manifestDigest = computeManifestDigest({
+        tenant_id: context.tenant_id,
+        institution_id: context.institution_id,
+        bundle_id: bundle.bundle_id,
+        content_digest: bundle.content_digest,
+        size_bytes: sizeBytes,
+      });
+
+      db.prepare(`
+        INSERT OR REPLACE INTO content_bundles (
+          tenant_id, institution_id, bundle_id, subject_code, title,
+          content_digest, manifest_digest, size_bytes, authoritative_acceptance,
+          recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        bundle.bundle_id,
+        bundle.subject_code,
+        title,
+        bundle.content_digest,
+        manifestDigest,
+        sizeBytes,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        context.actor_ref,
+        now
+      );
+
+      return Object.freeze({
+        bundle_id: bundle.bundle_id,
+        subject_code: bundle.subject_code,
+        title,
+        content_digest: bundle.content_digest,
+        manifest_digest: manifestDigest,
+        size_bytes: sizeBytes,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        recorded_at: now,
+      });
+    },
+
+    getContentBundle({ tenantId, institutionId, bundleId }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(bundleId, "bundleId");
+      const row = db.prepare(`
+        SELECT * FROM content_bundles
+        WHERE tenant_id = ? AND institution_id = ? AND bundle_id = ?
+      `).get(tenantId, institutionId, bundleId);
+      if (!row) return null;
+      return Object.freeze({
+        ...row,
+        authoritative_acceptance: Boolean(row.authoritative_acceptance),
+      });
+    },
+
+    async recordOperationsTask({ context, task, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(task?.facility_ref, "task.facility_ref");
+      assertNonEmptyString(task?.task_code, "task.task_code");
+      assertNonEmptyString(task?.cycle_ref, "task.cycle_ref");
+      assertNonEmptyString(task?.status_label, "task.status_label");
+      const taskId = typeof task.task_id === "string" && task.task_id.trim()
+        ? task.task_id.trim()
+        : `ops-${task.facility_ref}-${task.cycle_ref}-${task.task_code}`;
+      const notes = typeof task.notes === "string" ? task.notes : "";
+
+      await authorize({
+        domainId: "institutional_operations",
+        action: "operations.record_operations_task",
+        resourceRef: `facility:${task.facility_ref}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "institutional_operations",
+        action: "operations.record_operations_task",
+        payload: { ...task, task_id: taskId },
+        mode,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT OR REPLACE INTO operations_tasks (
+          tenant_id, institution_id, task_id, facility_ref, task_code,
+          cycle_ref, status_label, notes, authoritative_acceptance,
+          recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        taskId,
+        task.facility_ref,
+        task.task_code,
+        task.cycle_ref,
+        task.status_label,
+        notes,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        context.actor_ref,
+        now
+      );
+
+      return Object.freeze({
+        task_id: taskId,
+        facility_ref: task.facility_ref,
+        task_code: task.task_code,
+        cycle_ref: task.cycle_ref,
+        status_label: task.status_label,
+        notes,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        recorded_at: now,
+      });
+    },
+
+    listOperationsTasks({ tenantId, institutionId, facilityRef }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(facilityRef, "facilityRef");
+      const rows = db.prepare(`
+        SELECT * FROM operations_tasks
+        WHERE tenant_id = ? AND institution_id = ? AND facility_ref = ?
+        ORDER BY recorded_at ASC, task_id ASC
+      `).all(tenantId, institutionId, facilityRef);
+      return Object.freeze(
+        rows.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
+      );
+    },
+
+    async recordFamilyNotice({ context, notice, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(notice?.guardian_ref, "notice.guardian_ref");
+      assertNonEmptyString(notice?.learner_ref, "notice.learner_ref");
+      assertNonEmptyString(notice?.notice_ref, "notice.notice_ref");
+      assertNonEmptyString(notice?.topic, "notice.topic");
+      const summary = typeof notice.summary === "string" ? notice.summary : notice.topic;
+
+      await authorize({
+        domainId: "family_communication",
+        action: "family.record_family_notice",
+        resourceRef: `learner:${notice.learner_ref}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "family_communication",
+        action: "family.record_family_notice",
+        payload: notice,
+        mode,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT OR REPLACE INTO family_notices (
+          tenant_id, institution_id, notice_ref, learner_ref, guardian_ref,
+          topic, message_summary, authoritative_acceptance, recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        notice.notice_ref,
+        notice.learner_ref,
+        notice.guardian_ref,
+        notice.topic,
+        summary,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        context.actor_ref,
+        now
+      );
+
+      return Object.freeze({
+        notice_ref: notice.notice_ref,
+        learner_ref: notice.learner_ref,
+        guardian_ref: notice.guardian_ref,
+        topic: notice.topic,
+        summary,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        recorded_at: now,
+      });
+    },
+
+    listFamilyNotices({ tenantId, institutionId, learnerRef }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const rows = db.prepare(`
+        SELECT * FROM family_notices
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+        ORDER BY recorded_at ASC, notice_ref ASC
+      `).all(tenantId, institutionId, learnerRef);
+      return Object.freeze(
+        rows.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
+      );
+    },
+
+    async recordParentalConsent({ context, consent, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(consent?.consent_id, "consent.consent_id");
+      assertNonEmptyString(consent?.learner_ref, "consent.learner_ref");
+      assertNonEmptyString(consent?.guardian_ref, "consent.guardian_ref");
+      assertNonEmptyString(consent?.consent_scope, "consent.consent_scope");
+      const status = String(consent.consent_status || "GRANTED").toUpperCase();
+      if (!["GRANTED", "REVOKED", "PENDING"].includes(status)) {
+        throw new Error(`INVALID_CONSENT_STATUS: Unsupported consent_status ${consent.consent_status}`);
+      }
+
+      await authorize({
+        domainId: "family_communication",
+        action: "family.record_parental_consent",
+        resourceRef: `learner:${consent.learner_ref}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "family_communication",
+        action: "family.record_parental_consent",
+        payload: { ...consent, consent_status: status },
+        mode,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT OR REPLACE INTO parental_consents (
+          tenant_id, institution_id, consent_id, learner_ref, guardian_ref,
+          consent_scope, consent_status, authoritative_acceptance, recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        consent.consent_id,
+        consent.learner_ref,
+        consent.guardian_ref,
+        consent.consent_scope,
+        status,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        context.actor_ref,
+        now
+      );
+
+      return Object.freeze({
+        consent_id: consent.consent_id,
+        learner_ref: consent.learner_ref,
+        guardian_ref: consent.guardian_ref,
+        consent_scope: consent.consent_scope,
+        consent_status: status,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        recorded_at: now,
+      });
+    },
+
+    listParentalConsents({ tenantId, institutionId, learnerRef }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const rows = db.prepare(`
+        SELECT * FROM parental_consents
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+        ORDER BY recorded_at ASC, consent_id ASC
+      `).all(tenantId, institutionId, learnerRef);
+      return Object.freeze(
+        rows.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
+      );
+    },
+
+    async logCaregiverConference({ context, conference, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(conference?.conference_id, "conference.conference_id");
+      assertNonEmptyString(conference?.learner_ref, "conference.learner_ref");
+      assertNonEmptyString(conference?.guardian_ref, "conference.guardian_ref");
+      assertNonEmptyString(conference?.topic, "conference.topic");
+      const educatorRef = typeof conference.educator_ref === "string" && conference.educator_ref.trim()
+        ? conference.educator_ref.trim()
+        : context.actor_ref;
+      const summary = typeof conference.summary === "string" ? conference.summary : conference.topic;
+      const scheduledAt = typeof conference.scheduled_at === "string" && conference.scheduled_at.trim()
+        ? conference.scheduled_at.trim()
+        : new Date().toISOString();
+
+      await authorize({
+        domainId: "family_communication",
+        action: "family.log_caregiver_conference",
+        resourceRef: `learner:${conference.learner_ref}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "family_communication",
+        action: "family.log_caregiver_conference",
+        payload: { ...conference, educator_ref: educatorRef },
+        mode,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT OR REPLACE INTO caregiver_conferences (
+          tenant_id, institution_id, conference_id, learner_ref, guardian_ref,
+          educator_ref, topic, summary, scheduled_at, authoritative_acceptance, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        conference.conference_id,
+        conference.learner_ref,
+        conference.guardian_ref,
+        educatorRef,
+        conference.topic,
+        summary,
+        scheduledAt,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        now
+      );
+
+      return Object.freeze({
+        conference_id: conference.conference_id,
+        learner_ref: conference.learner_ref,
+        guardian_ref: conference.guardian_ref,
+        educator_ref: educatorRef,
+        topic: conference.topic,
+        summary,
+        scheduled_at: scheduledAt,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        recorded_at: now,
+      });
+    },
+
+    listCaregiverConferences({ tenantId, institutionId, learnerRef }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const rows = db.prepare(`
+        SELECT * FROM caregiver_conferences
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+        ORDER BY recorded_at ASC, conference_id ASC
+      `).all(tenantId, institutionId, learnerRef);
+      return Object.freeze(
+        rows.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
+      );
+    },
+
+    close() {
+      db.close();
+    },
+  });
+}

@@ -65,3 +65,4 @@ export * from "./slices/learning-and-teaching-slice.mjs";
 export * from "./slices/assessment-and-records-slice.mjs";
 export * from "./slices/safeguarding-and-transportation-slice.mjs";
 export * from "./slices/universal-experience-orchestrator.mjs";
+export * from "./slices/wave1-school-operations-slice.mjs";
