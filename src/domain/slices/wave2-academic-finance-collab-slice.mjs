@@ -1,0 +1,516 @@
+import crypto from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+
+function assertNonEmptyString(val, fieldName) {
+  if (typeof val !== "string" || val.trim().length === 0) {
+    throw new Error(`INVALID_FIELD: ${fieldName} must be a non-empty string.`);
+  }
+}
+
+function assertScope(context) {
+  assertNonEmptyString(context?.tenant_id, "context.tenant_id");
+  assertNonEmptyString(context?.institution_id, "context.institution_id");
+  assertNonEmptyString(context?.actor_ref, "context.actor_ref");
+}
+
+function initSchema(db) {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS lab_observations (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      observation_id TEXT NOT NULL,
+      lab_session_id TEXT NOT NULL,
+      learner_ref TEXT NOT NULL,
+      safety_cleared INTEGER NOT NULL,
+      notes TEXT NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, observation_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS learner_fee_schedules (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      learner_ref TEXT NOT NULL,
+      assessed_minor INTEGER NOT NULL,
+      bursary_minor INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, learner_ref)
+    );
+
+    CREATE TABLE IF NOT EXISTS fee_receipts (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      receipt_ref TEXT NOT NULL,
+      learner_ref TEXT NOT NULL,
+      amount_minor INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, receipt_ref)
+    );
+
+    CREATE TABLE IF NOT EXISTS collaboration_notes (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      note_seq INTEGER NOT NULL,
+      contributor_ref TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      recorded_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, thread_id, note_seq)
+    );
+
+    CREATE TABLE IF NOT EXISTS compliance_reports (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      report_id TEXT NOT NULL,
+      report_code TEXT NOT NULL,
+      period_ref TEXT NOT NULL,
+      report_digest TEXT NOT NULL,
+      metrics_json TEXT NOT NULL,
+      authoritative_acceptance INTEGER NOT NULL,
+      generated_by TEXT NOT NULL,
+      generated_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, report_id)
+    );
+  `);
+}
+
+export function createWave2AcademicFinanceCollabSlice({
+  dbPath = ":memory:",
+  sharedServices = null,
+  offlineBridge = null,
+} = {}) {
+  const db = new DatabaseSync(dbPath);
+  initSchema(db);
+
+  async function authorize({ domainId, action, resourceRef, context, mode }) {
+    if (typeof sharedServices?.authorization?.authorizeOperation === "function") {
+      return sharedServices.authorization.authorizeOperation({
+        requesting_domain_id: domainId,
+        action,
+        resource_ref: resourceRef,
+        actor_context: {
+          actor_ref: context.actor_ref,
+          tenant_id: context.tenant_id,
+          institution_id: context.institution_id,
+          roles: Array.isArray(context.roles) ? context.roles : ["member"],
+          authenticated: context.authenticated !== false,
+        },
+        execution_mode: mode === "OFFLINE" ? "OFFLINE" : "ONLINE",
+      });
+    }
+    return { permitted: true, decision: "PERMIT_LOCAL" };
+  }
+
+  async function maybeQueueOffline({ domainId, action, payload, mode }) {
+    if (String(mode).toUpperCase() !== "OFFLINE") {
+      return { queued: false, authoritative_acceptance: true };
+    }
+    if (typeof offlineBridge?.captureOfflineCommand === "function") {
+      await offlineBridge.captureOfflineCommand({ domain_id: domainId, action, payload });
+    }
+    return {
+      queued: true,
+      sync_state: "PROVISIONAL_OFFLINE",
+      authoritative_acceptance: false,
+    };
+  }
+
+  return Object.freeze({
+    async recordLabObservation({ context, observation, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(observation?.lab_session_id, "observation.lab_session_id");
+      assertNonEmptyString(observation?.learner_ref, "observation.learner_ref");
+      if (typeof observation?.safety_cleared !== "boolean") {
+        throw new Error("INVALID_FIELD: observation.safety_cleared must be a boolean.");
+      }
+
+      const observationId =
+        typeof observation.observation_id === "string" && observation.observation_id.trim()
+          ? observation.observation_id.trim()
+          : `obs-${observation.lab_session_id}-${observation.learner_ref}`;
+      const notes = typeof observation.notes === "string" ? observation.notes : "";
+
+      await authorize({
+        domainId: "laboratories_and_practical_learning",
+        action: "labs.record_lab_observation",
+        resourceRef: `lab_session:${observation.lab_session_id}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "laboratories_and_practical_learning",
+        action: "labs.record_lab_observation",
+        payload: { ...observation, observation_id: observationId },
+        mode,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT OR REPLACE INTO lab_observations (
+          tenant_id, institution_id, observation_id, lab_session_id, learner_ref,
+          safety_cleared, notes, authoritative_acceptance, recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        observationId,
+        observation.lab_session_id,
+        observation.learner_ref,
+        observation.safety_cleared ? 1 : 0,
+        notes,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        context.actor_ref,
+        now
+      );
+
+      return Object.freeze({
+        observation_id: observationId,
+        lab_session_id: observation.lab_session_id,
+        learner_ref: observation.learner_ref,
+        safety_cleared: observation.safety_cleared,
+        notes,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        recorded_at: now,
+      });
+    },
+
+    getLabSession({ tenantId, institutionId, labSessionId }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(labSessionId, "labSessionId");
+      const rows = db.prepare(`
+        SELECT * FROM lab_observations
+        WHERE tenant_id = ? AND institution_id = ? AND lab_session_id = ?
+        ORDER BY recorded_at ASC, observation_id ASC
+      `).all(tenantId, institutionId, labSessionId);
+
+      const observations = rows.map((r) =>
+        Object.freeze({
+          ...r,
+          safety_cleared: Boolean(r.safety_cleared),
+          authoritative_acceptance: Boolean(r.authoritative_acceptance),
+        })
+      );
+
+      return Object.freeze({
+        lab_session_id: labSessionId,
+        observation_count: observations.length,
+        all_safety_cleared: observations.length > 0 && observations.every((o) => o.safety_cleared),
+        observations: Object.freeze(observations),
+      });
+    },
+
+    configureLearnerFeeSchedule({ context, schedule }) {
+      assertScope(context);
+      assertNonEmptyString(schedule?.learner_ref, "schedule.learner_ref");
+      assertNonEmptyString(schedule?.currency, "schedule.currency");
+      const assessedMinor = Number(schedule?.assessed_minor ?? 0);
+      const bursaryMinor = Number(schedule?.bursary_minor ?? 0);
+      if (!Number.isInteger(assessedMinor) || assessedMinor < 0 || !Number.isInteger(bursaryMinor) || bursaryMinor < 0) {
+        throw new Error("INVALID_FIELD: assessed_minor and bursary_minor must be non-negative integers.");
+      }
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT OR REPLACE INTO learner_fee_schedules (
+          tenant_id, institution_id, learner_ref, assessed_minor, bursary_minor, currency, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        schedule.learner_ref,
+        assessedMinor,
+        bursaryMinor,
+        schedule.currency,
+        now
+      );
+      return Object.freeze({
+        learner_ref: schedule.learner_ref,
+        assessed_minor: assessedMinor,
+        bursary_minor: bursaryMinor,
+        currency: schedule.currency,
+        updated_at: now,
+      });
+    },
+
+    async recordFeeReceipt({ context, receipt, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(receipt?.learner_ref, "receipt.learner_ref");
+      assertNonEmptyString(receipt?.receipt_ref, "receipt.receipt_ref");
+      assertNonEmptyString(receipt?.currency, "receipt.currency");
+      const amountMinor = Number(receipt.amount_minor);
+      if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
+        throw new Error("INVALID_FIELD: receipt.amount_minor must be a positive integer.");
+      }
+
+      await authorize({
+        domainId: "finance_and_bursary",
+        action: "finance.record_fee_receipt",
+        resourceRef: `learner:${receipt.learner_ref}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "finance_and_bursary",
+        action: "finance.record_fee_receipt",
+        payload: receipt,
+        mode,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT OR REPLACE INTO fee_receipts (
+          tenant_id, institution_id, receipt_ref, learner_ref, amount_minor,
+          currency, authoritative_acceptance, recorded_by, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        receipt.receipt_ref,
+        receipt.learner_ref,
+        amountMinor,
+        receipt.currency,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        context.actor_ref,
+        now
+      );
+
+      return Object.freeze({
+        receipt_ref: receipt.receipt_ref,
+        learner_ref: receipt.learner_ref,
+        amount_minor: amountMinor,
+        currency: receipt.currency,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        recorded_at: now,
+      });
+    },
+
+    getLearnerFeeBalance({ tenantId, institutionId, learnerRef }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(learnerRef, "learnerRef");
+
+      const sched = db.prepare(`
+        SELECT * FROM learner_fee_schedules
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+      `).get(tenantId, institutionId, learnerRef);
+
+      const receipts = db.prepare(`
+        SELECT * FROM fee_receipts
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+        ORDER BY recorded_at ASC, receipt_ref ASC
+      `).all(tenantId, institutionId, learnerRef);
+
+      const assessedMinor = sched ? Number(sched.assessed_minor) : 0;
+      const bursaryMinor = sched ? Number(sched.bursary_minor) : 0;
+      const paidMinor = receipts.reduce((sum, r) => sum + Number(r.amount_minor), 0);
+      const balanceMinor = Math.max(0, assessedMinor - bursaryMinor - paidMinor);
+      const currency = sched?.currency ?? receipts[0]?.currency ?? "NGN";
+
+      return Object.freeze({
+        learner_ref: learnerRef,
+        currency,
+        assessed_minor: assessedMinor,
+        bursary_minor: bursaryMinor,
+        paid_minor: paidMinor,
+        balance_minor: balanceMinor,
+        receipt_count: receipts.length,
+        receipts: Object.freeze(
+          receipts.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
+        ),
+      });
+    },
+
+    async postCollaborationNote({ context, note, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(note?.thread_id, "note.thread_id");
+      assertNonEmptyString(note?.contributor_ref, "note.contributor_ref");
+      assertNonEmptyString(note?.summary, "note.summary");
+      const noteSeq = Number(note.note_seq);
+      if (!Number.isInteger(noteSeq) || noteSeq <= 0) {
+        throw new Error("INVALID_FIELD: note.note_seq must be a positive integer.");
+      }
+
+      await authorize({
+        domainId: "collaboration",
+        action: "collaboration.post_collaboration_note",
+        resourceRef: `thread:${note.thread_id}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "collaboration",
+        action: "collaboration.post_collaboration_note",
+        payload: note,
+        mode,
+      });
+
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT OR REPLACE INTO collaboration_notes (
+          tenant_id, institution_id, thread_id, note_seq, contributor_ref,
+          summary, authoritative_acceptance, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        note.thread_id,
+        noteSeq,
+        note.contributor_ref,
+        note.summary,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        now
+      );
+
+      return Object.freeze({
+        thread_id: note.thread_id,
+        note_seq: noteSeq,
+        contributor_ref: note.contributor_ref,
+        summary: note.summary,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        recorded_at: now,
+      });
+    },
+
+    listThreadNotes({ tenantId, institutionId, threadId }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(threadId, "threadId");
+      const rows = db.prepare(`
+        SELECT * FROM collaboration_notes
+        WHERE tenant_id = ? AND institution_id = ? AND thread_id = ?
+        ORDER BY note_seq ASC
+      `).all(tenantId, institutionId, threadId);
+      return Object.freeze(
+        rows.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
+      );
+    },
+
+    async generateComplianceReport({ context, report, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(report?.report_code, "report.report_code");
+      assertNonEmptyString(report?.period_ref, "report.period_ref");
+
+      await authorize({
+        domainId: "analytics_and_reporting",
+        action: "analytics.generate_compliance_report",
+        resourceRef: `institution:${context.institution_id}`,
+        context,
+        mode,
+      });
+
+      const offlineMeta = await maybeQueueOffline({
+        domainId: "analytics_and_reporting",
+        action: "analytics.generate_compliance_report",
+        payload: report,
+        mode,
+      });
+
+      const labCount = db.prepare(`SELECT COUNT(*) AS cnt FROM lab_observations WHERE tenant_id = ? AND institution_id = ?`).get(context.tenant_id, context.institution_id).cnt;
+      const labClearedCount = db.prepare(`SELECT COUNT(*) AS cnt FROM lab_observations WHERE tenant_id = ? AND institution_id = ? AND safety_cleared = 1`).get(context.tenant_id, context.institution_id).cnt;
+      const receiptCount = db.prepare(`SELECT COUNT(*) AS cnt FROM fee_receipts WHERE tenant_id = ? AND institution_id = ?`).get(context.tenant_id, context.institution_id).cnt;
+      const noteCount = db.prepare(`SELECT COUNT(*) AS cnt FROM collaboration_notes WHERE tenant_id = ? AND institution_id = ?`).get(context.tenant_id, context.institution_id).cnt;
+
+      const metrics = Object.freeze({
+        lab_observations_total: Number(labCount),
+        lab_safety_cleared_total: Number(labClearedCount),
+        fee_receipts_total: Number(receiptCount),
+        collaboration_notes_total: Number(noteCount),
+      });
+
+      const reportId =
+        typeof report.report_id === "string" && report.report_id.trim()
+          ? report.report_id.trim()
+          : `rpt-${report.report_code}-${report.period_ref}`;
+      const now = new Date().toISOString();
+      const metricsJson = JSON.stringify(metrics);
+      const reportDigest = crypto
+        .createHash("sha256")
+        .update(`${context.tenant_id}|${context.institution_id}|${report.report_code}|${report.period_ref}|${metricsJson}`)
+        .digest("hex");
+
+      db.prepare(`
+        INSERT OR REPLACE INTO compliance_reports (
+          tenant_id, institution_id, report_id, report_code, period_ref,
+          report_digest, metrics_json, authoritative_acceptance, generated_by, generated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        reportId,
+        report.report_code,
+        report.period_ref,
+        reportDigest,
+        metricsJson,
+        offlineMeta.authoritative_acceptance ? 1 : 0,
+        context.actor_ref,
+        now
+      );
+
+      return Object.freeze({
+        report_id: reportId,
+        report_code: report.report_code,
+        period_ref: report.period_ref,
+        report_digest: reportDigest,
+        metrics,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance,
+        sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+        generated_at: now,
+      });
+    },
+
+    getCohortIndicators({ tenantId, institutionId, cohortId }) {
+      assertNonEmptyString(tenantId, "tenantId");
+      assertNonEmptyString(institutionId, "institutionId");
+      assertNonEmptyString(cohortId, "cohortId");
+
+      const labRows = db.prepare(`
+        SELECT safety_cleared FROM lab_observations
+        WHERE tenant_id = ? AND institution_id = ?
+      `).all(tenantId, institutionId);
+      const receiptRows = db.prepare(`
+        SELECT amount_minor FROM fee_receipts
+        WHERE tenant_id = ? AND institution_id = ?
+      `).all(tenantId, institutionId);
+      const noteRows = db.prepare(`
+        SELECT note_seq FROM collaboration_notes
+        WHERE tenant_id = ? AND institution_id = ?
+      `).all(tenantId, institutionId);
+
+      const labSafetyClearanceRate =
+        labRows.length > 0
+          ? Number((labRows.filter((r) => Number(r.safety_cleared) === 1).length / labRows.length).toFixed(4))
+          : 1;
+      const totalCollectedMinor = receiptRows.reduce((acc, r) => acc + Number(r.amount_minor), 0);
+
+      return Object.freeze({
+        cohort_id: cohortId,
+        institution_id: institutionId,
+        privacy_scoped: true,
+        lab_safety_clearance_rate: labSafetyClearanceRate,
+        total_fee_receipts_count: receiptRows.length,
+        total_collected_minor: totalCollectedMinor,
+        collaboration_notes_count: noteRows.length,
+      });
+    },
+
+    close() {
+      db.close();
+    },
+  });
+}
