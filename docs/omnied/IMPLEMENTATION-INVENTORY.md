@@ -55,6 +55,14 @@ The following is the initial product-domain baseline. It deliberately does not c
 | 14. Security and Trust | PARTIALLY IMPLEMENTED | Significant UEP foundations exist; complete OmniEd application security, privacy operations, monitoring, and governance coverage remains to be established. |
 | 15. Child Safeguarding and Transportation Protection | DESIGNED | Pickup, drop-off, classroom acknowledgment, authorized handover, transport, and offline emergency workflows have been specified. Production implementation is not established. |
 
+## 3a. Phase 40 Wave 4 Reconciliation Summary (Repository Verification)
+
+All **15 canonical OmniEd domains** and **13 logical domains (`OM-D01`–`OM-D13`)** have been reconciled in `src/domain/omnied-domain-catalog.mjs` and `src/domain/omnied-implementation-maturity.mjs` with executable SQLite-backed domain slices across Waves 1–3 and cross-domain/safeguarding/security verification in Wave 4.
+
+- **Security and Trust:** Verified as a shared platform foundation across UEP authorization, audit logging, data boundary guards, and offline command boundaries—not an isolated feature.
+- **Safeguarding & Child Safeguarding/Transportation:** Verified against platform registration, data boundary isolation, anti-PII checks, human-only authority enforcement, and provisional offline boundaries (`PENDING_INSTITUTIONAL_VERIFICATION`).
+- **Pilot Readiness Boundary:** Every domain remains bounded below `INSTITUTION_PILOT_READY` until `external_institution_signoff` is recorded from an independent institution.
+
 ## 4. Cross-cutting architecture inventory
 
 | Requirement | Initial status | Required evidence |

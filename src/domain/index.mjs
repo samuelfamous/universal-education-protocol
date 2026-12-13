@@ -28,7 +28,8 @@ createCrossDomainWorkflowOrchestrator
 } from "./cross-domain-workflow-orchestrator.mjs";
 
 export {
-createOmniEdDomainPlatform
+createOmniEdDomainPlatform,
+createWave4PlatformIntegrationSuite
 } from "./omnied-domain-platform.mjs";
 
 export {
