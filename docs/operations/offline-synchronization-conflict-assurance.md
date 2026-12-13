@@ -39,6 +39,14 @@ This operational specification defines the reliability, conflict resolution, low
 - **Platform Hardware Evidence Separation (`HARDWARE_BRIDGE_EVIDENCE_MODE`):** Separates simulated contract-test bridges (`SIMULATED_CONTRACT_TEST`, `hardware_evidence_verified: false`) from verified native OS security subsystems (`NATIVE_OS_SUBSYSTEM` with vendor and subsystem binding metadata).
 - **Phase 34 Verification Reference:** `tests/offline/phase34-operational-assurance.test.mjs`
 
+## 8. Phase 35 Offline Device & Platform Integration Readiness
+- **Platform Keystore Adapters & Fail-Closed Host Detection (`platform-device-key-provider.mjs`):** Provides `createAndroidKeystoreDeviceKeyProvider`, `createMacOsSecurityCliBridge`, and `createHostPlatformDeviceKeyProvider` alongside macOS Keychain/Secure Enclave and Linux TPM2 adapters. Unsupported platforms, missing native bridges, or unavailable OS subsystems fail closed to `unavailable` without plaintext key fallbacks.
+- **SQLite-Backed Device Lifecycle, Replacement & Recovery (`device-registration-service.mjs`):** `createSqliteDeviceRegistrationStore` persists device registrations and audit history across restarts, while `replaceDevice` and `recoverDeviceRegistration` enforce terminal state guards and minimum `credential_version` rollback checks.
+- **Storage, Backup & Secure Wipe Boundary Checks (`offline-security-lifecycle-assurance.mjs`):** `auditOfflineStorageAndBackupBoundary` flags co-located backup directories, unencrypted export files, or loose permissions/temp artifacts; `verifySecureDeviceWipe` confirms key destruction/revocation and DEK unrecoverability.
+- **Constrained Low-Data Simulation (`sync-efficiency-observability.mjs`):** `runConstrainedLowDataSimulation` exercises `METERED_CONSTRAINED` prioritization, mid-transfer `OFFLINE` drops, bandwidth budget accounting, and resume without duplicate uploads.
+- **Classroom Safeguarding Readiness (`child-safeguarding-workflow.mjs`):** `verifyClassroomSafeguardingReadiness` verifies fail-closed blocking of unverified offline pickup/handover requests and recording of `SAFEGUARDING_HOLD` conflicts.
+- **Device Validation Records & Acceptance Boundary (`offline-security-lifecycle-assurance.mjs`, `scripts/validate-offline-device.mjs`):** `generateDeviceValidationRecord` and `verifyDeviceValidationRecord` distinguish `SIMULATED_CONTRACT_TEST` from `NATIVE_OS_SUBSYSTEM` hardware evidence and keep `independent_institutional_acceptance` as `PENDING_INDEPENDENT_EVIDENCE` until external institutional attestation is completed.
+
 ## Verification References
 - **Synchronization Reliability & Conflict Resolution:** `src/offline/synchronization-conflict-assurance.mjs` & `tests/offline/synchronization-conflict-assurance.test.mjs`
 - **Low-Bandwidth Efficiency & Observability:** `src/offline/sync-efficiency-observability.mjs` & `tests/offline/sync-efficiency-observability.test.mjs`
