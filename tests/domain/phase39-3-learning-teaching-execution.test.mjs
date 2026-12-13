@@ -269,3 +269,57 @@ test("Phase 39.3.3–39.3.6: Learner drafts, submissions, formative feedback, of
 
   slice.close();
 });
+
+test("Phase 39.3.5 & 39.3.6: Learning pathways, scoped catalog reads, and UEP authorization denial enforcement", async () => {
+  const deniedEnv = await buildLearningEnv({ permitUep: false });
+  const deniedSlice = createLearningAndTeachingSlice({ dbPath: ":memory:", ...deniedEnv });
+
+  await assert.rejects(
+    () =>
+      deniedSlice.defineCurriculumUnit({
+        context: educatorCtx,
+        unit: {
+          unit_id: "unit-denied-01",
+          subject_code: "MTH-101",
+          grade_band: "JSS3",
+          title: "Denied Unit",
+        },
+      }),
+    /UEP_AUTHORIZATION_DENIED/
+  );
+  deniedSlice.close();
+
+  const allowedEnv = await buildLearningEnv({ permitUep: true });
+  const slice = createLearningAndTeachingSlice({ dbPath: ":memory:", ...allowedEnv });
+
+  await slice.defineCurriculumUnit({
+    context: educatorCtx,
+    unit: {
+      unit_id: "unit-alg-01",
+      subject_code: "MTH-101",
+      grade_band: "SS1",
+      title: "Linear Functions & Graphs",
+      outcomes: ["Interpret slope and intercept"],
+    },
+  });
+
+  const pathway = await slice.defineLearningPathway({
+    context: educatorCtx,
+    pathway: {
+      pathway_id: "path-stem-foundations",
+      title: "Foundational Quantitative Reasoning",
+      unit_ids: ["unit-alg-01"],
+    },
+  });
+  assert.equal(pathway.institutional_curriculum_approval, false);
+  assert.equal(pathway.authoritative_acceptance, true);
+
+  const units = slice.listCurriculumUnits({
+    tenantId: educatorCtx.tenant_id,
+    institutionId: educatorCtx.institution_id,
+  });
+  assert.equal(units.length, 1);
+  assert.equal(units[0].outcomes[0], "Interpret slope and intercept");
+
+  slice.close();
+});

@@ -93,6 +93,19 @@ export function createLearningAndTeachingSlice({
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
 
+    CREATE TABLE IF NOT EXISTS learning_pathways (
+      pathway_id TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      unit_ids_json TEXT NOT NULL,
+      prerequisite_pathway_id TEXT,
+      sync_status TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, pathway_id)
+    );
+
     CREATE TABLE IF NOT EXISTS curriculum_units (
       unit_id TEXT NOT NULL,
       tenant_id TEXT NOT NULL,
@@ -1019,6 +1032,112 @@ export function createLearningAndTeachingSlice({
       };
       assertLowDataBound(digest);
       return Object.freeze(digest);
+    },
+
+
+    async defineLearningPathway({ context, pathway, mode = "ONLINE" }) {
+      assertNonEmptyString(pathway?.pathway_id, "pathway.pathway_id");
+      assertNonEmptyString(pathway?.title, "pathway.title");
+      const unitIds = Array.isArray(pathway.unit_ids) ? pathway.unit_ids : [];
+      const payload = {
+        pathway_id: pathway.pathway_id,
+        title: pathway.title,
+        unit_ids: unitIds,
+        prerequisite_pathway_id: pathway.prerequisite_pathway_id ?? null,
+      };
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
+        sharedServices,
+        dataBoundary,
+        domainId: "teaching_and_curriculum",
+        namespace: "teaching.syllabi",
+        action: "teaching.define_learning_pathway",
+        resourceRef: `pathway:${pathway.pathway_id}`,
+        context,
+        mode,
+        payload,
+      });
+
+      const syncStatus = mode === "ONLINE" ? "PUBLISHED" : "PROVISIONAL_OFFLINE";
+      const now = pathway.created_at ?? new Date().toISOString();
+
+      db.prepare(`
+        INSERT INTO learning_pathways (
+          pathway_id, tenant_id, institution_id, title, unit_ids_json, prerequisite_pathway_id, sync_status, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        pathway.pathway_id,
+        context.tenant_id,
+        context.institution_id,
+        pathway.title,
+        JSON.stringify(unitIds),
+        pathway.prerequisite_pathway_id ?? null,
+        syncStatus,
+        context.actor_ref,
+        now
+      );
+
+      insertAudit.run(
+        context.tenant_id,
+        context.institution_id,
+        "teaching_and_curriculum",
+        "teaching.define_learning_pathway",
+        `pathway:${pathway.pathway_id}`,
+        context.actor_ref,
+        mode,
+        evidenceRef,
+        now
+      );
+
+      await captureOfflineIfNeeded({
+        mode,
+        domainId: "teaching_and_curriculum",
+        action: "teaching.define_learning_pathway",
+        context,
+        payload,
+      });
+
+      return Object.freeze({
+        pathway_id: pathway.pathway_id,
+        sync_status: syncStatus,
+        institutional_curriculum_approval: false,
+        authoritative_acceptance: mode === "ONLINE",
+      });
+    },
+
+    listCurriculumUnits({ tenantId, institutionId }) {
+      const rows = db.prepare(`
+        SELECT unit_id, subject_code, grade_band, title, outcomes_json, revision, sync_status, created_by, updated_at
+        FROM curriculum_units
+        WHERE tenant_id = ? AND institution_id = ?
+        ORDER BY unit_id ASC
+      `).all(tenantId, institutionId);
+      return Object.freeze(
+        rows.map((r) =>
+          Object.freeze({
+            ...r,
+            outcomes: Object.freeze(JSON.parse(r.outcomes_json)),
+          })
+        )
+      );
+    },
+
+    listLessonPlans({ tenantId, institutionId }) {
+      const rows = db.prepare(`
+        SELECT lesson_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at
+        FROM teaching_lesson_plans
+        WHERE tenant_id = ? AND institution_id = ?
+        ORDER BY lesson_id ASC
+      `).all(tenantId, institutionId);
+      return Object.freeze(
+        rows.map((r) =>
+          Object.freeze({
+            ...r,
+            objectives: Object.freeze(JSON.parse(r.objectives_json)),
+            resource_refs: Object.freeze(JSON.parse(r.resource_refs_json)),
+          })
+        )
+      );
     },
 
     close() {
