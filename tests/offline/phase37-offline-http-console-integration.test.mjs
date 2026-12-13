@@ -25,9 +25,9 @@ const scope = {
   device_id: "device-p37-01"
 };
 
-function startHttpServer(handler) {
+function startHttpServer(handlerOrServer) {
   return new Promise((resolve) => {
-    const server = http.createServer(handler);
+    const server = typeof handlerOrServer?.listen === "function" ? handlerOrServer : http.createServer(handlerOrServer);
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
       resolve({
@@ -228,7 +228,7 @@ test("Phase 37.1 & 37.2: end-to-end offline capture -> authenticated HTTP batch 
   assert.equal(second.authoritative_acceptance, false);
 
   db.close();
-  await new Promise((r) => server.close(r));
+  server.closeAllConnections?.(); await new Promise((r) => server.close(r));
 });
 
 test("Phase 37.3 & 37.4: Institutional Console exposes offline UX status and enforces dual-reviewer safeguarding resolution", async () => {
@@ -292,5 +292,5 @@ test("Phase 37.3 & 37.4: Institutional Console exposes offline UX status and enf
   assert.equal(dualJson.resolved, true);
   assert.equal(dualJson.reviewerCount, 2);
 
-  await new Promise((r) => server.close(r));
+  server.closeAllConnections?.(); await new Promise((r) => server.close(r));
 });

@@ -7,10 +7,9 @@ Phase 39 transitions OmniEd from architectural contract verification (Phase 38) 
 - **Module:** `src/domain/omnied-implementation-maturity.mjs`
 - Evaluates all **15 canonical product domains** and **19 runtime modules** across explicit evidence gates:
   - `CONTRACT_ONLY`
-  - `PERSISTENCE_WIRED`
-  - `SHARED_SERVICES_WIRED`
+  - `PERSISTENCE_BACKED`
   - `WORKFLOW_VERIFIED`
-  - `INSTITUTIONALLY_PILOT_READY` (requires `external_institution_signoff`)
+  - `INSTITUTION_PILOT_READY` (requires `external_institution_signoff`)
 - Canonical domain maturity is bounded by the lowest-maturity runtime module mapped to that domain so partial implementations never overclaim readiness.
 
 ## Workstream 39.2 — Identity & Institutions Vertical Slice
