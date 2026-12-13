@@ -134,3 +134,10 @@ export {
   evaluateQueueAgeDiagnostics,
   createSyncHealthMonitor
 } from "./sync-efficiency-observability.mjs";
+
+export {
+  SAFEGUARDING_EVENT_TYPES,
+  childSafeguardingActionContract,
+  deriveSafeguardingActionIdentity,
+  createChildSafeguardingWorkflow
+} from "./child-safeguarding-workflow.mjs";

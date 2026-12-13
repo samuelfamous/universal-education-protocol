@@ -165,7 +165,9 @@ export function defineDomainActionContract({
 export function createContractOfflineWorkflow({
   contract,
   journalService,
-  synchronizationService
+  synchronizationService,
+  requireFreshAuthority = false,
+  getDeviceTrustState = null
 }) {
   if (!contract || typeof contract.buildJournalActionInput !== "function") {
     throw new TypeError("A valid domain action contract is required.");
@@ -177,8 +179,33 @@ export function createContractOfflineWorkflow({
     throw new TypeError("A valid synchronizationService is required.");
   }
 
+  function assertCapturePreconditions(journalInput, nowMs) {
+    if (typeof getDeviceTrustState === "function") {
+      const trustState = getDeviceTrustState();
+      if (trustState !== "ACTIVE") {
+        throw new Error(`Device trust state ${String(trustState)} blocks offline domain action capture.`);
+      }
+    }
+    if (requireFreshAuthority) {
+      if (
+        typeof journalInput.authority_revision !== "number" ||
+        !Number.isSafeInteger(journalInput.authority_revision) ||
+        journalInput.authority_revision < 1
+      ) {
+        throw new Error("Offline capture requires a valid institutional authority_revision.");
+      }
+      if (typeof journalInput.authority_expires_at !== "string" || Number.isNaN(Date.parse(journalInput.authority_expires_at))) {
+        throw new Error("Offline capture requires a valid authority_expires_at timestamp.");
+      }
+      if (Date.parse(journalInput.authority_expires_at) <= nowMs) {
+        throw new Error("Offline institutional authority snapshot has expired; capture blocked.");
+      }
+    }
+  }
+
   function recordOfflineAction(input, { nowMs = Date.now(), queueImmediately = true } = {}) {
     const journalInput = contract.buildJournalActionInput(input);
+    assertCapturePreconditions(journalInput, nowMs);
     const recorded = journalService.captureOfflineAction(
       {
         ...journalInput,
@@ -191,6 +218,32 @@ export function createContractOfflineWorkflow({
       action: recorded,
       authoritative_acceptance: recorded.authoritative_acceptance,
       lifecycle_state: recorded.lifecycle_state
+    });
+  }
+
+  function recordIdempotentOfflineAction(input, { nowMs = Date.now(), queueImmediately = true } = {}) {
+    const journalInput = contract.buildJournalActionInput(input);
+    const scope = {
+      tenant_id: journalInput.tenant_id,
+      institution_id: journalInput.institution_id,
+      device_id: journalInput.device_id
+    };
+    const existing = journalService.getAction(journalInput.action_id, scope);
+    if (existing) {
+      if (existing.payload_digest !== journalInput.payload_digest) {
+        throw new Error(`Integrity conflict: action ${journalInput.action_id} already captured with a different payload digest.`);
+      }
+      return Object.freeze({
+        action: existing,
+        authoritative_acceptance: existing.authoritative_acceptance,
+        lifecycle_state: existing.lifecycle_state,
+        deduplicated: true
+      });
+    }
+    const created = recordOfflineAction(input, { nowMs, queueImmediately });
+    return Object.freeze({
+      ...created,
+      deduplicated: false
     });
   }
 
@@ -227,6 +280,7 @@ export function createContractOfflineWorkflow({
   return Object.freeze({
     contract,
     recordOfflineAction,
+    recordIdempotentOfflineAction,
     listActions,
     syncAction,
     syncPendingBatch,
