@@ -5,6 +5,11 @@ import {
   createUnavailableDeviceKeyProvider
 } from './device-key-provider.mjs';
 
+export const HARDWARE_BRIDGE_EVIDENCE_MODE = Object.freeze({
+  SIMULATED_CONTRACT_TEST: "SIMULATED_CONTRACT_TEST",
+  NATIVE_OS_SUBSYSTEM: "NATIVE_OS_SUBSYSTEM"
+});
+
 const REQUIRED_BRIDGE_METHODS = Object.freeze([
   'createHardwareKey',
   'deleteHardwareKey',
@@ -90,12 +95,31 @@ export function createPlatformDeviceKeyProvider({
   let activeKeyId = null;
   const scopeContext = Object.freeze({ tenant_id: tenantId, institution_id: institutionId, device_id: deviceId });
 
+  const declaredBridgeMode =
+    nativeBridge.bridge_evidence_mode === HARDWARE_BRIDGE_EVIDENCE_MODE.NATIVE_OS_SUBSYSTEM
+      ? HARDWARE_BRIDGE_EVIDENCE_MODE.NATIVE_OS_SUBSYSTEM
+      : HARDWARE_BRIDGE_EVIDENCE_MODE.SIMULATED_CONTRACT_TEST;
+  const hasSubsystemBinding =
+    declaredBridgeMode === HARDWARE_BRIDGE_EVIDENCE_MODE.NATIVE_OS_SUBSYSTEM &&
+    typeof nativeBridge.subsystem_vendor === "string" &&
+    nativeBridge.subsystem_vendor.trim().length > 0 &&
+    typeof nativeBridge.subsystem_binding_ref === "string" &&
+    nativeBridge.subsystem_binding_ref.trim().length > 0;
+
   function getCapabilities() {
     return Object.freeze({
       provider_id: providerId,
       runtime_platform: actualPlatform,
       protection_level,
       hardware_backed: hardware_backed === true,
+      bridge_evidence_mode: declaredBridgeMode,
+      hardware_evidence_verified: hardware_backed === true && hasSubsystemBinding,
+      ...(hasSubsystemBinding
+        ? {
+            subsystem_vendor: nativeBridge.subsystem_vendor.trim(),
+            subsystem_binding_ref: nativeBridge.subsystem_binding_ref.trim()
+          }
+        : {}),
       exportable_private_keys: false,
       ...(typeof keychain_service === 'string' && keychain_service.trim().length > 0 ? { keychain_service: keychain_service.trim() } : {}),
       ...(typeof hardware_token_ref === 'string' && hardware_token_ref.trim().length > 0 ? { hardware_token_ref: hardware_token_ref.trim() } : {}),

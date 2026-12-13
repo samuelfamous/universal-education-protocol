@@ -133,10 +133,176 @@ export function decodeIncrementalSyncBatch(batch) {
   );
 }
 
+export const NETWORK_CONNECTION_PROFILE = Object.freeze({
+UNMETERED: "UNMETERED",
+METERED_STANDARD: "METERED_STANDARD",
+METERED_CONSTRAINED: "METERED_CONSTRAINED",
+OFFLINE: "OFFLINE"
+});
+
+export function createSqliteBandwidthBudgetStore(db, { scopeKey = "default-device" } = {}) {
+if (!db || typeof db.exec !== "function" || typeof db.prepare !== "function") {
+throw new TypeError("A valid SQLite database instance is required.");
+}
+db.exec(`
+CREATE TABLE IF NOT EXISTS offline_bandwidth_transmissions (
+id INTEGER PRIMARY KEY AUTOINCREMENT,
+scope_key TEXT NOT NULL,
+transmitted_at_ms INTEGER NOT NULL,
+bytes INTEGER NOT NULL CHECK (bytes >= 0)
+);
+CREATE INDEX IF NOT EXISTS offline_bandwidth_transmissions_scope_ts_idx
+ON offline_bandwidth_transmissions(scope_key, transmitted_at_ms);
+`);
+const selectRecent = db.prepare(
+"SELECT transmitted_at_ms, bytes FROM offline_bandwidth_transmissions WHERE scope_key = ? AND transmitted_at_ms > ? ORDER BY transmitted_at_ms ASC"
+);
+const insertRow = db.prepare(
+"INSERT INTO offline_bandwidth_transmissions (scope_key, transmitted_at_ms, bytes) VALUES (?, ?, ?)"
+);
+const pruneOld = db.prepare(
+"DELETE FROM offline_bandwidth_transmissions WHERE scope_key = ? AND transmitted_at_ms <= ?"
+);
+
+return Object.freeze({
+readWindow(cutoffMs) {
+pruneOld.run(scopeKey, cutoffMs);
+return selectRecent.all(scopeKey, cutoffMs).map((r) => ({
+ts: Number(r.transmitted_at_ms),
+bytes: Number(r.bytes)
+}));
+},
+appendTransmission(tsMs, bytes) {
+insertRow.run(scopeKey, tsMs, bytes);
+}
+});
+}
+
+export function createMeteredSyncPolicyController({
+budgetTracker,
+initialProfile = NETWORK_CONNECTION_PROFILE.UNMETERED,
+constrainedMaxBatchBytes = 4 * 1024,
+standardMeteredMaxBatchBytes = 32 * 1024
+}) {
+if (!budgetTracker || typeof budgetTracker.planBudgetedBatch !== "function") {
+throw new TypeError("A valid budgetTracker is required.");
+}
+const allowedProfiles = new Set(Object.values(NETWORK_CONNECTION_PROFILE));
+if (!allowedProfiles.has(initialProfile)) {
+throw new TypeError(`Unsupported initialProfile: ${String(initialProfile)}`);
+}
+let currentProfile = initialProfile;
+
+function setConnectionProfile(profile) {
+if (!allowedProfiles.has(profile)) {
+throw new TypeError(`Unsupported connection profile: ${String(profile)}`);
+}
+currentProfile = profile;
+return currentProfile;
+}
+
+function planPolicyAwareSync({
+localScope,
+actions,
+lastSyncedSequence = 0,
+nowIso = new Date().toISOString()
+}) {
+const scope = assertLocalActionScope(localScope);
+if (!Array.isArray(actions)) throw new TypeError("actions must be an array.");
+
+if (currentProfile === NETWORK_CONNECTION_PROFILE.OFFLINE) {
+const emptyBatch = buildIncrementalSyncBatch({
+localScope: scope,
+actions: [],
+lastSyncedSequence,
+createdAt: nowIso
+});
+return Object.freeze({
+connection_profile: currentProfile,
+batch: emptyBatch,
+selected_action_ids: Object.freeze([]),
+deferred_action_ids: Object.freeze(
+actions.filter((a) => Number(a.device_sequence ?? 0) > lastSyncedSequence).map((a) => a.action_id)
+),
+deferred_due_to_metered_policy: Object.freeze([]),
+effective_budget_cap_bytes: 0
+});
+}
+
+const candidates = actions.filter((a) => Number(a.device_sequence ?? 0) > lastSyncedSequence);
+const eligible = [];
+const policyDeferredIds = [];
+
+for (const item of candidates) {
+if (currentProfile === NETWORK_CONNECTION_PROFILE.METERED_CONSTRAINED && !isSafeguardingAction(item)) {
+policyDeferredIds.push(item.action_id);
+} else {
+eligible.push(item);
+}
+}
+
+const rawPlan = budgetTracker.planBudgetedBatch({
+localScope: scope,
+actions: eligible,
+lastSyncedSequence: 0,
+nowIso
+});
+
+const profileCap =
+currentProfile === NETWORK_CONNECTION_PROFILE.METERED_CONSTRAINED
+? Math.min(rawPlan.effective_budget_cap_bytes, constrainedMaxBatchBytes)
+: currentProfile === NETWORK_CONNECTION_PROFILE.METERED_STANDARD
+? Math.min(rawPlan.effective_budget_cap_bytes, standardMeteredMaxBatchBytes)
+: rawPlan.effective_budget_cap_bytes;
+
+// Re-filter selected actions against the stricter profile cap
+const selectedFinal = [];
+const budgetDeferredFinal = [...rawPlan.deferred_action_ids];
+for (const actionId of rawPlan.selected_action_ids) {
+const item = eligible.find((a) => a.action_id === actionId);
+if (!item) continue;
+const trial = buildIncrementalSyncBatch({
+localScope: scope,
+actions: [...selectedFinal, item],
+lastSyncedSequence: 0,
+createdAt: nowIso
+});
+if (trial.compressed_bytes <= profileCap) {
+selectedFinal.push(item);
+} else {
+budgetDeferredFinal.push(item.action_id);
+}
+}
+
+const finalBatch = buildIncrementalSyncBatch({
+localScope: scope,
+actions: selectedFinal,
+lastSyncedSequence: 0,
+createdAt: nowIso
+});
+
+return Object.freeze({
+connection_profile: currentProfile,
+batch: finalBatch,
+selected_action_ids: Object.freeze(selectedFinal.map((a) => a.action_id)),
+deferred_action_ids: Object.freeze([...policyDeferredIds, ...budgetDeferredFinal]),
+deferred_due_to_metered_policy: Object.freeze(policyDeferredIds),
+effective_budget_cap_bytes: profileCap
+});
+}
+
+return Object.freeze({
+getConnectionProfile: () => currentProfile,
+setConnectionProfile,
+planPolicyAwareSync
+});
+}
+
 export function createBandwidthBudgetTracker({
   maxBytesPerWindow = 512 * 1024,
   windowDurationMs = 15 * 60 * 1000,
-  maxBytesPerBatch = 64 * 1024
+  maxBytesPerBatch = 64 * 1024,
+  budgetStore = null
 } = {}) {
   if (!Number.isInteger(maxBytesPerWindow) || maxBytesPerWindow < 256) {
     throw new TypeError("maxBytesPerWindow must be >= 256.");
@@ -150,12 +316,21 @@ export function createBandwidthBudgetTracker({
 
   const transmissions = [];
 
-  function prune(nowMs) {
-    const cutoff = nowMs - windowDurationMs;
-    while (transmissions.length > 0 && transmissions[0].ts <= cutoff) {
-      transmissions.shift();
-    }
-  }
+function syncFromStore(nowMs) {
+if (budgetStore && typeof budgetStore.readWindow === "function") {
+const rows = budgetStore.readWindow(nowMs - windowDurationMs);
+transmissions.length = 0;
+for (const r of rows) transmissions.push(r);
+}
+}
+
+function prune(nowMs) {
+syncFromStore(nowMs);
+const cutoff = nowMs - windowDurationMs;
+while (transmissions.length > 0 && transmissions[0].ts <= cutoff) {
+transmissions.shift();
+}
+}
 
   function getRemainingBudget(nowIso = new Date().toISOString()) {
     const { ms } = requireValidIso(nowIso, "nowIso");
@@ -232,6 +407,9 @@ export function createBandwidthBudgetTracker({
     const { ms } = requireValidIso(nowIso, "nowIso");
     prune(ms);
     transmissions.push({ ts: ms, bytes });
+if (budgetStore && typeof budgetStore.appendTransmission === "function") {
+budgetStore.appendTransmission(ms, bytes);
+}
     return getRemainingBudget(nowIso);
   }
 

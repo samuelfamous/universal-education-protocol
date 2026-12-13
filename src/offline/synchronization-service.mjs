@@ -41,6 +41,51 @@ function requireNonEmptyString(value, name) {
   return value.trim();
 }
 
+export const SYNC_FAILURE_CLASSIFICATION = Object.freeze({
+  TRANSIENT_RETRYABLE: "TRANSIENT_RETRYABLE",
+  PERMANENT_AUTHORIZATION_DENIAL: "PERMANENT_AUTHORIZATION_DENIAL",
+  PERMANENT_DEVICE_REVOKED: "PERMANENT_DEVICE_REVOKED",
+  PERMANENT_VALIDATION_FAILURE: "PERMANENT_VALIDATION_FAILURE"
+});
+
+export function classifySyncSubmissionError(error) {
+  const code = typeof error?.code === "string" ? error.code.toUpperCase() : "";
+  const status = Number(error?.status ?? error?.statusCode ?? 0);
+  if (code === "DEVICE_REVOKED" || code === "DEVICE_LOST_WIPED") {
+    return Object.freeze({
+      classification: SYNC_FAILURE_CLASSIFICATION.PERMANENT_DEVICE_REVOKED,
+      retryable: false,
+      failure_code: "PERMANENT_DEVICE_REVOKED"
+    });
+  }
+  if (
+    error?.retryable === false ||
+    code === "AUTHORIZATION_DENIED" ||
+    code === "POLICY_DENIED" ||
+    code === "FORBIDDEN" ||
+    status === 401 ||
+    status === 403
+  ) {
+    return Object.freeze({
+      classification: SYNC_FAILURE_CLASSIFICATION.PERMANENT_AUTHORIZATION_DENIAL,
+      retryable: false,
+      failure_code: "PERMANENT_AUTHORIZATION_DENIAL"
+    });
+  }
+  if (code === "SCHEMA_VALIDATION_FAILED" || status === 400 || status === 422) {
+    return Object.freeze({
+      classification: SYNC_FAILURE_CLASSIFICATION.PERMANENT_VALIDATION_FAILURE,
+      retryable: false,
+      failure_code: "PERMANENT_VALIDATION_FAILURE"
+    });
+  }
+  return Object.freeze({
+    classification: SYNC_FAILURE_CLASSIFICATION.TRANSIENT_RETRYABLE,
+    retryable: true,
+    failure_code: SYNC_FAILURE_REASON_CODE.TRANSPORT_OR_SUBMISSION_FAILURE
+  });
+}
+
 export function validateIngestionResponseContract(ingestionResponse) {
   if (!ingestionResponse || typeof ingestionResponse !== "object" || Array.isArray(ingestionResponse)) {
     return Object.freeze({
@@ -306,26 +351,72 @@ export function createOfflineSynchronizationService({
         received_at: nowIso
       });
     } catch (error) {
+      const classified = classifySyncSubmissionError(error);
       emitDiagnostic({
-        category: "sync_submission_transport_error",
+        category: classified.retryable ? "sync_submission_transport_error" : "sync_submission_permanent_denial",
         action_id: id,
         attempt_message_id: attemptMessageId,
         attempt_number: attemptNumber,
-        failure_code: SYNC_FAILURE_REASON_CODE.TRANSPORT_OR_SUBMISSION_FAILURE,
+        classification: classified.classification,
+        failure_code: classified.failure_code,
         error_name: typeof error?.name === "string" ? error.name : "Error",
         occurred_at: nowIso
       });
+      if (!classified.retryable) {
+        journalService.recordSubmitted({
+          action_id: id,
+          localScope: scope,
+          actor_ref: action.actor_ref,
+          attempt_message_id: attemptMessageId,
+          server_submission_id: `denied-${attemptMessageId}`,
+          occurred_at: nowIso,
+          reason: `Submission halted by permanent policy or trust boundary (${classified.failure_code})`
+        });
+        journalService.recordAwaitingDisposition({
+          action_id: id,
+          localScope: scope,
+          actor_ref: action.actor_ref,
+          server_submission_id: `denied-${attemptMessageId}`,
+          server_disposition: "PENDING",
+          server_evidence_ref: `policy-denial-${attemptMessageId}`,
+          observed_authority_revision: observedRevision,
+          occurred_at: nowIso,
+          reason: `Pending quarantine after policy/trust denial (${classified.failure_code})`
+        });
+        const quarantined = journalService.recordVerifiedDispositionOutcome({
+          action_id: id,
+          localScope: scope,
+          actor_ref: action.actor_ref,
+          to_state: LOCAL_ACTION_STATE.QUARANTINED,
+          server_submission_id: `denied-${attemptMessageId}`,
+          server_disposition: "QUARANTINED",
+          server_evidence_ref: `policy-denial-${attemptMessageId}`,
+          verified_acceptance: false,
+          observed_authority_revision: observedRevision,
+          occurred_at: nowIso,
+          reason: `Non-retryable synchronization failure (${classified.failure_code})`
+        });
+        return Object.freeze({
+          status: "quarantined_permanent_denial",
+          classification: classified.classification,
+          failure_code: classified.failure_code,
+          authoritative_acceptance: false,
+          retry_identity: retryIdentity,
+          action: quarantined
+        });
+      }
       const retried = journalService.markRetryRequired({
         action_id: id,
         localScope: scope,
         actor_ref: action.actor_ref,
         attempt_message_id: attemptMessageId,
         occurred_at: nowIso,
-        reason: `Unknown or interrupted submission outcome (${SYNC_FAILURE_REASON_CODE.TRANSPORT_OR_SUBMISSION_FAILURE})`
+        reason: `Unknown or interrupted submission outcome (${classified.failure_code})`
       });
       return Object.freeze({
         status: "retry_required",
-        failure_code: SYNC_FAILURE_REASON_CODE.TRANSPORT_OR_SUBMISSION_FAILURE,
+        classification: classified.classification,
+        failure_code: classified.failure_code,
         authoritative_acceptance: false,
         retry_identity: retryIdentity,
         action: retried

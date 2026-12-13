@@ -148,3 +148,17 @@ export {
   SYNC_FAILURE_REASON_CODE,
   validateIngestionResponseContract
 } from "./synchronization-service.mjs";
+
+export { createSqliteDispositionReplayStore } from "./server-disposition-verifier.mjs";
+export { createSqliteAuthorityHighWaterMarkStore } from "./offline-authority-snapshot.mjs";
+export {
+  SYNC_FAILURE_CLASSIFICATION,
+  classifySyncSubmissionError
+} from "./synchronization-service.mjs";
+
+export { HARDWARE_BRIDGE_EVIDENCE_MODE } from "./platform-device-key-provider.mjs";
+export {
+NETWORK_CONNECTION_PROFILE,
+createSqliteBandwidthBudgetStore,
+createMeteredSyncPolicyController
+} from "./sync-efficiency-observability.mjs";

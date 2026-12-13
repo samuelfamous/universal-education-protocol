@@ -167,13 +167,61 @@ export function signOfflineAuthoritySnapshot({
  * - Monotonic clock rollback high-water-mark protection
  * - Revocation and authority revision freshness checks
  */
+export function createSqliteAuthorityHighWaterMarkStore(db, { scopeKey = "default-device" } = {}) {
+  if (!db || typeof db.exec !== "function" || typeof db.prepare !== "function") {
+    throw new TypeError("A valid SQLite database instance is required.");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS offline_authority_high_water_marks (
+      scope_key TEXT PRIMARY KEY CHECK (length(trim(scope_key)) > 0),
+      clock_high_water_mark_iso TEXT,
+      min_authority_revision INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    );
+  `);
+  const getStmt = db.prepare(
+    "SELECT clock_high_water_mark_iso, min_authority_revision FROM offline_authority_high_water_marks WHERE scope_key = ?"
+  );
+  const upsertStmt = db.prepare(`
+    INSERT INTO offline_authority_high_water_marks (
+      scope_key, clock_high_water_mark_iso, min_authority_revision, updated_at
+    ) VALUES (?, ?, ?, ?)
+    ON CONFLICT(scope_key) DO UPDATE SET
+      clock_high_water_mark_iso = excluded.clock_high_water_mark_iso,
+      min_authority_revision = excluded.min_authority_revision,
+      updated_at = excluded.updated_at
+  `);
+
+  return Object.freeze({
+    readState() {
+      const row = getStmt.get(scopeKey);
+      if (!row) {
+        return { clock_high_water_mark_iso: null, min_authority_revision: 1 };
+      }
+      return {
+        clock_high_water_mark_iso: row.clock_high_water_mark_iso ?? null,
+        min_authority_revision: Number(row.min_authority_revision ?? 1)
+      };
+    },
+    writeState({ clock_high_water_mark_iso = null, min_authority_revision = 1 } = {}) {
+      upsertStmt.run(
+        scopeKey,
+        clock_high_water_mark_iso,
+        Math.max(1, Number(min_authority_revision) || 1),
+        new Date().toISOString()
+      );
+    }
+  });
+}
+
 export function createOfflineAuthoritySnapshotVerifier({
   resolveAuthorityPublicKey,
   isSnapshotRevoked = async () => false,
   nowFn = () => new Date().toISOString(),
   maxOfflineValidityMs = DEFAULT_MAX_OFFLINE_VALIDITY_MS,
   allowedClockJitterMs = 5_000,
-  initialHighWaterMarkIso = null
+  initialHighWaterMarkIso = null,
+  highWaterMarkStore = null
 }) {
   if (typeof resolveAuthorityPublicKey !== "function") {
     throw new TypeError("resolveAuthorityPublicKey must be a function.");
@@ -182,15 +230,28 @@ export function createOfflineAuthoritySnapshotVerifier({
     throw new TypeError("maxOfflineValidityMs must be a positive number.");
   }
 
+  const persistedInitial = highWaterMarkStore && typeof highWaterMarkStore.readState === "function" ? highWaterMarkStore.readState() : null;
+  const seedIso = persistedInitial?.clock_high_water_mark_iso ?? initialHighWaterMarkIso;
   let highWaterMarkMs =
-    typeof initialHighWaterMarkIso === "string" && Number.isFinite(Date.parse(initialHighWaterMarkIso))
-      ? Date.parse(initialHighWaterMarkIso)
+    typeof seedIso === "string" && Number.isFinite(Date.parse(seedIso))
+      ? Date.parse(seedIso)
       : null;
+  let persistedMinRevision = Math.max(1, Number(persistedInitial?.min_authority_revision ?? 1));
+
+  function persistHighWaterState() {
+    if (highWaterMarkStore && typeof highWaterMarkStore.writeState === "function") {
+      highWaterMarkStore.writeState({
+        clock_high_water_mark_iso: highWaterMarkMs === null ? null : new Date(highWaterMarkMs).toISOString(),
+        min_authority_revision: persistedMinRevision
+      });
+    }
+  }
 
   function observeTrustedTimestamp(timestampMs) {
     if (Number.isFinite(timestampMs)) {
       if (highWaterMarkMs === null || timestampMs > highWaterMarkMs) {
         highWaterMarkMs = timestampMs;
+        persistHighWaterState();
       }
     }
   }
@@ -285,9 +346,10 @@ export function createOfflineAuthoritySnapshotVerifier({
       });
     }
 
+    const effectiveMinRevision = Math.max(minimum_authority_revision, persistedMinRevision);
     if (
       typeof snapshot.authority_revision !== "number" ||
-      snapshot.authority_revision < minimum_authority_revision
+      snapshot.authority_revision < effectiveMinRevision
     ) {
       return Object.freeze({
         verified: false,
@@ -389,6 +451,10 @@ export function createOfflineAuthoritySnapshotVerifier({
       });
     }
 
+    if (snapshot.authority_revision > persistedMinRevision) {
+      persistedMinRevision = snapshot.authority_revision;
+      persistHighWaterState();
+    }
     return Object.freeze({
       verified: true,
       status: AUTHORITY_SNAPSHOT_STATUS.VERIFIED,

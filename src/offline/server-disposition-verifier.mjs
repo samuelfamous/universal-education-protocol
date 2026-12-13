@@ -163,11 +163,57 @@ export function signServerDispositionProof({
  * Creates an Ed25519 cryptographic verifier for UEP server-issued disposition proofs
  * with built-in proof replay detection and strict authority-revision fencing.
  */
+export function createSqliteDispositionReplayStore(db) {
+  if (!db || typeof db.exec !== "function" || typeof db.prepare !== "function") {
+    throw new TypeError("A valid SQLite database instance is required.");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS offline_consumed_disposition_proofs (
+      proof_fingerprint TEXT PRIMARY KEY CHECK (length(proof_fingerprint) = 64),
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      action_id TEXT NOT NULL,
+      server_submission_id TEXT NOT NULL,
+      disposition TEXT NOT NULL,
+      key_id TEXT NOT NULL,
+      consumed_at TEXT NOT NULL
+    );
+  `);
+  const selectStmt = db.prepare(
+    "SELECT proof_fingerprint FROM offline_consumed_disposition_proofs WHERE proof_fingerprint = ?"
+  );
+  const insertStmt = db.prepare(`
+    INSERT OR IGNORE INTO offline_consumed_disposition_proofs (
+      proof_fingerprint, tenant_id, institution_id, action_id,
+      server_submission_id, disposition, key_id, consumed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  return Object.freeze({
+    hasConsumedProof(fingerprint) {
+      return Boolean(selectStmt.get(fingerprint));
+    },
+    recordConsumedProof(fingerprint, meta = {}) {
+      insertStmt.run(
+        fingerprint,
+        meta.tenant_id ?? "unknown",
+        meta.institution_id ?? "unknown",
+        meta.action_id ?? "unknown",
+        meta.server_submission_id ?? "unknown",
+        meta.disposition ?? "UNKNOWN",
+        meta.key_id ?? "unknown",
+        meta.consumed_at ?? new Date().toISOString()
+      );
+    }
+  });
+}
+
 export function createCryptographicServerDispositionVerifier({
   resolveVerificationKey,
   nowFn = () => new Date().toISOString(),
   maxClockSkewMs = 60_000,
-  preventProofReplay = true
+  preventProofReplay = true,
+  replayStore = null
 }) {
   if (typeof resolveVerificationKey !== "function") {
     throw new TypeError("resolveVerificationKey must be a function.");
@@ -340,7 +386,8 @@ export function createCryptographicServerDispositionVerifier({
       .update(`${canonicalPayload}|${disposition_proof.signature}`)
       .digest("hex");
 
-    if (preventProofReplay && consumedProofDigests.has(proofFingerprint)) {
+    const alreadyConsumed = consumedProofDigests.has(proofFingerprint) || (replayStore && (await replayStore.hasConsumedProof(proofFingerprint)) === true);
+    if (preventProofReplay && alreadyConsumed) {
       return Object.freeze({
         verified: false,
         reason: "Disposition proof replay detected: proof has already been consumed."
@@ -404,6 +451,17 @@ export function createCryptographicServerDispositionVerifier({
 
     if (preventProofReplay) {
       consumedProofDigests.add(proofFingerprint);
+      if (replayStore && typeof replayStore.recordConsumedProof === "function") {
+        await replayStore.recordConsumedProof(proofFingerprint, {
+          tenant_id: expectedTenant,
+          institution_id: expectedInstitution,
+          action_id: action.action_id,
+          server_submission_id,
+          disposition,
+          key_id: disposition_proof.key_id,
+          consumed_at: new Date(nowMs).toISOString()
+        });
+      }
     }
 
     return Object.freeze({

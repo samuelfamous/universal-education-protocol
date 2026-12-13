@@ -92,10 +92,13 @@ export function createLocalActionJournalService({ repository }) {
       throw new TypeError("payload must be a plain object.");
     }
 
-    const payloadDigest =
-      typeof input.payload_digest === "string" && input.payload_digest.trim().length > 0
-        ? input.payload_digest.trim()
-        : computePayloadDigest(input.payload);
+    const computedPayloadDigest = computePayloadDigest(input.payload);
+    if (typeof input.payload_digest === "string" && input.payload_digest.trim().length > 0) {
+      if (input.payload_digest.trim() !== computedPayloadDigest) {
+        throw new TypeError("Supplied payload_digest does not match canonical payload SHA-256 digest.");
+      }
+    }
+    const payloadDigest = computedPayloadDigest;
 
     const correlationId =
       typeof input.correlation_id === "string" && input.correlation_id.trim().length > 0

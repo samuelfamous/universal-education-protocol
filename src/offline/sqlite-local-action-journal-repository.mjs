@@ -457,10 +457,13 @@ export function createSqliteLocalActionJournalRepository(
     }
 
     const record = assertLocalActionRecord(input);
-    const payloadDigest =
-      typeof input.payload_digest === "string" && input.payload_digest.trim().length > 0
-        ? input.payload_digest.trim()
-        : canonicalPayloadDigest(record.payload);
+    const computedPayloadDigest = canonicalPayloadDigest(record.payload);
+    if (typeof input.payload_digest === "string" && input.payload_digest.trim().length > 0) {
+      if (input.payload_digest.trim() !== computedPayloadDigest) {
+        throw new TypeError("Supplied payload_digest does not match canonical payload SHA-256 digest.");
+      }
+    }
+    const payloadDigest = computedPayloadDigest;
     const eventId =
       typeof input.event_id === "string" && input.event_id.trim().length > 0
         ? input.event_id.trim()
