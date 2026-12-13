@@ -177,3 +177,19 @@ export {
 } from "./offline-security-lifecycle-assurance.mjs";
 export { runConstrainedLowDataSimulation } from "./sync-efficiency-observability.mjs";
 export { verifyClassroomSafeguardingReadiness } from "./child-safeguarding-workflow.mjs";
+
+export {
+  assessmentActionContract,
+  teachingLessonPrepContract,
+  collaborationActionContract,
+  familyCommunicationContract,
+  institutionalOperationsContract,
+  UNIVERSAL_DOMAIN_CONTRACTS
+} from "./universal-domain-contracts.mjs";
+export {
+  DOMAIN_SYNC_PRIORITY,
+  OFFLINE_UX_STATUS,
+  assertCrossDomainBoundary,
+  projectOfflineUserExperienceState,
+  createUniversalOfflineRuntime
+} from "./universal-offline-runtime.mjs";
