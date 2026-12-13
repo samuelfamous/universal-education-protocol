@@ -72,20 +72,93 @@ export function isTerminalDeviceRegistrationState(state) {
  * Manages server-recognized device registration records, scoped institutional
  * assignments, credential version tracking, revocation, and reassignment.
  */
+export function createSqliteDeviceRegistrationStore(db) {
+  if (!db || typeof db.exec !== "function" || typeof db.prepare !== "function") {
+    throw new TypeError("A valid SQLite database instance is required.");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS offline_device_registrations (
+      scope_key TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      record_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS offline_device_registration_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope_key TEXT NOT NULL,
+      event_json TEXT NOT NULL,
+      recorded_at TEXT NOT NULL
+    );
+  `);
+  const selectAllRegs = db.prepare("SELECT scope_key, record_json FROM offline_device_registrations");
+  const upsertReg = db.prepare(`
+    INSERT INTO offline_device_registrations (scope_key, tenant_id, device_id, record_json, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(scope_key) DO UPDATE SET
+      record_json = excluded.record_json,
+      updated_at = excluded.updated_at
+  `);
+  const selectAllAudit = db.prepare("SELECT scope_key, event_json FROM offline_device_registration_audit ORDER BY id ASC");
+  const insertAudit = db.prepare(
+    "INSERT INTO offline_device_registration_audit (scope_key, event_json, recorded_at) VALUES (?, ?, ?)"
+  );
+
+  return Object.freeze({
+    loadRegistrations() {
+      const map = new Map();
+      for (const row of selectAllRegs.all()) {
+        map.set(row.scope_key, JSON.parse(row.record_json));
+      }
+      return map;
+    },
+    saveRegistration(key, record) {
+      upsertReg.run(key, record.tenant_id, record.device_id, JSON.stringify(record), record.updated_at);
+    },
+    loadAuditHistory() {
+      const map = new Map();
+      for (const row of selectAllAudit.all()) {
+        const list = map.get(row.scope_key) ?? [];
+        list.push(Object.freeze(JSON.parse(row.event_json)));
+        map.set(row.scope_key, list);
+      }
+      return map;
+    },
+    appendAuditEvent(key, eventObj) {
+      insertAudit.run(key, JSON.stringify(eventObj), eventObj.occurred_at);
+    }
+  });
+}
+
 export function createDeviceRegistrationService({
-  nowFn = () => new Date().toISOString()
+  nowFn = () => new Date().toISOString(),
+  registrationStore = null
 } = {}) {
   if (typeof nowFn !== "function") {
     throw new TypeError("nowFn must be a function.");
   }
 
-  const registry = new Map();
-  const auditHistory = new Map();
+  const registry = registrationStore?.loadRegistrations?.() ?? new Map();
+  const auditHistory = registrationStore?.loadAuditHistory?.() ?? new Map();
+
+  function persistState(key, rec, auditEntry = null) {
+    if (registrationStore?.saveRegistration) {
+      registrationStore.saveRegistration(key, rec);
+    }
+    if (auditEntry && registrationStore?.appendAuditEvent) {
+      registrationStore.appendAuditEvent(key, auditEntry);
+    }
+  }
 
   function appendAudit(key, entry) {
     const list = auditHistory.get(key) ?? [];
-    list.push(Object.freeze({ ...entry }));
+    const frozen = Object.freeze({ ...entry });
+    list.push(frozen);
     auditHistory.set(key, list);
+    const currentRec = registry.get(key);
+    if (currentRec) {
+      persistState(key, currentRec, frozen);
+    }
   }
 
   function snapshotRecord(rec) {
@@ -432,6 +505,69 @@ export function createDeviceRegistrationService({
     return reg;
   }
 
+
+  function replaceDevice({
+    tenant_id,
+    institution_id,
+    previous_device_id,
+    replacement_device_id,
+    new_credential_key_id,
+    permitted_operations,
+    replacement_evidence_ref,
+    actor_ref,
+    occurred_at = nowFn()
+  }) {
+    const prevId = requireNonEmpty(previous_device_id, "previous_device_id");
+    const nextId = requireNonEmpty(replacement_device_id, "replacement_device_id");
+    const prevReg = getDeviceRegistration({ tenant_id, device_id: prevId });
+    if (prevReg.state === DEVICE_REGISTRATION_STATE.ACTIVE || prevReg.state === DEVICE_REGISTRATION_STATE.RESTRICTED || prevReg.state === DEVICE_REGISTRATION_STATE.PROVISIONING) {
+      retireDevice({
+        tenant_id,
+        device_id: prevId,
+        reason: `Replaced by device ${nextId}`,
+        actor_ref,
+        occurred_at
+      });
+    }
+    const provisioned = beginProvisioning({
+      tenant_id,
+      institution_id,
+      device_id: nextId,
+      credential_key_id: new_credential_key_id,
+      permitted_operations,
+      registration_evidence_ref: replacement_evidence_ref,
+      actor_ref,
+      occurred_at
+    });
+    return activateDevice({
+      tenant_id,
+      device_id: nextId,
+      credential_key_id: new_credential_key_id,
+      actor_ref,
+      occurred_at
+    });
+  }
+
+  function recoverDeviceRegistration({
+    tenant_id,
+    device_id,
+    expected_min_credential_version = 1,
+    actor_ref,
+    occurred_at = nowFn()
+  }) {
+    const reg = getDeviceRegistration({ tenant_id, device_id });
+    if (reg.state === DEVICE_REGISTRATION_STATE.UNREGISTERED) {
+      throw new Error(`Cannot recover unregistered device ${device_id}.`);
+    }
+    if (reg.state === DEVICE_REGISTRATION_STATE.REVOKED || reg.state === DEVICE_REGISTRATION_STATE.RETIRED) {
+      throw new Error(`Device ${device_id} is in terminal state ${reg.state} and cannot be recovered.`);
+    }
+    if (Number(reg.credential_version ?? 0) < Number(expected_min_credential_version)) {
+      throw new Error(`Device ${device_id} credential_version ${reg.credential_version} is behind expected floor ${expected_min_credential_version}.`);
+    }
+    return reg;
+  }
+
   return Object.freeze({
     beginProvisioning,
     activateDevice,
@@ -440,6 +576,8 @@ export function createDeviceRegistrationService({
     revokeDevice,
     retireDevice,
     reassignInstitution,
+    replaceDevice,
+    recoverDeviceRegistration,
     getDeviceRegistration,
     getAuditTrail,
     assertDeviceAuthorized

@@ -162,3 +162,18 @@ NETWORK_CONNECTION_PROFILE,
 createSqliteBandwidthBudgetStore,
 createMeteredSyncPolicyController
 } from "./sync-efficiency-observability.mjs";
+
+export {
+  createAndroidKeystoreDeviceKeyProvider,
+  createMacOsSecurityCliBridge,
+  createHostPlatformDeviceKeyProvider
+} from "./platform-device-key-provider.mjs";
+export { createSqliteDeviceRegistrationStore } from "./device-registration-service.mjs";
+export {
+  auditOfflineStorageAndBackupBoundary,
+  verifySecureDeviceWipe,
+  generateDeviceValidationRecord,
+  verifyDeviceValidationRecord
+} from "./offline-security-lifecycle-assurance.mjs";
+export { runConstrainedLowDataSimulation } from "./sync-efficiency-observability.mjs";
+export { verifyClassroomSafeguardingReadiness } from "./child-safeguarding-workflow.mjs";

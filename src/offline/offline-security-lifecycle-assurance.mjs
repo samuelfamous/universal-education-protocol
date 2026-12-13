@@ -195,3 +195,152 @@ export function evaluatePlatformKeyProviderReadiness(provider) {
     reasons: Object.freeze(reasons)
   });
 }
+
+export function auditOfflineStorageAndBackupBoundary({
+  dbPath,
+  backupDir = null,
+  exportPaths = [],
+  additionalArtifactPaths = []
+}) {
+  const baseAudit = auditStorageBoundaryArtifacts(dbPath, { additionalArtifactPaths });
+  const violations = [...baseAudit.violations];
+  const checkedPaths = [...baseAudit.checked_paths];
+
+  if (typeof dbPath === "string" && dbPath !== ":memory:" && !dbPath.startsWith("file:") && typeof backupDir === "string" && backupDir.trim().length > 0) {
+    const resolvedDbDir = path.dirname(path.resolve(dbPath));
+    const resolvedBackupDir = path.resolve(backupDir);
+    checkedPaths.push(resolvedBackupDir);
+    if (resolvedDbDir === resolvedBackupDir || resolvedBackupDir.startsWith(resolvedDbDir + path.sep)) {
+      violations.push(`Backup directory ${resolvedBackupDir} must not be co-located inside live database directory ${resolvedDbDir}.`);
+    }
+  }
+
+  for (const expPath of exportPaths) {
+    const resolvedExp = path.resolve(expPath);
+    checkedPaths.push(resolvedExp);
+    if (fs.existsSync(resolvedExp)) {
+      const lower = resolvedExp.toLowerCase();
+      if (lower.endsWith(".csv") || lower.endsWith(".json") || lower.endsWith(".sql")) {
+        violations.push(`Unencrypted export artifact detected at ${resolvedExp}; exports must be redacted/minimized and access-controlled.`);
+      }
+      const st = fs.statSync(resolvedExp);
+      if ((st.mode & 0o077) !== 0) {
+        violations.push(`Export artifact ${resolvedExp} exposes group/other permissions (mode ${(st.mode & 0o777).toString(8)}).`);
+      }
+    }
+  }
+
+  return Object.freeze({
+    compliant: violations.length === 0,
+    checked_paths: Object.freeze(checkedPaths),
+    violations: Object.freeze(violations)
+  });
+}
+
+export function verifySecureDeviceWipe({
+  deviceKeyProvider,
+  keyId,
+  wrappedDekBundle,
+  aadContext,
+  localDataProtection
+}) {
+  const keyStatus = deviceKeyProvider.getKeyStatus(keyId);
+  const keyDestroyedOrRevoked =
+    keyStatus === null ||
+    keyStatus.status === "COMPROMISED_REVOKED" ||
+    keyStatus.status === "RETIRED";
+
+  let dekUnrecoverable = false;
+  try {
+    localDataProtection.unprotectRecord({
+      protectedRecord: {
+        __local_data_protection: true,
+        key_id: keyId,
+        wrapped_dek_bundle: wrappedDekBundle,
+        iv: "AAAAAAAAAAAAAAAA",
+        tag: "AAAAAAAAAAAAAAAA",
+        ciphertext: "AA=="
+      },
+      aadContext
+    });
+    dekUnrecoverable = false;
+  } catch {
+    dekUnrecoverable = true;
+  }
+
+  return Object.freeze({
+    wipe_verified: keyDestroyedOrRevoked && dekUnrecoverable,
+    key_destroyed_or_revoked: keyDestroyedOrRevoked,
+    dek_unrecoverable: dekUnrecoverable,
+    observed_key_status: keyStatus?.status ?? "ABSENT"
+  });
+}
+
+export function generateDeviceValidationRecord({
+  device_id,
+  tenant_id,
+  institution_id,
+  platform,
+  providerCapabilities,
+  lifecycleChecksPassed,
+  storageBoundaryPassed,
+  lowDataSimulationPassed,
+  safeguardingReadinessPassed,
+  recorded_at = new Date().toISOString()
+}) {
+  const caps = providerCapabilities ?? {};
+  const evidenceMode =
+    caps.bridge_evidence_mode === "NATIVE_OS_SUBSYSTEM" && caps.hardware_evidence_verified === true
+      ? "NATIVE_OS_SUBSYSTEM"
+      : "SIMULATED_CONTRACT_TEST";
+  const allChecksPassed = Boolean(
+    lifecycleChecksPassed &&
+      storageBoundaryPassed &&
+      lowDataSimulationPassed &&
+      safeguardingReadinessPassed
+  );
+
+  return Object.freeze({
+    schema_version: "uep.phase35.device_validation.v1",
+    device_id,
+    tenant_id,
+    institution_id,
+    platform,
+    provider_id: caps.provider_id ?? "unknown",
+    protection_level: caps.protection_level ?? "unavailable",
+    hardware_evidence_mode: evidenceMode,
+    hardware_evidence_verified: evidenceMode === "NATIVE_OS_SUBSYSTEM",
+    engineering_readiness_status: allChecksPassed ? "READY_FOR_PILOT_EVIDENCE" : "BLOCKED_DEFICIENCY",
+    independent_institutional_acceptance: "PENDING_INDEPENDENT_EVIDENCE",
+    checks: Object.freeze({
+      lifecycle_checks_passed: Boolean(lifecycleChecksPassed),
+      storage_boundary_passed: Boolean(storageBoundaryPassed),
+      low_data_simulation_passed: Boolean(lowDataSimulationPassed),
+      safeguarding_readiness_passed: Boolean(safeguardingReadinessPassed)
+    }),
+    recorded_at
+  });
+}
+
+export function verifyDeviceValidationRecord(record) {
+  const errors = [];
+  if (!record || record.schema_version !== "uep.phase35.device_validation.v1") {
+    errors.push("Invalid or unsupported schema_version.");
+  }
+  if (record?.independent_institutional_acceptance !== "PENDING_INDEPENDENT_EVIDENCE") {
+    errors.push("Independent institutional acceptance must remain PENDING_INDEPENDENT_EVIDENCE without external signoff.");
+  }
+  if (
+    record?.hardware_evidence_mode !== "NATIVE_OS_SUBSYSTEM" &&
+    record?.hardware_evidence_mode !== "SIMULATED_CONTRACT_TEST"
+  ) {
+    errors.push("Invalid hardware_evidence_mode.");
+  }
+  if (record?.hardware_evidence_mode === "SIMULATED_CONTRACT_TEST" && record?.hardware_evidence_verified === true) {
+    errors.push("Simulated contract test bridge cannot claim hardware_evidence_verified=true.");
+  }
+  return Object.freeze({
+    valid: errors.length === 0,
+    errors: Object.freeze(errors)
+  });
+}

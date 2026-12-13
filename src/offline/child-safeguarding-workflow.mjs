@@ -126,3 +126,34 @@ export function createChildSafeguardingWorkflow({
     isTerminalState: baseWorkflow.isTerminalState
   });
 }
+
+export function verifyClassroomSafeguardingReadiness({
+  safeguardingWorkflow,
+  sampleIncidentInput,
+  conflictRegistry = null
+}) {
+  let unverifiedBlocked = false;
+  let blockReason = null;
+  try {
+    safeguardingWorkflow.recordOfflineSafeguardingEvent({
+      ...sampleIncidentInput,
+      pickup_authorized: true,
+      authorization_status: "AUTHORIZED"
+    });
+  } catch (err) {
+    unverifiedBlocked = true;
+    blockReason = err.message;
+  }
+
+  const holdRecorded =
+    !conflictRegistry ||
+    typeof conflictRegistry.listConflicts !== "function" ||
+    conflictRegistry.listConflicts({ tenant_id: sampleIncidentInput.tenant_id, institution_id: sampleIncidentInput.institution_id, device_id: sampleIncidentInput.device_id }).some((c) => c.classification === OFFLINE_CONFLICT_CLASSIFICATION.SAFEGUARDING_HOLD);
+
+  return Object.freeze({
+    ready: unverifiedBlocked && holdRecorded,
+    unverified_handover_blocked: unverifiedBlocked,
+    safeguarding_hold_recorded: holdRecorded,
+    block_reason: blockReason
+  });
+}

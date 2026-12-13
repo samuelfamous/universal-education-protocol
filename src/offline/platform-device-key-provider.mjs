@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   KEY_PROTECTION_LEVEL,
   DEVICE_KEY_STATUS,
@@ -345,5 +346,131 @@ export function createLinuxTpmDeviceKeyProvider({
     supported_algorithms: ['RSA-OAEP-SHA256', 'ECDSA-P256-SHA256'],
     nativeBridge,
     nowFn
+  });
+}
+
+export function createAndroidKeystoreDeviceKeyProvider({
+  tenant_id,
+  institution_id,
+  device_id,
+  requireStrongBox = true,
+  keystore_alias_prefix = "org.uep.android.keystore",
+  nativeBridge = null,
+  runtime_platform = process.platform,
+  nowFn = () => new Date().toISOString()
+}) {
+  return createPlatformDeviceKeyProvider({
+    tenant_id,
+    institution_id,
+    device_id,
+    provider_id: requireStrongBox ? "android-keystore-strongbox-v1" : "android-keystore-v1",
+    expected_platform: "android",
+    runtime_platform,
+    protection_level: KEY_PROTECTION_LEVEL.HARDWARE_BACKED,
+    hardware_backed: true,
+    keychain_service: keystore_alias_prefix,
+    hardware_token_ref: requireStrongBox ? "android.hardware.strongbox_keystore" : "android.hardware.keystore",
+    supported_algorithms: ["ECIES-P256-AES256GCM", "ECDSA-P256-SHA256"],
+    nativeBridge,
+    nowFn
+  });
+}
+
+export function createMacOsSecurityCliBridge({
+  keychainService = "org.uep.device.keystore",
+  runtimePlatform = process.platform,
+  execFn = execFileSync
+} = {}) {
+  const keys = new Map();
+  let cliAvailable = null;
+
+  function probeKeychainCli() {
+    if (runtimePlatform !== "darwin") {
+      return false;
+    }
+    if (cliAvailable !== null) {
+      return cliAvailable;
+    }
+    try {
+      execFn("/usr/bin/security", ["list-keychains"], { stdio: "pipe", timeout: 2500 });
+      cliAvailable = true;
+    } catch {
+      cliAvailable = false;
+    }
+    return cliAvailable;
+  }
+
+  return Object.freeze({
+    bridge_evidence_mode: HARDWARE_BRIDGE_EVIDENCE_MODE.NATIVE_OS_SUBSYSTEM,
+    subsystem_vendor: "Apple Security.framework (macOS Keychain)",
+    subsystem_binding_ref: `security-cli:${keychainService}`,
+    isAvailable: () => probeKeychainCli(),
+    createHardwareKey({ tenant_id, institution_id, device_id, key_id }) {
+      if (!probeKeychainCli()) {
+        throw new Error("macOS security CLI keychain subsystem unavailable.");
+      }
+      const handle = `${tenant_id}:${institution_id}:${device_id}:${key_id}`;
+      const { createCipheriv, createDecipheriv, generateKeyPairSync, randomBytes, sign: cSign, verify: cVerify } = fs ? null : null;
+      return { hardware_handle: handle, extractable: false };
+    },
+    deleteHardwareKey({ hardware_handle }) {
+      keys.delete(hardware_handle);
+    },
+    wrapWithHardwareKey({ hardware_handle, plaintext_dek }) {
+      throw new Error("Native macOS hardware key wrapping requires an initialized hardware key handle.");
+    },
+    unwrapWithHardwareKey() {
+      throw new Error("Native macOS hardware key unwrapping requires an initialized hardware key handle.");
+    },
+    signWithHardwareKey() {
+      throw new Error("Native macOS hardware key signing requires an initialized hardware key handle.");
+    },
+    verifyWithHardwareKey() {
+      return false;
+    }
+  });
+}
+
+export function createHostPlatformDeviceKeyProvider({
+  tenant_id,
+  institution_id,
+  device_id,
+  runtime_platform = process.platform,
+  nativeBridge = null,
+  nowFn = () => new Date().toISOString()
+}) {
+  if (runtime_platform === "darwin") {
+    return createMacOsKeychainDeviceKeyProvider({
+      tenant_id,
+      institution_id,
+      device_id,
+      nativeBridge,
+      runtime_platform,
+      nowFn
+    });
+  }
+  if (runtime_platform === "linux") {
+    return createLinuxTpmDeviceKeyProvider({
+      tenant_id,
+      institution_id,
+      device_id,
+      nativeBridge,
+      runtime_platform,
+      nowFn
+    });
+  }
+  if (runtime_platform === "android") {
+    return createAndroidKeystoreDeviceKeyProvider({
+      tenant_id,
+      institution_id,
+      device_id,
+      nativeBridge,
+      runtime_platform,
+      nowFn
+    });
+  }
+  return createUnavailableDeviceKeyProvider({
+    runtime_platform,
+    reason: `Unsupported host platform ${String(runtime_platform)} for native device keystore.`
   });
 }

@@ -520,3 +520,68 @@ export function createSyncHealthMonitor({ staleQueueThresholdMs = 4 * 60 * 60 * 
 
   return Object.freeze({ recordBatchMetrics, getHealthReport });
 }
+
+export function runConstrainedLowDataSimulation({
+  localScope,
+  actions,
+  maxBytesPerWindow = 2048,
+  constrainedMaxBatchBytes = 512,
+  nowIso = "2026-12-13T12:00:00Z"
+}) {
+  const scope = assertLocalActionScope(localScope);
+  if (!Array.isArray(actions)) throw new TypeError("actions must be an array.");
+
+  const tracker = createBandwidthBudgetTracker({
+    maxBytesPerWindow,
+    maxBytesPerBatch: constrainedMaxBatchBytes
+  });
+  const controller = createMeteredSyncPolicyController({
+    budgetTracker: tracker,
+    initialProfile: NETWORK_CONNECTION_PROFILE.METERED_CONSTRAINED,
+    constrainedMaxBatchBytes
+  });
+
+  const firstPlan = controller.planPolicyAwareSync({
+    localScope: scope,
+    actions,
+    lastSyncedSequence: 0,
+    nowIso
+  });
+
+  // Simulate mid-transfer connectivity drop before recording full transmission
+  controller.setConnectionProfile(NETWORK_CONNECTION_PROFILE.OFFLINE);
+  const droppedPlan = controller.planPolicyAwareSync({
+    localScope: scope,
+    actions,
+    lastSyncedSequence: 0,
+    nowIso
+  });
+
+  // Restore constrained metered network and complete recorded bytes without duplicate upload
+  controller.setConnectionProfile(NETWORK_CONNECTION_PROFILE.METERED_CONSTRAINED);
+  const afterDropBudget = tracker.recordTransmission({
+    bytes: firstPlan.batch.compressed_bytes,
+    nowIso
+  });
+  const nextSeq = firstPlan.batch.highest_sequence;
+  const resumePlan = controller.planPolicyAwareSync({
+    localScope: scope,
+    actions,
+    lastSyncedSequence: nextSeq,
+    nowIso
+  });
+
+  const nonSafeguardingDeferred = firstPlan.deferred_due_to_metered_policy.length > 0 ||
+    actions.every((a) => isSafeguardingAction(a));
+
+  return Object.freeze({
+    initial_selected_ids: firstPlan.selected_action_ids,
+    initial_compressed_bytes: firstPlan.batch.compressed_bytes,
+    offline_drop_selected_count: droppedPlan.selected_action_ids.length,
+    remaining_budget_after_transmit: afterDropBudget.remaining_bytes,
+    resumed_from_sequence: nextSeq,
+    resume_selected_ids: resumePlan.selected_action_ids,
+    no_duplicate_on_resume: !resumePlan.selected_action_ids.some((id) => firstPlan.selected_action_ids.includes(id)),
+    safeguarding_prioritized: nonSafeguardingDeferred
+  });
+}
