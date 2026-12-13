@@ -108,3 +108,9 @@ export {
   auditStorageBoundaryArtifacts,
   evaluatePlatformKeyProviderReadiness
 } from "./offline-security-lifecycle-assurance.mjs";
+
+export {
+  createPlatformDeviceKeyProvider,
+  createMacOsKeychainDeviceKeyProvider,
+  createLinuxTpmDeviceKeyProvider
+} from './platform-device-key-provider.mjs';
