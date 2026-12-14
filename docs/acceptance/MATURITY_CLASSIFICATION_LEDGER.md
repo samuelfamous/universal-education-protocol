@@ -1,6 +1,6 @@
 # OmniEd Phase 41 — Institutional Readiness & Maturity Ledger
 
-- **Baseline Commit:** `05ff4a2`
+- **Baseline Commit:** `7debd9d`
 - **Canonical Domains:** 15
 - **Runtime Modules:** 19
 - **Workflow Verified:** 19/19
