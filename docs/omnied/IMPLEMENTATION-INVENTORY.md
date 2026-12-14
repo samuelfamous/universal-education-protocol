@@ -125,3 +125,7 @@ Update this inventory as repository implementation and validation evidence chang
 Every status change must identify its evidence and limitations.
 
 PRODUCT-CONSTITUTION.md governs product scope. This inventory describes implementation status; it cannot narrow or amend that scope.
+
+## Phase 40 — Wave 5: Cross-Domain Operating Platform Verification
+- Added `createWave5CrossDomainPlatformSuite` in `src/domain/omnied-domain-platform.mjs` and exported via `src/domain/index.mjs`.
+- Verified all 7 cross-domain journeys (Learner Progression, Teaching & Collaboration, Family & Safeguarding, Institutional Operations, AI Governance, Interoperability, Offline Continuity) in `tests/domain/phase40-wave5-cross-domain-operating-platform.test.mjs`.
