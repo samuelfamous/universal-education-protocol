@@ -21,3 +21,17 @@
 ```fish
 node scripts/phase25-partner-intake.mjs --non-interactive --institution-id <inst-id> --tenant-id <tenant-id> --out-dir /tmp/omnied-pilot-intake
 ```
+
+## 3. Building & Executing the Phase 42 Deployment Evidence Package
+
+
+
+```fish
+
+node scripts/phase42-build-evidence-package.mjs --out-dir /tmp/omnied-phase42-evidence --institution-id <inst-id> --tenant-id <tenant-id>
+
+and node scripts/phase42-clean-install-runner.mjs --package-dir /tmp/omnied-phase42-evidence --staging-dir /tmp/omnied-phase42-clean-install
+
+and node scripts/phase42-validation-gate.mjs
+
+```
