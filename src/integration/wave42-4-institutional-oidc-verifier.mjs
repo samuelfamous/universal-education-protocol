@@ -68,6 +68,36 @@ export function classifyIssuerEndpoint(issuerUrl, { allowLocalHarness = false } 
   });
 }
 
+
+async function fetchWithTimeout(fetchImpl, url, init, timeoutMs, label) {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new TypeError("timeoutMs must be a positive finite number");
+  }
+  const controller = new AbortController();
+  let timeoutHandle;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutHandle = setTimeout(() => {
+      const error = new Error(`${label} timed out after ${timeoutMs} ms`);
+      controller.abort(error);
+      reject(error);
+    }, timeoutMs);
+  });
+
+  try {
+    return await Promise.race([
+      Promise.resolve().then(() =>
+        fetchImpl(url, {
+          ...init,
+          signal: controller.signal,
+        })
+      ),
+      timeoutPromise,
+    ]);
+  } finally {
+    clearTimeout(timeoutHandle);
+  }
+}
+
 export async function fetchAndVerifyOidcDiscovery({
   issuerUrl,
   fetchImpl = globalThis.fetch,
@@ -87,12 +117,16 @@ export async function fetchAndVerifyOidcDiscovery({
     normalizedIssuer = normalizedIssuer.slice(0, -1);
   }
   const discoveryUrl = normalizedIssuer + "/.well-known/openid-configuration";
-  const discoverySignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined;
-  const res = await fetchImpl(discoveryUrl, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    ...(discoverySignal ? { signal: discoverySignal } : {}),
-  });
+  const res = await fetchWithTimeout(
+    fetchImpl,
+    discoveryUrl,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    },
+    timeoutMs,
+    "OIDC discovery"
+  );
   if (!res || !res.ok) {
     throw new Error("OIDC discovery HTTP failure: " + String(res?.status ?? "unreachable"));
   }
@@ -121,12 +155,16 @@ export async function fetchAndVerifyOidcDiscovery({
     throw new Error("OIDC provider advertises no supported asymmetric signing algorithms");
   }
 
-  const jwksSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined;
-  const jwksRes = await fetchImpl(doc.jwks_uri, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    ...(jwksSignal ? { signal: jwksSignal } : {}),
-  });
+  const jwksRes = await fetchWithTimeout(
+    fetchImpl,
+    doc.jwks_uri,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    },
+    timeoutMs,
+    "OIDC JWKS"
+  );
   if (!jwksRes || !jwksRes.ok) {
     throw new Error("OIDC JWKS fetch failure: " + String(jwksRes?.status ?? "unreachable"));
   }

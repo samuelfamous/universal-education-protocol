@@ -192,6 +192,78 @@ export function executeWave42Point4RecordsExchangeRoundtrip({
 }
 
 
+
+export function createDurableSisDispatchStore({ dbPath, database: existingDb } = {}) {
+  const ownsDb = !existingDb;
+  const db = existingDb ?? new DatabaseSync(dbPath);
+  if (ownsDb) {
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA busy_timeout = 5000;");
+    db.exec("PRAGMA foreign_keys = ON;");
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sis_dispatch_attempts (
+      idempotency_key TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      canonical_digest TEXT NOT NULL,
+      status TEXT NOT NULL,
+      quarantined INTEGER NOT NULL DEFAULT 0,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_http_status INTEGER,
+      last_error TEXT,
+      response_digest TEXT,
+      next_retry_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+  `);
+
+  function getAttemptRecord(idempotencyKey) {
+    return db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey) ?? null;
+  }
+
+  function upsertAttemptRecord(record) {
+    db.prepare(`
+      INSERT INTO sis_dispatch_attempts (
+        idempotency_key, tenant_id, institution_id, canonical_digest,
+        status, quarantined, attempts, last_http_status, last_error,
+        response_digest, next_retry_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(idempotency_key) DO UPDATE SET
+        canonical_digest = excluded.canonical_digest,
+        status = excluded.status,
+        quarantined = excluded.quarantined,
+        attempts = excluded.attempts,
+        last_http_status = excluded.last_http_status,
+        last_error = excluded.last_error,
+        response_digest = excluded.response_digest,
+        next_retry_at = excluded.next_retry_at,
+        updated_at = excluded.updated_at
+    `).run(
+      record.idempotencyKey,
+      record.tenantId,
+      record.institutionId,
+      record.canonicalDigest,
+      record.status,
+      record.quarantined ? 1 : 0,
+      record.attempts,
+      record.lastHttpStatus ?? null,
+      record.lastError ?? null,
+      record.responseDigest ?? null,
+      record.nextRetryAt ?? null,
+      record.updatedAt
+    );
+  }
+
+  function close() {
+    if (ownsDb) {
+      db.close();
+    }
+  }
+
+  return Object.freeze({ getAttemptRecord, upsertAttemptRecord, close });
+}
+
 export async function dispatchAuthenticatedSisExchange({
   sisEndpointUrl,
   sisAuthToken,
@@ -203,6 +275,8 @@ export async function dispatchAuthenticatedSisExchange({
   maxAttempts = 3,
   timeoutMs = 10000,
   allowLocalHarness = false,
+  dispatchDbPath = null,
+  dispatchStore = null,
   nowMs = Date.now(),
 } = {}) {
   if (typeof sisEndpointUrl !== "string" || !sisEndpointUrl.trim()) {
@@ -248,8 +322,70 @@ export async function dispatchAuthenticatedSisExchange({
   const retryKey = idempotencyKey && idempotencyKey.trim()
     ? idempotencyKey.trim()
     : validation.canonicalDigest;
+  const managedStore = !dispatchStore && dispatchDbPath ? createDurableSisDispatchStore({ dbPath: dispatchDbPath }) : null;
+  const activeStore = dispatchStore ?? managedStore;
+  const effectiveIdempotencyKey = typeof idempotencyKey === "string" && idempotencyKey.trim()
+    ? idempotencyKey.trim()
+    : null;
+  const priorRecord = activeStore && effectiveIdempotencyKey
+    ? activeStore.getAttemptRecord(effectiveIdempotencyKey)
+    : null;
+
+  if (priorRecord && priorRecord.canonical_digest !== validation.canonicalDigest) {
+    if (managedStore) managedStore.close();
+    throw new Error("SIS idempotency key reused with different canonical payload digest");
+  }
+  if (priorRecord && priorRecord.status === "VERIFIED") {
+    if (managedStore) managedStore.close();
+    return Object.freeze({
+      delivered: true,
+      status: "VERIFIED",
+      quarantined: false,
+      deduplicated: true,
+      httpStatus: priorRecord.last_http_status,
+      attempts: priorRecord.attempts,
+      canonicalDigest: validation.canonicalDigest,
+      responseDigest: priorRecord.response_digest,
+      isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+      retrySchedule: [],
+    });
+  }
+  if (priorRecord && priorRecord.quarantined === 1) {
+    if (managedStore) managedStore.close();
+    return Object.freeze({
+      delivered: false,
+      status: "QUARANTINED",
+      quarantined: true,
+      deduplicated: true,
+      httpStatus: priorRecord.last_http_status,
+      attempts: priorRecord.attempts,
+      canonicalDigest: validation.canonicalDigest,
+      responseDigest: priorRecord.response_digest,
+      isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+      reason: priorRecord.last_error || "non_retryable_sis_response_quarantined",
+      retrySchedule: [],
+    });
+  }
+
   const retrySchedule = [];
-  let attempt = 0;
+  let attempt = priorRecord ? Number(priorRecord.attempts) : 0;
+  const persistState = ({ status, quarantined, httpStatus, lastError, responseDigest, nextRetryAt }) => {
+    if (!activeStore || !effectiveIdempotencyKey) return;
+    activeStore.upsertAttemptRecord({
+      idempotencyKey: effectiveIdempotencyKey,
+      tenantId: normalizedPayload.tenantId,
+      institutionId: normalizedPayload.issuerInstitutionId,
+      canonicalDigest: validation.canonicalDigest,
+      status,
+      quarantined,
+      attempts: attempt,
+      lastHttpStatus: httpStatus ?? null,
+      lastError: lastError ?? null,
+      responseDigest: responseDigest ?? null,
+      nextRetryAt: nextRetryAt ?? null,
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+  };
 
   while (attempt < maxAttempts) {
     attempt += 1;
@@ -267,6 +403,8 @@ export async function dispatchAuthenticatedSisExchange({
       const responseDigest = crypto.createHash("sha256").update(bodyText || "").digest("hex");
 
       if (res && res.ok) {
+        persistState({ status: "VERIFIED", quarantined: false, httpStatus: res.status, lastError: null, responseDigest, nextRetryAt: null });
+        if (managedStore) managedStore.close();
         return Object.freeze({
           delivered: true,
           status: "VERIFIED",
@@ -283,16 +421,20 @@ export async function dispatchAuthenticatedSisExchange({
       const httpStatus = Number(res?.status ?? 0);
       const isNonRetryable = httpStatus === 400 || httpStatus === 401 || httpStatus === 403 || httpStatus === 409 || httpStatus === 422;
       if (isNonRetryable || attempt >= maxAttempts) {
+        const finalStatus = isNonRetryable ? "QUARANTINED" : "FAILED_EXHAUSTED";
+        const finalReason = isNonRetryable ? "non_retryable_sis_response_quarantined" : "sis_retry_budget_exhausted";
+        persistState({ status: finalStatus, quarantined: isNonRetryable, httpStatus, lastError: finalReason, responseDigest, nextRetryAt: null });
+        if (managedStore) managedStore.close();
         return Object.freeze({
           delivered: false,
-          status: isNonRetryable ? "QUARANTINED" : "FAILED_EXHAUSTED",
+          status: finalStatus,
           quarantined: isNonRetryable,
           httpStatus,
           attempts: attempt,
           canonicalDigest: validation.canonicalDigest,
           responseDigest,
           isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
-          reason: isNonRetryable ? "non_retryable_sis_response_quarantined" : "sis_retry_budget_exhausted",
+          reason: finalReason,
           retrySchedule,
         });
       }
@@ -303,9 +445,12 @@ export async function dispatchAuthenticatedSisExchange({
         nowIso: new Date(nowMs).toISOString(),
       });
       retrySchedule.push(backoff);
+      persistState({ status: "RETRY_PENDING", quarantined: false, httpStatus, lastError: "transient_sis_http_" + httpStatus, responseDigest, nextRetryAt: backoff.next_retry_at });
     } catch (err) {
       const safeReason = err instanceof Error ? err.message.replace(/Bearers+[^s]+/gi, "Bearer [REDACTED]") : "transport_error";
       if (attempt >= maxAttempts) {
+        persistState({ status: "FAILED_EXHAUSTED", quarantined: false, httpStatus: null, lastError: safeReason, responseDigest: null, nextRetryAt: null });
+        if (managedStore) managedStore.close();
         return Object.freeze({
           delivered: false,
           status: "FAILED_EXHAUSTED",
@@ -325,6 +470,8 @@ export async function dispatchAuthenticatedSisExchange({
         nowIso: new Date(nowMs).toISOString(),
       });
       retrySchedule.push(backoff);
+      persistState({ status: "RETRY_PENDING", quarantined: false, httpStatus: null, lastError: safeReason, responseDigest: null, nextRetryAt: backoff.next_retry_at });
     }
   }
+  if (managedStore) managedStore.close();
 }

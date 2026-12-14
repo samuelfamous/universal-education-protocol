@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   advanceTenantRevision,
+  assertExpectedTenantRevision,
   ensureInstitutionalPilotSchema,
   runFencedPilotTransaction
 } from "./institutional-pilot-store.mjs";
@@ -322,10 +323,23 @@ export function createInstitutionalIdentityFederationService(
     });
   }
 
+
+  function verifyCommitTimeFederationActive({ tenantId, institutionId, issuer, subject, expectedAuthorityRevision }) {
+    if (typeof expectedAuthorityRevision === "number") {
+      try {
+        assertExpectedTenantRevision(database, tenantId, expectedAuthorityRevision);
+      } catch {
+        return { verified: false, reason: "stale_tenant_authority_revision_at_commit" };
+      }
+    }
+    return resolveFederatedContext({ tenantId, institutionId, issuer, subject });
+  }
+
   return Object.freeze({
     bindInstitutionalOidcIssuer,
     provisionInstitutionalMember,
     resolveFederatedContext,
+    verifyCommitTimeFederationActive,
     revokeInstitutionalOidcBinding,
     revokeInstitutionalMember,
   });

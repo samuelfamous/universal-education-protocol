@@ -8,7 +8,12 @@ import {
   redactConnectionEvidence,
   runPhase42LiveConnectivityCheck,
 } from "../../scripts/verify-phase42-live-connectivity.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createInstitutionalIdentityFederationService } from "../../src/pilot/institutional-identity-federation.mjs";
+import { dispatchAuthenticatedSisExchange } from "../../src/integration/wave42-4-sis-records-exchange.mjs";
+import { fetchAndVerifyOidcDiscovery } from "../../src/integration/wave42-4-institutional-oidc-verifier.mjs";
 import { SQLITE_MIGRATIONS } from "../../src/persistence/migrations.mjs";
 import { runSqliteMigrations } from "../../src/persistence/sqlite-migration-runner.mjs";
 
@@ -182,7 +187,7 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
 
 test("Phase 42.5.2 enforces fenced revocation of institutional members and OIDC issuer bindings", () => {
   const db = new DatabaseSync(":memory:");
-  runSqliteMigrations(db, SQLITE_MIGRATIONS);
+  runSqliteMigrations(db, SQLITE_MIGRATIONS, { now: () => new Date("2026-12-14T03:00:00.000Z") });
   const fed = createInstitutionalIdentityFederationService(db, { now: () => "2026-12-14T03:00:00.000Z" });
   const ts = "2026-12-14T03:00:00.000Z";
   db.prepare("INSERT INTO tenants (tenant_id, display_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("tenant-a", "Tenant A", "active", ts, ts);
@@ -224,4 +229,163 @@ test("Phase 42.5.2 enforces fenced revocation of institutional members and OIDC 
   const revokedBindingCtx = fed.resolveFederatedContext({ tenantId: "tenant-a", institutionId: "inst-a", issuer: "https://idp.inst-a.edu", subject: "sub-reg-a" });
   assert.equal(revokedBindingCtx.verified, false);
   assert.equal(revokedBindingCtx.reason, "inactive_or_unbound_institutional_issuer");
+});
+
+
+test("Phase 42.5.1 & 42.5.5 enforce OIDC discovery timeout, durable SQLite restart recovery, idempotency replay, and quarantine", async (t) => {
+  await assert.rejects(
+    () => fetchAndVerifyOidcDiscovery({
+      issuerUrl: "https://sso.partner-state.edu",
+      timeoutMs: 25,
+      fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+        if (init?.signal) {
+          if (init.signal.aborted) {
+            reject(init.signal.reason ?? new Error("aborted"));
+            return;
+          }
+          init.signal.addEventListener("abort", () => reject(init.signal.reason ?? new Error("aborted")), { once: true });
+        }
+      }),
+    }),
+    /OIDC discovery/
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omnied-42-5-"));
+  const dbPath = path.join(tmpDir, "sis-dispatch.sqlite");
+  try {
+    const sisPayload = {
+      tenantId: "tenant-univ-01",
+      issuerInstitutionId: "inst-univ-01",
+      recipientInstitutionId: "inst-univ-02",
+      pseudonymousLearnerRef: "lrn-anon-001",
+      canonicalRecordId: "rec-2026-001",
+    };
+
+    // Attempt 1 fails transiently (503) and persists RETRY_PENDING with attempt=1
+    let calls = 0;
+    const failOnce = await dispatchAuthenticatedSisExchange({
+      sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
+      sisAuthToken: "secret-sis-token",
+      sisPayload,
+      idempotencyKey: "idem-durable-001",
+      maxAttempts: 1,
+      dispatchDbPath: dbPath,
+      fetchImpl: async () => {
+        calls += 1;
+        return { ok: false, status: 503, text: async () => "busy" };
+      },
+    });
+    assert.equal(failOnce.status, "FAILED_EXHAUSTED");
+    assert.equal(failOnce.attempts, 1);
+    assert.equal(calls, 1);
+
+    // After process/store restart, attempt 2 succeeds and persists VERIFIED
+    const recovered = await dispatchAuthenticatedSisExchange({
+      sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
+      sisAuthToken: "secret-sis-token",
+      sisPayload,
+      idempotencyKey: "idem-durable-001",
+      maxAttempts: 2,
+      dispatchDbPath: dbPath,
+      fetchImpl: async () => {
+        calls += 1;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+      },
+    });
+    assert.equal(recovered.delivered, true);
+    assert.equal(recovered.status, "VERIFIED");
+    assert.equal(recovered.attempts, 2);
+    assert.equal(calls, 2);
+
+    // Replay with identical idempotency key deduplicates without calling fetch again
+    const deduped = await dispatchAuthenticatedSisExchange({
+      sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
+      sisAuthToken: "secret-sis-token",
+      sisPayload,
+      idempotencyKey: "idem-durable-001",
+      dispatchDbPath: dbPath,
+      fetchImpl: async () => {
+        calls += 1;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+      },
+    });
+    assert.equal(deduped.deduplicated, true);
+    assert.equal(calls, 2);
+
+    // Non-retryable 409 quarantines immediately and stays quarantined across restart
+    const quarantined = await dispatchAuthenticatedSisExchange({
+      sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
+      sisAuthToken: "secret-sis-token",
+      sisPayload: { ...sisPayload, canonicalRecordId: "rec-2026-conflict" },
+      idempotencyKey: "idem-quarantine-001",
+      maxAttempts: 3,
+      dispatchDbPath: dbPath,
+      fetchImpl: async () => ({ ok: false, status: 409, text: async () => "conflict" }),
+    });
+    assert.equal(quarantined.status, "QUARANTINED");
+    assert.equal(quarantined.quarantined, true);
+    assert.equal(quarantined.attempts, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Phase 42.5.2 enforces commit-time revocation and authority revision fencing", async () => {
+  const db = new DatabaseSync(":memory:");
+  runSqliteMigrations(db, SQLITE_MIGRATIONS);
+  const fed = createInstitutionalIdentityFederationService(db, { now: () => "2026-12-14T03:00:00.000Z" });
+  const ts = "2026-12-14T03:00:00.000Z";
+  db.prepare("INSERT INTO tenants (tenant_id, display_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("tenant-a", "Tenant A", "active", ts, ts);
+  db.prepare("INSERT INTO institutions (institution_id, display_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("inst-a", "Inst A", "active", ts, ts);
+  db.prepare("INSERT INTO tenant_institutions (tenant_id, institution_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("tenant-a", "inst-a", "active", ts, ts);
+  db.prepare("INSERT INTO actors (actor_ref, actor_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("admin-a", "person", "active", ts, ts);
+  db.prepare("INSERT INTO institutional_onboarding_records (tenant_id, institution_id, institution_type, jurisdiction_code, lifecycle_state, registered_by_actor_ref, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run("tenant-a", "inst-a", "university", "US-MD", "active", "admin-a", ts, ts);
+
+  fed.bindInstitutionalOidcIssuer({
+    tenantId: "tenant-a",
+    institutionId: "inst-a",
+    issuer: "https://idp.inst-a.edu",
+    audience: "omnied-api",
+    jwksUri: "https://idp.inst-a.edu/jwks.json",
+    actorRef: "admin-a",
+    authorityRef: "auth-1",
+  });
+  const provisioned = fed.provisionInstitutionalMember({
+    tenantId: "tenant-a",
+    institutionId: "inst-a",
+    actorRef: "registrar-a",
+    issuer: "https://idp.inst-a.edu",
+    subject: "sub-reg-a",
+    roleKey: "REGISTRAR",
+    grantedByActorRef: "admin-a",
+    authorityRef: "auth-1",
+  });
+
+  const beforeRevoke = fed.verifyCommitTimeFederationActive({
+    tenantId: "tenant-a",
+    institutionId: "inst-a",
+    issuer: "https://idp.inst-a.edu",
+    subject: "sub-reg-a",
+    expectedAuthorityRevision: provisioned.authorityRevision,
+  });
+  assert.equal(beforeRevoke.verified, true);
+
+  fed.revokeInstitutionalMember({
+    tenantId: "tenant-a",
+    institutionId: "inst-a",
+    actorRef: "registrar-a",
+    issuer: "https://idp.inst-a.edu",
+    subject: "sub-reg-a",
+    revokedByActorRef: "admin-a",
+    authorityRef: "auth-2",
+  });
+
+  const atCommitAfterRevoke = fed.verifyCommitTimeFederationActive({
+    tenantId: "tenant-a",
+    institutionId: "inst-a",
+    issuer: "https://idp.inst-a.edu",
+    subject: "sub-reg-a",
+  });
+  assert.equal(atCommitAfterRevoke.verified, false);
+  assert.equal(atCommitAfterRevoke.reason, "unmapped_or_inactive_institutional_member");
 });
