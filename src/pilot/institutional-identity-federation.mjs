@@ -308,6 +308,10 @@ export function createInstitutionalIdentityFederationService(
     }
     const timestamp = now();
     return runFencedPilotTransaction(database, { tenantId, expectedAuthorityRevision }, () => {
+      const existingMembership = database.prepare("SELECT membership_ref FROM institution_memberships WHERE tenant_id = ? AND institution_id = ? AND actor_ref = ?").get(tenantId, institutionId, actorRef);
+      if (!existingMembership) {
+        throw new Error("Institutional membership not found for tenant/institution/actor");
+      }
       database.prepare("UPDATE institution_memberships SET status = ?, updated_at = ? WHERE tenant_id = ? AND institution_id = ? AND actor_ref = ?").run("ended", timestamp, tenantId, institutionId, actorRef);
       if (nonEmpty(issuer) && nonEmpty(subject)) {
         database.prepare("UPDATE actor_identities SET status = ? WHERE actor_ref = ? AND issuer = ? AND subject = ?").run("disabled", actorRef, issuer.trim(), subject.trim());

@@ -72,6 +72,7 @@ export async function fetchAndVerifyOidcDiscovery({
   issuerUrl,
   fetchImpl = globalThis.fetch,
   allowLocalHarness = false,
+  timeoutMs = 10000,
 } = {}) {
   const endpointCheck = classifyIssuerEndpoint(issuerUrl, { allowLocalHarness });
   if (!endpointCheck.valid) {
@@ -86,9 +87,11 @@ export async function fetchAndVerifyOidcDiscovery({
     normalizedIssuer = normalizedIssuer.slice(0, -1);
   }
   const discoveryUrl = normalizedIssuer + "/.well-known/openid-configuration";
+  const discoverySignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined;
   const res = await fetchImpl(discoveryUrl, {
     method: "GET",
     headers: { Accept: "application/json" },
+    ...(discoverySignal ? { signal: discoverySignal } : {}),
   });
   if (!res || !res.ok) {
     throw new Error("OIDC discovery HTTP failure: " + String(res?.status ?? "unreachable"));
@@ -118,9 +121,11 @@ export async function fetchAndVerifyOidcDiscovery({
     throw new Error("OIDC provider advertises no supported asymmetric signing algorithms");
   }
 
+  const jwksSignal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined;
   const jwksRes = await fetchImpl(doc.jwks_uri, {
     method: "GET",
     headers: { Accept: "application/json" },
+    ...(jwksSignal ? { signal: jwksSignal } : {}),
   });
   if (!jwksRes || !jwksRes.ok) {
     throw new Error("OIDC JWKS fetch failure: " + String(jwksRes?.status ?? "unreachable"));

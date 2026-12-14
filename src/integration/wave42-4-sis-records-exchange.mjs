@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { classifyIssuerEndpoint } from "./wave42-4-institutional-oidc-verifier.mjs";
+import { computeRetryBackoff } from "../offline/synchronization-conflict-assurance.mjs";
 
 const PROHIBITED_PII_FIELDS = Object.freeze([
   "ssn",
@@ -186,5 +188,143 @@ export function executeWave42Point4RecordsExchangeRoundtrip({
     });
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+
+export async function dispatchAuthenticatedSisExchange({
+  sisEndpointUrl,
+  sisAuthToken,
+  sisPayload,
+  idempotencyKey,
+  tenantId,
+  institutionId,
+  fetchImpl = globalThis.fetch,
+  maxAttempts = 3,
+  timeoutMs = 10000,
+  allowLocalHarness = false,
+  nowMs = Date.now(),
+} = {}) {
+  if (typeof sisEndpointUrl !== "string" || !sisEndpointUrl.trim()) {
+    throw new Error("sisEndpointUrl is required for authenticated SIS exchange");
+  }
+  const endpointCheck = classifyIssuerEndpoint(sisEndpointUrl, { allowLocalHarness });
+  if (!endpointCheck.valid) {
+    throw new Error("SIS endpoint rejected: " + endpointCheck.reason);
+  }
+  if (typeof fetchImpl !== "function") {
+    throw new Error("fetchImpl is required for authenticated SIS exchange");
+  }
+
+  const normalizedPayload = {
+    ...sisPayload,
+    tenantId: sisPayload?.tenantId ?? tenantId,
+    issuerInstitutionId: sisPayload?.issuerInstitutionId ?? institutionId,
+    recipientInstitutionId: sisPayload?.recipientInstitutionId ?? "recipient-institution",
+    pseudonymousLearnerRef: sisPayload?.pseudonymousLearnerRef ?? "lrn-pseudonymous-001",
+    canonicalRecordId: sisPayload?.canonicalRecordId ?? "rec-canonical-001",
+  };
+  const validation = validateInstitutionalSisRecordPayload(normalizedPayload);
+  if (tenantId && normalizedPayload.tenantId !== tenantId) {
+    throw new Error("SIS exchange tenant mismatch");
+  }
+  if (institutionId && normalizedPayload.issuerInstitutionId !== institutionId) {
+    throw new Error("SIS exchange issuer institution mismatch");
+  }
+
+  const headers = {
+    "content-type": "application/json",
+    "x-omnied-tenant-id": normalizedPayload.tenantId,
+    "x-omnied-institution-id": normalizedPayload.issuerInstitutionId,
+    "x-omnied-record-digest": validation.canonicalDigest,
+  };
+  if (typeof idempotencyKey === "string" && idempotencyKey.trim()) {
+    headers["idempotency-key"] = idempotencyKey.trim();
+  }
+  if (typeof sisAuthToken === "string" && sisAuthToken.trim()) {
+    headers["authorization"] = "Bearer " + sisAuthToken.trim();
+  }
+
+  const retryKey = idempotencyKey && idempotencyKey.trim()
+    ? idempotencyKey.trim()
+    : validation.canonicalDigest;
+  const retrySchedule = [];
+  let attempt = 0;
+
+  while (attempt < maxAttempts) {
+    attempt += 1;
+    const signal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined;
+    try {
+      const res = await fetchImpl(sisEndpointUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(normalizedPayload),
+        ...(signal ? { signal } : {}),
+      });
+      const bodyText = typeof res?.text === "function"
+        ? await res.text()
+        : (typeof res?.json === "function" ? JSON.stringify(await res.json()) : "");
+      const responseDigest = crypto.createHash("sha256").update(bodyText || "").digest("hex");
+
+      if (res && res.ok) {
+        return Object.freeze({
+          delivered: true,
+          status: "VERIFIED",
+          quarantined: false,
+          httpStatus: res.status,
+          attempts: attempt,
+          canonicalDigest: validation.canonicalDigest,
+          responseDigest,
+          isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+          retrySchedule,
+        });
+      }
+
+      const httpStatus = Number(res?.status ?? 0);
+      const isNonRetryable = httpStatus === 400 || httpStatus === 401 || httpStatus === 403 || httpStatus === 409 || httpStatus === 422;
+      if (isNonRetryable || attempt >= maxAttempts) {
+        return Object.freeze({
+          delivered: false,
+          status: isNonRetryable ? "QUARANTINED" : "FAILED_EXHAUSTED",
+          quarantined: isNonRetryable,
+          httpStatus,
+          attempts: attempt,
+          canonicalDigest: validation.canonicalDigest,
+          responseDigest,
+          isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+          reason: isNonRetryable ? "non_retryable_sis_response_quarantined" : "sis_retry_budget_exhausted",
+          retrySchedule,
+        });
+      }
+
+      const backoff = computeRetryBackoff({
+        attemptCount: attempt,
+        idempotencyKey: retryKey,
+        nowIso: new Date(nowMs).toISOString(),
+      });
+      retrySchedule.push(backoff);
+    } catch (err) {
+      const safeReason = err instanceof Error ? err.message.replace(/Bearers+[^s]+/gi, "Bearer [REDACTED]") : "transport_error";
+      if (attempt >= maxAttempts) {
+        return Object.freeze({
+          delivered: false,
+          status: "FAILED_EXHAUSTED",
+          quarantined: false,
+          httpStatus: null,
+          attempts: attempt,
+          canonicalDigest: validation.canonicalDigest,
+          responseDigest: null,
+          isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+          reason: safeReason,
+          retrySchedule,
+        });
+      }
+      const backoff = computeRetryBackoff({
+        attemptCount: attempt,
+        idempotencyKey: retryKey,
+        nowIso: new Date(nowMs).toISOString(),
+      });
+      retrySchedule.push(backoff);
+    }
   }
 }
