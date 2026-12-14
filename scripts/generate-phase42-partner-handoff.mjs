@@ -133,25 +133,55 @@ export function generatePhase42PartnerHandoffPacket({
   institutionDomain,
   oidcIssuerUrl,
   oidcAudience = "omnied-institutional-api",
+  demonstration = false,
   generatedAt = new Date().toISOString(),
   challengeTtlSeconds = 900,
 } = {}) {
-  if (!outDir || !tenantId || !institutionId || !institutionName || !institutionDomain || !oidcIssuerUrl) {
-    throw new Error(
-      "outDir, tenantId, institutionId, institutionName, institutionDomain, and oidcIssuerUrl are required"
-    );
-  }
+  const isDemonstration = Boolean(demonstration);
+  let resolvedTenantId;
+  let resolvedInstitutionId;
+  let resolvedInstitutionName;
+  let resolvedInstitutionDomain;
+  let normalizedIssuer;
 
-  const normalizedIssuer = validateExternalHttpsUrl(oidcIssuerUrl, "oidcIssuerUrl");
-  const normalizedDomain = institutionDomain.trim().toLowerCase();
-  if (
-    !normalizedDomain.includes(".") ||
-    BLOCKED_DOMAINS.some((p) => normalizedDomain === p || normalizedDomain.endsWith(p))
-  ) {
-    throw new Error("institutionDomain must be a valid external institutional domain");
+  if (isDemonstration) {
+    if (!outDir) {
+      throw new Error("outDir is required");
+    }
+    resolvedTenantId = "DEMO_SYNTHETIC_TENANT_000";
+    resolvedInstitutionId = "DEMO_SYNTHETIC_INSTITUTION_000";
+    resolvedInstitutionName = "DEMONSTRATION ONLY - Synthetic Non-Institutional Packet";
+    resolvedInstitutionDomain = "demo-synthetic.edu";
+    normalizedIssuer = "https://sso.demo-synthetic.edu";
+  } else {
+    if (!outDir || !tenantId || !institutionId || !institutionName || !institutionDomain || !oidcIssuerUrl) {
+      throw new Error(
+        "outDir, tenantId, institutionId, institutionName, institutionDomain, and oidcIssuerUrl are required unless demonstration: true is explicitly set"
+      );
+    }
+    resolvedTenantId = String(tenantId).trim();
+    resolvedInstitutionId = String(institutionId).trim();
+    resolvedInstitutionName = String(institutionName).trim();
+    resolvedInstitutionDomain = String(institutionDomain).trim().toLowerCase();
+    if (
+      resolvedTenantId.startsWith("DEMO_SYNTHETIC_") ||
+      resolvedInstitutionId.startsWith("DEMO_SYNTHETIC_") ||
+      resolvedInstitutionDomain === "demo-synthetic.edu"
+    ) {
+      throw new Error("Synthetic demonstration identifiers cannot be used for an institution-specific packet");
+    }
+    normalizedIssuer = validateExternalHttpsUrl(oidcIssuerUrl, "oidcIssuerUrl");
+    if (
+      !resolvedInstitutionDomain.includes(".") ||
+      BLOCKED_DOMAINS.some((d) => resolvedInstitutionDomain === d || resolvedInstitutionDomain.endsWith(d))
+    ) {
+      throw new Error("institutionDomain must be a valid external institutional domain");
+    }
   }
 
   fs.mkdirSync(outDir, { recursive: true });
+  const packetMode = isDemonstration ? "DEMONSTRATION_SYNTHETIC" : "INSTITUTION_SPECIFIC";
+  const syntheticDemonstrationOnly = isDemonstration;
 
   const challenge = {
     nonce: crypto.randomBytes(24).toString("hex"),
@@ -161,6 +191,8 @@ export function generatePhase42PartnerHandoffPacket({
 
   const manifestObj = {
     schemaVersion: "omnied.phase42-partner-onboarding.v2",
+    packetMode,
+    syntheticDemonstrationOnly,
     generatedAt,
     challenge,
     deploymentProfile: {
@@ -171,16 +203,16 @@ export function generatePhase42PartnerHandoffPacket({
       strictProvenanceRequired: true,
     },
     institution: {
-      tenantId: tenantId.trim(),
-      institutionId: institutionId.trim(),
-      institutionName: institutionName.trim(),
-      institutionDomain: normalizedDomain,
+      tenantId: resolvedTenantId,
+      institutionId: resolvedInstitutionId,
+      institutionName: resolvedInstitutionName,
+      institutionDomain: resolvedInstitutionDomain,
       initialGovernanceStatus: "PROVISIONAL",
     },
     identityFederation: {
       oidcIssuerUrl: normalizedIssuer,
-      discoveryEndpoint: `${normalizedIssuer}/.well-known/openid-configuration`,
-      expectedAudience: oidcAudience.trim(),
+      discoveryEndpoint: `" + normalizedIssuer + "/.well-known/openid-configuration`,
+      expectedAudience: String(oidcAudience).trim(),
       allowedJwtAlgorithms: ["RS256", "ES256", "EdDSA"],
       symmetricAlgorithmsProhibited: true,
     },
@@ -194,8 +226,12 @@ export function generatePhase42PartnerHandoffPacket({
 
   const sisSampleObj = {
     schemaVersion: "omnied.sis-records-exchange-sample.v2",
-    tenantId: tenantId.trim(),
-    issuerInstitutionId: institutionId.trim(),
+    sampleClassification: "ILLUSTRATIVE_NON_AUTHORITATIVE_SAMPLE",
+    illustrativeNote: "Illustrative schema sample only; does not represent a live SIS exchange or authoritative institutional receipt.",
+    packetMode,
+    syntheticDemonstrationOnly,
+    tenantId: resolvedTenantId,
+    issuerInstitutionId: resolvedInstitutionId,
     recipientInstitutionId: "REPLACE_WITH_COUNTERPARTY_INSTITUTION_ID",
     pseudonymousLearnerRef: "lrn-anon-sample-0001",
     canonicalRecordId: "rec-enrollment-summary-2026-001",
@@ -212,39 +248,38 @@ export function generatePhase42PartnerHandoffPacket({
     ],
   };
 
+  const modeSummary = syntheticDemonstrationOnly
+    ? "SYNTHETIC DEMONSTRATION ONLY - NOT FOR REAL INSTITUTIONAL ONBOARDING"
+    : "Institution-Specific Onboarding Packet";
+
+  const bt = String.fromCharCode(96);
   const checklistMd = [
     "# OmniEd Phase 42 External Institutional Partner Deployment & Signoff Checklist",
     "",
-    `- **Tenant ID:** \`${tenantId.trim()}\``,
-    `- **Institution:** ${institutionName.trim()} (\`${institutionId.trim()}\` / \`${normalizedDomain}\`)`,
-    `- **OIDC Issuer:** \`${normalizedIssuer}\``,
-    `- **Challenge Nonce:** \`${challenge.nonce}\` (expires \`${challenge.expiresAt}\`)`,
-    "- **Deployment Profile:** Single Authoritative SQLite (`0700` directory, `0600` database file, isolated backup directory)",
+    "- **Packet Mode:** " + bt + packetMode + bt + " (" + modeSummary + ")",
+    "- **Tenant ID:** " + bt + resolvedTenantId + bt,
+    "- **Institution:** " + resolvedInstitutionName + " (" + bt + resolvedInstitutionId + bt + " / " + bt + resolvedInstitutionDomain + bt + ")",
+    "- **OIDC Issuer:** " + bt + normalizedIssuer + bt,
+    "- **Challenge Nonce:** " + bt + challenge.nonce + bt + " (expires " + bt + challenge.expiresAt + bt + " - generate a fresh packet if expired prior to external participation)",
+    "- **Deployment Profile:** Single Authoritative SQLite (0700 directory, 0600 database file, isolated backup directory)",
+    "- **SIS Sample Status:** Illustrative non-authoritative schema sample (02-canonical-sis-sample-payload.json); not a live institutional exchange receipt.",
     "",
-    "## 1. Pre-Deployment & Environment Hardening (Waves 42.1 – 42.2)",
-    "- [ ] Provision dedicated host with Node.js >= 22.x and `NODE_ENV=production`.",
-    "- [ ] Set `UEP_DATABASE_PATH` inside a `0700` directory and verify SQLite file mode is `0600`.",
-    "- [ ] Configure `UEP_BACKUP_DIR` outside the live SQLite directory.",
+    "## 1. Phase 42.5 - Live Institutional Connectivity (OIDC, Federation & SIS)",
+    "- [ ] Confirm " + bt + normalizedIssuer + "/.well-known/openid-configuration" + bt + " serves HTTPS metadata, asymmetric JWKS, and verified token/challenge proof.",
+    "- [ ] Verify cross-tenant/cross-institution federation isolation and idempotent, conflict-safe SIS exchange handling.",
     "",
-    "## 2. Real-Device Hardware Keystore Validation (Wave 42.3)",
-    "- [ ] Run `npm run verify:wave42-3 -- --require-real-device` on target pilot hardware and attach a cryptographically signed receipt.",
-    '- [ ] Confirm `classification === "VERIFIED_REAL_DEVICE"` and bind to the active challenge nonce.',
+    "## 2. Phase 42.6 - Operational Resilience & Low-Data Acceptance",
+    "- [ ] Provision host with Node.js >= 22.x and NODE_ENV=production, UEP_DATABASE_PATH inside 0700 (0600 SQLite file), and isolated UEP_BACKUP_DIR.",
+    "- [ ] Run npm run recovery:exercise and verify RPO/RTO bounds, post-restore triggers, offline/safeguarding controls, and metered-network behavior.",
     "",
-    "## 3. Institutional OIDC & SIS Records Exchange Integration (Wave 42.4)",
-    `- [ ] Confirm \`${normalizedIssuer}/.well-known/openid-configuration\` serves HTTPS metadata, asymmetric JWKS, and a verified token/challenge proof.`,
-    "- [ ] Verify SIS payloads use pseudonymous learner references only and carry a signed exchange receipt.",
+    "## 3. Phase 42.7 - Independent Institutional Acceptance & Signoff",
+    "- [ ] Have an authorized external institutional officer sign 04-external-institutional-signoff-attestation.json with an Ed25519 key before expiresAt.",
+    "- [ ] Run " + bt + "npm run handoff:verify -- --dir " + outDir + bt + " and " + bt + "npm run verify:wave42-7" + bt + " before promotion.",
     "",
-    "## 4. Operational Backup, Restore & Safeguarding Readiness (Wave 42.5)",
-    "- [ ] Run `npm run recovery:exercise` and verify RPO/RTO bounds and post-restore triggers with a signed drill receipt.",
-    "",
-    "## 5. Independent External Institutional Signoff",
-    "- [ ] Sign `04-external-institutional-signoff-attestation.json` with a trusted institutional officer key outside OmniEd.",
-    `- [ ] Run \`npm run handoff:verify -- --dir ${outDir}\` before promotion.`,
-    "",
-  ].join("\n");
+  ].join(String.fromCharCode(10));
 
-  const manifestJson = JSON.stringify(manifestObj, null, 2) + "\n";
-  const sisSampleJson = JSON.stringify(sisSampleObj, null, 2) + "\n";
+  const manifestJson = JSON.stringify(manifestObj, null, 2) + String.fromCharCode(10);
+  const sisSampleJson = JSON.stringify(sisSampleObj, null, 2) + String.fromCharCode(10);
 
   const file01 = path.join(outDir, "01-institutional-onboarding-manifest.json");
   const file02 = path.join(outDir, "02-canonical-sis-sample-payload.json");
@@ -259,10 +294,12 @@ export function generatePhase42PartnerHandoffPacket({
 
   const attestationObj = {
     schemaVersion: "omnied.phase42-external-signoff.v2",
+    packetMode,
+    syntheticDemonstrationOnly,
     status: "PENDING_EXTERNAL_ATTESTATION",
-    tenantId: tenantId.trim(),
-    institutionId: institutionId.trim(),
-    institutionDomain: normalizedDomain,
+    tenantId: resolvedTenantId,
+    institutionId: resolvedInstitutionId,
+    institutionDomain: resolvedInstitutionDomain,
     challenge,
     evidenceBundleDigest,
     selfApproved: false,
@@ -281,10 +318,12 @@ export function generatePhase42PartnerHandoffPacket({
     institutionalSignature: null,
   };
 
-  fs.writeFileSync(file04, JSON.stringify(attestationObj, null, 2) + "\n", "utf8");
+  fs.writeFileSync(file04, JSON.stringify(attestationObj, null, 2) + String.fromCharCode(10), "utf8");
 
   return Object.freeze({
     outDir,
+    packetMode,
+    syntheticDemonstrationOnly,
     evidenceBundleDigest,
     challenge,
     files: Object.freeze([file01, file02, file03, file04]),
@@ -293,14 +332,16 @@ export function generatePhase42PartnerHandoffPacket({
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = parseArgs(process.argv.slice(2));
+  const isDemo = Boolean(args["demo"]);
   const result = generatePhase42PartnerHandoffPacket({
-    outDir: args["out-dir"] ?? "artifacts/phase42-partner-handoff",
-    tenantId: args["tenant-id"] ?? "tenant-partner-01",
-    institutionId: args["institution-id"] ?? "inst-partner-01",
-    institutionName: args["institution-name"] ?? "Partner Higher Education Institution",
-    institutionDomain: args["institution-domain"] ?? "partner-university.edu",
-    oidcIssuerUrl: args["oidc-issuer-url"] ?? args["oidc-issuer"] ?? "https://sso.partner-university.edu",
+    outDir: args["out-dir"] ?? (isDemo ? "artifacts/phase42-demo-handoff" : undefined),
+    tenantId: args["tenant-id"],
+    institutionId: args["institution-id"],
+    institutionName: args["institution-name"],
+    institutionDomain: args["institution-domain"],
+    oidcIssuerUrl: args["oidc-issuer-url"] ?? args["oidc-issuer"],
     oidcAudience: args["oidc-audience"] ?? "omnied-institutional-api",
+    demonstration: isDemo,
   });
   console.log(JSON.stringify({ status: "GENERATED", ...result }, null, 2));
 }

@@ -261,3 +261,37 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Phase 42 handoff distinguishes synthetic demo packets from institution-specific packets and aligns 42.5-42.7 checklist", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omnied-handoff-modes-"));
+  const nowMs = Date.parse("2026-12-14T02:00:00.000Z");
+  try {
+    assert.throws(() => generatePhase42PartnerHandoffPacket({ outDir: path.join(tmpDir, "missing-inst") }));
+    const demoDir = path.join(tmpDir, "demo-packet");
+    const demoResult = generatePhase42PartnerHandoffPacket({ outDir: demoDir, demonstration: true, generatedAt: new Date(nowMs).toISOString() });
+    assert.equal(demoResult.packetMode, "DEMONSTRATION_SYNTHETIC");
+    assert.equal(demoResult.syntheticDemonstrationOnly, true);
+    const demoManifest = JSON.parse(fs.readFileSync(path.join(demoDir, "01-institutional-onboarding-manifest.json"), "utf8"));
+    assert.ok(demoManifest.institution.tenantId.startsWith("DEMO_SYNTHETIC_"));
+    const instDir = path.join(tmpDir, "inst-packet");
+    const instResult = generatePhase42PartnerHandoffPacket({
+      outDir: instDir,
+      tenantId: "tenant-univ-01",
+      institutionId: "inst-univ-01",
+      institutionName: "Partner State University",
+      institutionDomain: "partner-state.edu",
+      oidcIssuerUrl: "https://sso.partner-state.edu",
+      generatedAt: new Date(nowMs).toISOString(),
+    });
+    assert.equal(instResult.packetMode, "INSTITUTION_SPECIFIC");
+    assert.equal(instResult.syntheticDemonstrationOnly, false);
+    const sisSample = JSON.parse(fs.readFileSync(path.join(instDir, "02-canonical-sis-sample-payload.json"), "utf8"));
+    assert.equal(sisSample.sampleClassification, "ILLUSTRATIVE_NON_AUTHORITATIVE_SAMPLE");
+    const checklist = fs.readFileSync(path.join(instDir, "03-phase42-pilot-deployment-checklist.md"), "utf8");
+    assert.ok(checklist.includes("Phase 42.5 - Live Institutional Connectivity"));
+    assert.ok(checklist.includes("Phase 42.6 - Operational Resilience & Low-Data Acceptance"));
+    assert.ok(checklist.includes("Phase 42.7 - Independent Institutional Acceptance & Signoff"));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
