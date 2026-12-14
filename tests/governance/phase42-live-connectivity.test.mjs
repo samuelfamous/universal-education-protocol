@@ -110,8 +110,10 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
     nowMs,
   });
 
+  const attestKeyPair = crypto.generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
   const seenNonces = new Set();
   const seenIdempotencyKeys = new Set();
+  let transmittedSisBody = null;
 
   const okResult = await runPhase42LiveConnectivityCheck({
     tenantId: "tenant-univ-01",
@@ -144,8 +146,9 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
     idempotencyKey: "idem-req-001",
     seenNonces,
     seenIdempotencyKeys,
+    trustedPublicKeyPem: attestKeyPair.publicKey,
     institutionalAttestation: buildSignedInstitutionalAttestation({
-      signerKeyPair: crypto.generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } }),
+      signerKeyPair: attestKeyPair,
       tenantId: "tenant-univ-01",
       institutionId: "inst-univ-01",
       canonicalRecordId: "rec-2026-001",
@@ -153,11 +156,14 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
       nowMs,
     }),
     resilienceChecks: buildStructuredResilienceProofs(nowMs),
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify({ accepted: true, status: "PENDING" }),
-    }),
+    fetchImpl: async (_url, init) => {
+      transmittedSisBody = init?.body ? JSON.parse(init.body) : null;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ accepted: true, status: "PENDING" }),
+      };
+    },
     nowMs,
   });
 
@@ -166,6 +172,9 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
   assert.equal(okResult.oidc.verified, true);
   assert.equal(okResult.sis.status, "VERIFIED");
   assert.equal(okResult.sis.authenticatedTransport, true);
+  assert.equal(okResult.sis.attempts, 1);
+  assert.equal(transmittedSisBody?.canonicalRecordId, "rec-2026-001");
+  assert.equal(transmittedSisBody?.pseudonymousLearnerRef, "lrn-anon-001");
   assert.equal(okResult.resilience.boundedRetryBackoffVerified, true);
   assert.equal(JSON.stringify(okResult).includes("secret-sis-bearer-token"), false);
 
@@ -215,8 +224,9 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
     idempotencyKey: "idem-req-001",
     seenNonces,
     seenIdempotencyKeys,
+    trustedPublicKeyPem: attestKeyPair.publicKey,
     institutionalAttestation: buildSignedInstitutionalAttestation({
-      signerKeyPair: crypto.generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } }),
+      signerKeyPair: attestKeyPair,
       tenantId: "tenant-univ-01",
       institutionId: "inst-univ-01",
       canonicalRecordId: "rec-2026-001",
@@ -543,6 +553,7 @@ test("Phase 42.5.2 enforces active tenant_memberships and role validity bounds",
 test("Phase 42.5 rejects bare boolean resilience claims and unsigned/mismatched institutional attestation", async () => {
   const nowMs = Date.parse("2026-12-14T00:00:00.000Z");
   const attestKeyPair = crypto.generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
+  const untrustedAttestKeyPair = crypto.generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
   const keyPair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
   const publicJwk = keyPair.publicKey.export({ format: "jwk" });
   const kid = "live-oidc-kid-2";
@@ -638,4 +649,48 @@ test("Phase 42.5 rejects bare boolean resilience claims and unsigned/mismatched 
   assert.equal(bareBoolResult.verified, false);
   assert.ok(bareBoolResult.reasons.some((r) => r.startsWith("resilience_or_security_evidence_unverified:")));
   assert.ok(bareBoolResult.reasons.includes("institutional_attestation_missing"));
+
+  const untrustedSignerResult = await runPhase42LiveConnectivityCheck({
+    tenantId: "tenant-live-1",
+    institutionId: "inst-live-1",
+    institutionDomain: "registrar.partner-inst.example",
+    oidcIssuerUrl: issuer,
+    oidcAudience: audience,
+    expectedNonce: nonce,
+    expectedState: state,
+    receivedState: state,
+    idTokenJwt,
+    identityMapping: {
+      canonicalActorId: "actor-registrar-2",
+      externalSub: "registrar-sub-002",
+      tenantId: "tenant-live-1",
+      institutionId: "inst-live-1",
+      status: "ACTIVE",
+      platformSystemAuthority: false,
+    },
+    sisEndpointUrl: "https://sis.partner-inst.example/api/v1/records/exchange",
+    sisAuthToken: "live-sis-token-secret",
+    sisExchangePayload: {
+      tenantId: "tenant-live-1",
+      issuerInstitutionId: "inst-live-1",
+      recipientInstitutionId: "inst-recipient-2",
+      pseudonymousLearnerRef: "learner-hash-003",
+      canonicalRecordId: "rec-live-003",
+    },
+    idempotencyKey: "sis-idem-003",
+    trustedPublicKeyPem: attestKeyPair.publicKey,
+    institutionalAttestation: buildSignedInstitutionalAttestation({
+      signerKeyPair: untrustedAttestKeyPair,
+      tenantId: "tenant-live-1",
+      institutionId: "inst-live-1",
+      canonicalRecordId: "rec-live-003",
+      idempotencyKey: "sis-idem-003",
+      nowMs,
+    }),
+    resilienceChecks: buildStructuredResilienceProofs(nowMs),
+    fetchImpl,
+    nowMs,
+  });
+  assert.equal(untrustedSignerResult.verified, false);
+  assert.ok(untrustedSignerResult.reasons.includes("institutional_attestation_untrusted_signer_key"));
 });

@@ -2,15 +2,51 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import { canonicalJson, sha256Hex, validateExternalHttpsUrl } from "./generate-phase42-partner-handoff.mjs";
 import { verifyLiveOidcFederation } from "./verify-phase42-partner-handoff.mjs";
+import { dispatchAuthenticatedSisExchange } from "../src/integration/wave42-4-sis-records-exchange.mjs";
 import { computeRetryBackoff } from "../src/offline/synchronization-conflict-assurance.mjs";
+import { redactSensitiveValue, sanitizeDiagnosticMessage } from "../src/security/diagnostic-sanitizer.mjs";
 
-const SENSITIVE_KEY_PATTERN = /(secret|token|password|credential|authorization|private_?key|api_?key)/i;
 const SENSITIVE_QUERY_PATTERN = /(secret|token|password|credential|api_?key|client_secret)/i;
 
-function verifyInstitutionalAttestationSignature(attestation, nowMs) {
+function resolveTrustedAuthorityKeyPem({ trustedAuthority = null, trustedPublicKeyPem = null } = {}) {
+  if (typeof trustedPublicKeyPem === "string" && trustedPublicKeyPem.trim()) {
+    return trustedPublicKeyPem.trim();
+  }
+  if (trustedAuthority && typeof trustedAuthority === "object") {
+    if (typeof trustedAuthority.publicKeyPem === "string" && trustedAuthority.publicKeyPem.trim()) {
+      return trustedAuthority.publicKeyPem.trim();
+    }
+    if (typeof trustedAuthority.attestationPublicKeyPem === "string" && trustedAuthority.attestationPublicKeyPem.trim()) {
+      return trustedAuthority.attestationPublicKeyPem.trim();
+    }
+  }
+  return null;
+}
+
+function normalizePublicKeyDer(pem) {
+  const keyObj = crypto.createPublicKey(pem);
+  return keyObj.export({ type: "spki", format: "der" }).toString("base64");
+}
+
+function verifyInstitutionalAttestationSignature(
+  attestation,
+  nowMs,
+  { trustedAuthority = null, trustedPublicKeyPem = null } = {}
+) {
   if (!attestation || typeof attestation !== "object") {
     return { valid: false, reason: "institutional_attestation_missing" };
   }
+  const trustedKeyPem = resolveTrustedAuthorityKeyPem({ trustedAuthority, trustedPublicKeyPem });
+  if (!trustedKeyPem) {
+    return { valid: false, reason: "institutional_attestation_missing_trusted_key" };
+  }
+  let trustedKeyDer;
+  try {
+    trustedKeyDer = normalizePublicKeyDer(trustedKeyPem);
+  } catch {
+    return { valid: false, reason: "institutional_attestation_invalid_trusted_key" };
+  }
+
   const {
     signature,
     signerPublicKeyPem,
@@ -23,12 +59,26 @@ function verifyInstitutionalAttestationSignature(attestation, nowMs) {
     idempotencyKey,
     ...unsignedPayload
   } = attestation;
+
   if (typeof signature !== "string" || !signature.trim()) {
     return { valid: false, reason: "institutional_attestation_unsigned" };
   }
-  if (typeof signerPublicKeyPem !== "string" || !signerPublicKeyPem.includes("BEGIN PUBLIC KEY")) {
-    return { valid: false, reason: "institutional_attestation_missing_signer_key" };
+  if (typeof signerPublicKeyPem === "string" && signerPublicKeyPem.trim()) {
+    try {
+      const signerDer = normalizePublicKeyDer(signerPublicKeyPem);
+      if (signerDer !== trustedKeyDer) {
+        return { valid: false, reason: "institutional_attestation_untrusted_signer_key" };
+      }
+    } catch {
+      return { valid: false, reason: "institutional_attestation_signer_key_malformed" };
+    }
   }
+
+  const revokedKeys = Array.isArray(trustedAuthority?.revokedKeyIds) ? new Set(trustedAuthority.revokedKeyIds) : new Set();
+  if (keyId && revokedKeys.has(keyId)) {
+    return { valid: false, reason: "institutional_attestation_revoked_key" };
+  }
+
   const signedMs = typeof signedAt === "string" ? Date.parse(signedAt) : NaN;
   const expiresMs = typeof expiresAt === "string" ? Date.parse(expiresAt) : NaN;
   if (!Number.isFinite(signedMs) || signedMs > nowMs + 60_000) {
@@ -37,6 +87,7 @@ function verifyInstitutionalAttestationSignature(attestation, nowMs) {
   if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
     return { valid: false, reason: "institutional_attestation_expired" };
   }
+
   const digest = sha256Hex(canonicalJson({
     keyId: keyId ?? null,
     signedAt,
@@ -47,11 +98,12 @@ function verifyInstitutionalAttestationSignature(attestation, nowMs) {
     idempotencyKey: idempotencyKey ?? null,
     ...unsignedPayload,
   }));
+
   try {
     const ok = crypto.verify(
       null,
       Buffer.from(digest, "utf8"),
-      signerPublicKeyPem,
+      trustedKeyPem,
       Buffer.from(signature, "base64")
     );
     return ok ? { valid: true } : { valid: false, reason: "institutional_attestation_signature_invalid" };
@@ -60,12 +112,18 @@ function verifyInstitutionalAttestationSignature(attestation, nowMs) {
   }
 }
 
-function hasVerifiedResilienceProof(entry) {
+function hasVerifiedResilienceProof(entry, { allowSimulatedHarness = false } = {}) {
   if (!entry || typeof entry !== "object") return false;
+  if (entry.simulated === true || entry.harness === true || entry.source === "simulated_harness") {
+    if (!allowSimulatedHarness) return false;
+  }
+  const hasVerifierOrArtifact =
+    (typeof entry.artifactRef === "string" && entry.artifactRef.trim().length > 0) ||
+    (typeof entry.verifierId === "string" && entry.verifierId.trim().length > 0);
   return (
     entry.verified === true &&
     typeof entry.method === "string" && entry.method.trim().length > 0 &&
-    typeof entry.artifactRef === "string" && entry.artifactRef.trim().length > 0 &&
+    hasVerifierOrArtifact &&
     typeof entry.evidenceDigest === "string" && /^[a-f0-9]{64}$/i.test(entry.evidenceDigest.trim()) &&
     typeof entry.verifiedAt === "string" && Number.isFinite(Date.parse(entry.verifiedAt))
   );
@@ -80,13 +138,7 @@ export const PHASE42_5_CONNECTION_MODES = Object.freeze({
 });
 
 export function redactConnectionEvidence(value) {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(redactConnectionEvidence);
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    out[k] = SENSITIVE_KEY_PATTERN.test(k) ? "[REDACTED]" : redactConnectionEvidence(v);
-  }
-  return out;
+  return redactSensitiveValue(value);
 }
 
 export function assertCleanSecretFreeUrl(rawUrl, label) {
@@ -121,8 +173,14 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     sisEndpointUrl = process.env.UEP_LIVE_SIS_ENDPOINT_URL,
     sisAuthToken,
     sisExchangePayload,
+    sisDispatchDbPath = null,
+    sisDispatchStore = null,
+    sisMaxAttempts = 3,
+    sisTimeoutMs = 10000,
     idempotencyKey,
     institutionalAttestation = null,
+    trustedAuthority = null,
+    trustedPublicKeyPem = null,
     seenIdempotencyKeys = new Set(),
     seenNonces = new Set(),
     resilienceChecks = {},
@@ -150,14 +208,14 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     try {
       configuredIssuerClean = assertCleanSecretFreeUrl(oidcIssuerUrl, "oidcIssuerUrl");
     } catch (err) {
-      configReasons.push(`invalid_oidc_issuer_url:${err.message}`);
+      configReasons.push(`invalid_oidc_issuer_url:${sanitizeDiagnosticMessage(err?.message, "invalid_url")}`);
     }
   }
   if (sisEndpointUrl) {
     try {
       configuredSisClean = assertCleanSecretFreeUrl(sisEndpointUrl, "sisEndpointUrl");
     } catch (err) {
-      configReasons.push(`invalid_sis_endpoint_url:${err.message}`);
+      configReasons.push(`invalid_sis_endpoint_url:${sanitizeDiagnosticMessage(err?.message, "invalid_url")}`);
     }
   }
 
@@ -174,7 +232,7 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
       : isConfiguredOnly
         ? PHASE42_5_CONNECTION_MODES.CONFIGURED_PENDING_EXTERNAL_EVIDENCE
         : PHASE42_5_CONNECTION_MODES.PENDING_LIVE_INSTITUTIONAL_ENDPOINT;
-    const pendingRecord = redactConnectionEvidence({
+    const pendingBase = redactConnectionEvidence({
       schemaVersion: "omnied.phase42-5-live-connectivity.v2",
       stage: "42.5",
       evaluatedAt: new Date(nowMs).toISOString(),
@@ -202,7 +260,10 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
         independentConnectivityEvidence_42_5_6: "PENDING",
       },
     });
-    pendingRecord.evidenceDigest = sha256Hex(canonicalJson(pendingRecord));
+    const pendingRecord = {
+      ...pendingBase,
+      evidenceDigest: sha256Hex(canonicalJson(pendingBase)),
+    };
     return Object.freeze(pendingRecord);
   }
 
@@ -234,7 +295,7 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
         nowMs,
       });
     } catch (err) {
-      reasons.push(`oidc_verification_failed:${err.message}`);
+      reasons.push(`oidc_verification_failed:${sanitizeDiagnosticMessage(err?.message, "oidc_error")}`);
     }
   }
 
@@ -269,7 +330,7 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     }
   }
 
-  // 42.5.3 Live SIS Integration (authenticated exchange, provenance, idempotency, conflict handling)
+  // 42.5.3 Live SIS Integration (durable authenticated dispatcher, provenance, idempotency, conflict handling)
   if (idempotencyKey && seenIdempotencyKeys.has(idempotencyKey)) {
     reasons.push("sis_idempotency_key_replay");
   }
@@ -293,35 +354,38 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     reasons.push("sis_record_conflict_requires_human_review");
   }
 
-  let sisResult = { status: "FAILED", httpStatus: null, responseDigest: null };
+  let sisResult = { status: "FAILED", httpStatus: null, responseDigest: null, deduplicated: false, attempts: 0 };
   const hasTrimmedSisToken = typeof sisAuthToken === "string" && sisAuthToken.trim().length > 0;
-    if (configuredSisClean && hasTrimmedSisToken) {
+  if (configuredSisClean && hasTrimmedSisToken) {
     try {
-      const headers = {
-        "content-type": "application/json",
-        "x-omnied-tenant-id": tenantId,
-        "x-omnied-institution-id": institutionId,
-      };
-      if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
-      if (sisAuthToken) headers["authorization"] = `Bearer ${sisAuthToken}`;
-
-      const res = await fetchImpl(configuredSisClean, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(redactConnectionEvidence(sisExchangePayload)),
+      const dispatchOutcome = await dispatchAuthenticatedSisExchange({
+        sisEndpointUrl: configuredSisClean,
+        sisAuthToken,
+        sisPayload: sisExchangePayload,
+        idempotencyKey,
+        tenantId,
+        institutionId,
+        fetchImpl,
+        maxAttempts: sisMaxAttempts,
+        timeoutMs: sisTimeoutMs,
+        allowLocalHarness: isLocalOrInjectedHarness,
+        dispatchDbPath: sisDispatchDbPath,
+        dispatchStore: sisDispatchStore,
+        nowMs,
       });
-      const bodyText = typeof res.text === "function" ? await res.text() : JSON.stringify(await res.json());
-      if (!res.ok) {
-        reasons.push(`sis_exchange_http_${res.status}`);
-      } else {
-        sisResult = {
-          status: "VERIFIED",
-          httpStatus: res.status,
-          responseDigest: sha256Hex(bodyText),
-        };
+      sisResult = {
+        status: dispatchOutcome.status,
+        httpStatus: dispatchOutcome.httpStatus ?? null,
+        responseDigest: dispatchOutcome.responseDigest ?? null,
+        deduplicated: Boolean(dispatchOutcome.deduplicated),
+        attempts: dispatchOutcome.attempts ?? 1,
+        quarantined: Boolean(dispatchOutcome.quarantined),
+      };
+      if (dispatchOutcome.status !== "VERIFIED") {
+        reasons.push(`sis_dispatch_${String(dispatchOutcome.status || "failed").toLowerCase()}`);
       }
     } catch (err) {
-      reasons.push(`sis_exchange_error:${err.message}`);
+      reasons.push(`sis_exchange_error:${sanitizeDiagnosticMessage(err?.message, "sis_dispatch_error")}`);
     }
   }
 
@@ -331,7 +395,11 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     idempotencyKey: idempotencyKey || "phase42-5-retry-probe",
     nowIso: new Date(nowMs).toISOString(),
   });
-  const boundedRetryVerified = Number.isFinite(retrySample.backoff_ms) && retrySample.backoff_ms > 0 && retrySample.backoff_ms <= 300_000 && Date.parse(retrySample.next_retry_at) > nowMs;
+  const boundedRetryVerified =
+    Number.isFinite(retrySample.backoff_ms) &&
+    retrySample.backoff_ms > 0 &&
+    retrySample.backoff_ms <= 300_000 &&
+    Date.parse(retrySample.next_retry_at) > nowMs;
   if (!boundedRetryVerified) {
     reasons.push("bounded_retry_backoff_invalid");
   }
@@ -344,12 +412,15 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     "credentialIsolationVerified",
   ];
   for (const key of requiredResilience) {
-    if (!hasVerifiedResilienceProof(resilienceChecks[key])) {
+    if (!hasVerifiedResilienceProof(resilienceChecks[key], { allowSimulatedHarness: false })) {
       reasons.push(`resilience_or_security_evidence_unverified:${key}`);
     }
   }
 
-  const attestationCheck = verifyInstitutionalAttestationSignature(institutionalAttestation, nowMs);
+  const attestationCheck = verifyInstitutionalAttestationSignature(institutionalAttestation, nowMs, {
+    trustedAuthority,
+    trustedPublicKeyPem,
+  });
   if (!attestationCheck.valid) {
     reasons.push(attestationCheck.reason);
   } else {
@@ -380,7 +451,7 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
       : PHASE42_5_CONNECTION_MODES.FAILED_CLOSED;
 
   // 42.5.6 Independent Connectivity Evidence (credential-free)
-  const record = redactConnectionEvidence({
+  const recordBase = redactConnectionEvidence({
     schemaVersion: "omnied.phase42-5-live-connectivity.v2",
     stage: "42.5",
     evaluatedAt: new Date(nowMs).toISOString(),
@@ -423,7 +494,10 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     reasons,
   });
 
-  record.evidenceDigest = sha256Hex(canonicalJson(record));
+  const record = {
+    ...recordBase,
+    evidenceDigest: sha256Hex(canonicalJson(recordBase)),
+  };
   return Object.freeze(record);
 }
 
@@ -454,6 +528,7 @@ export function createTestKeyPairAndJwt({ issuerUrl, audience, nonce, sub, nowMs
     jwk,
   };
 }
+
 import { fileURLToPath as __fileURLToPath } from "node:url";
 if (process.argv[1] === __fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
