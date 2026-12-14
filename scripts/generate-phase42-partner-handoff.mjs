@@ -3,9 +3,20 @@ import fs from "node:fs";
 import path from "node:path";
 
 const BLOCKED_DOMAINS = [
-  "example.com", "example.org", "example.net", "localhost",
-  "127.0.0.1", "0.0.0.0", ".local", ".test", ".invalid",
-  "mock", "simulated", "stub", "dummy", "placeholder",
+  "example.com",
+  "example.org",
+  "example.net",
+  "localhost",
+  "127.0.0.1",
+  "0.0.0.0",
+  ".local",
+  ".test",
+  ".invalid",
+  "mock",
+  "simulated",
+  "stub",
+  "dummy",
+  "placeholder",
 ];
 
 function parseArgs(argv) {
@@ -26,7 +37,40 @@ function parseArgs(argv) {
   return args;
 }
 
-function validateExternalHttpsUrl(rawUrl, label) {
+export function canonicalizeValue(value) {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  const sorted = {};
+  for (const key of Object.keys(value).sort()) {
+    sorted[key] = canonicalizeValue(value[key]);
+  }
+  return sorted;
+}
+
+export function canonicalJson(value) {
+  return JSON.stringify(canonicalizeValue(value));
+}
+
+export function sha256Hex(content) {
+  return crypto.createHash("sha256").update(content, "utf8").digest("hex");
+}
+
+export function signCanonicalPayload(payload, privateKeyPem, keyId = "institutional-signoff-key-1") {
+  const digest = sha256Hex(canonicalJson(payload));
+  const signature = crypto.sign(null, Buffer.from(digest, "utf8"), privateKeyPem).toString("base64");
+  return {
+    keyId,
+    algorithm: "Ed25519",
+    payloadDigest: digest,
+    signature,
+  };
+}
+
+export function validateExternalHttpsUrl(rawUrl, label) {
   let parsed;
   try {
     parsed = new URL(rawUrl);
@@ -43,8 +87,42 @@ function validateExternalHttpsUrl(rawUrl, label) {
   return parsed.origin + parsed.pathname.replace(/\/+$/, "");
 }
 
-function sha256Hex(content) {
-  return crypto.createHash("sha256").update(content, "utf8").digest("hex");
+export function createSignedReceipt({
+  wave,
+  tenantId,
+  institutionId,
+  institutionDomain,
+  evidenceBundleDigest,
+  challenge,
+  claim,
+  signerPrivateKeyPem,
+  signerKeyId = "verifier-receipt-key-1",
+  signedAt = new Date().toISOString(),
+  expiresAt,
+}) {
+  const effectiveExpiry =
+    expiresAt ?? new Date(Date.parse(signedAt) + 15 * 60 * 1000).toISOString();
+  const unsignedReceipt = {
+    wave,
+    tenantId,
+    institutionId,
+    institutionDomain,
+    evidenceBundleDigest,
+    challenge,
+    claim,
+    signedAt,
+    expiresAt: effectiveExpiry,
+  };
+  if (!signerPrivateKeyPem) {
+    return {
+      ...unsignedReceipt,
+      proof: null,
+    };
+  }
+  return {
+    ...unsignedReceipt,
+    proof: signCanonicalPayload(unsignedReceipt, signerPrivateKeyPem, signerKeyId),
+  };
 }
 
 export function generatePhase42PartnerHandoffPacket({
@@ -56,22 +134,35 @@ export function generatePhase42PartnerHandoffPacket({
   oidcIssuerUrl,
   oidcAudience = "omnied-institutional-api",
   generatedAt = new Date().toISOString(),
+  challengeTtlSeconds = 900,
 } = {}) {
   if (!outDir || !tenantId || !institutionId || !institutionName || !institutionDomain || !oidcIssuerUrl) {
-    throw new Error("outDir, tenantId, institutionId, institutionName, institutionDomain, and oidcIssuerUrl are required");
+    throw new Error(
+      "outDir, tenantId, institutionId, institutionName, institutionDomain, and oidcIssuerUrl are required"
+    );
   }
 
   const normalizedIssuer = validateExternalHttpsUrl(oidcIssuerUrl, "oidcIssuerUrl");
   const normalizedDomain = institutionDomain.trim().toLowerCase();
-  if (!normalizedDomain.includes(".") || BLOCKED_DOMAINS.some((p) => normalizedDomain === p || normalizedDomain.endsWith(p))) {
+  if (
+    !normalizedDomain.includes(".") ||
+    BLOCKED_DOMAINS.some((p) => normalizedDomain === p || normalizedDomain.endsWith(p))
+  ) {
     throw new Error("institutionDomain must be a valid external institutional domain");
   }
 
   fs.mkdirSync(outDir, { recursive: true });
 
+  const challenge = {
+    nonce: crypto.randomBytes(24).toString("hex"),
+    issuedAt: generatedAt,
+    expiresAt: new Date(Date.parse(generatedAt) + challengeTtlSeconds * 1000).toISOString(),
+  };
+
   const manifestObj = {
-    schemaVersion: "omnied.phase42-partner-onboarding.v1",
+    schemaVersion: "omnied.phase42-partner-onboarding.v2",
     generatedAt,
+    challenge,
     deploymentProfile: {
       architecture: "single-authoritative-sqlite",
       requiredDirectoryMode: "0700",
@@ -102,7 +193,7 @@ export function generatePhase42PartnerHandoffPacket({
   };
 
   const sisSampleObj = {
-    schemaVersion: "omnied.sis-records-exchange-sample.v1",
+    schemaVersion: "omnied.sis-records-exchange-sample.v2",
     tenantId: tenantId.trim(),
     issuerInstitutionId: institutionId.trim(),
     recipientInstitutionId: "REPLACE_WITH_COUNTERPARTY_INSTITUTION_ID",
@@ -111,7 +202,14 @@ export function generatePhase42PartnerHandoffPacket({
     recordType: "ENROLLMENT_AND_COMPLETION_SUMMARY",
     termCode: "2026-FALL",
     automatedCreditDecisionBlocked: true,
-    prohibitedPiiFieldsOmitted: ["ssn", "email", "dateOfBirth", "legalName", "homeAddress", "phoneNumber"],
+    prohibitedPiiFieldsOmitted: [
+      "ssn",
+      "email",
+      "dateOfBirth",
+      "legalName",
+      "homeAddress",
+      "phoneNumber",
+    ],
   };
 
   const checklistMd = [
@@ -120,6 +218,7 @@ export function generatePhase42PartnerHandoffPacket({
     `- **Tenant ID:** \`${tenantId.trim()}\``,
     `- **Institution:** ${institutionName.trim()} (\`${institutionId.trim()}\` / \`${normalizedDomain}\`)`,
     `- **OIDC Issuer:** \`${normalizedIssuer}\``,
+    `- **Challenge Nonce:** \`${challenge.nonce}\` (expires \`${challenge.expiresAt}\`)`,
     "- **Deployment Profile:** Single Authoritative SQLite (`0700` directory, `0600` database file, isolated backup directory)",
     "",
     "## 1. Pre-Deployment & Environment Hardening (Waves 42.1 – 42.2)",
@@ -128,18 +227,18 @@ export function generatePhase42PartnerHandoffPacket({
     "- [ ] Configure `UEP_BACKUP_DIR` outside the live SQLite directory.",
     "",
     "## 2. Real-Device Hardware Keystore Validation (Wave 42.3)",
-    "- [ ] Run `npm run verify:wave42-3 -- --require-real-device` on target pilot hardware.",
-    '- [ ] Confirm `classification === "VERIFIED_REAL_DEVICE"` and archive the attestation digest.',
+    "- [ ] Run `npm run verify:wave42-3 -- --require-real-device` on target pilot hardware and attach a cryptographically signed receipt.",
+    '- [ ] Confirm `classification === "VERIFIED_REAL_DEVICE"` and bind to the active challenge nonce.',
     "",
     "## 3. Institutional OIDC & SIS Records Exchange Integration (Wave 42.4)",
-    `- [ ] Confirm \`${normalizedIssuer}/.well-known/openid-configuration\` serves HTTPS metadata and asymmetric JWKS.`,
-    "- [ ] Verify SIS payloads use pseudonymous learner references only.",
+    `- [ ] Confirm \`${normalizedIssuer}/.well-known/openid-configuration\` serves HTTPS metadata, asymmetric JWKS, and a verified token/challenge proof.`,
+    "- [ ] Verify SIS payloads use pseudonymous learner references only and carry a signed exchange receipt.",
     "",
     "## 4. Operational Backup, Restore & Safeguarding Readiness (Wave 42.5)",
-    "- [ ] Run `npm run recovery:exercise` and verify RPO/RTO bounds and post-restore triggers.",
+    "- [ ] Run `npm run recovery:exercise` and verify RPO/RTO bounds and post-restore triggers with a signed drill receipt.",
     "",
     "## 5. Independent External Institutional Signoff",
-    "- [ ] Complete `04-external-institutional-signoff-attestation.json` with an authorized institutional officer.",
+    "- [ ] Sign `04-external-institutional-signoff-attestation.json` with a trusted institutional officer key outside OmniEd.",
     `- [ ] Run \`npm run handoff:verify -- --dir ${outDir}\` before promotion.`,
     "",
   ].join("\n");
@@ -159,24 +258,27 @@ export function generatePhase42PartnerHandoffPacket({
   const evidenceBundleDigest = sha256Hex(manifestJson + sisSampleJson + checklistMd);
 
   const attestationObj = {
-    schemaVersion: "omnied.phase42-external-signoff.v1",
+    schemaVersion: "omnied.phase42-external-signoff.v2",
     status: "PENDING_EXTERNAL_ATTESTATION",
     tenantId: tenantId.trim(),
     institutionId: institutionId.trim(),
     institutionDomain: normalizedDomain,
+    challenge,
     evidenceBundleDigest,
     selfApproved: false,
     internalAuthorSignoff: false,
     authorizedOfficerId: "",
     authorizedOfficerRole: "",
     attestedAt: "",
+    expiresAt: "",
     wave42VerificationReceipts: {
-      wave42_1_cleanConfigVerified: false,
-      wave42_2_sqliteRehearsalVerified: false,
-      wave42_3_realDeviceAttestationDigest: "",
-      wave42_4_externalOidcIssuerVerified: "",
-      wave42_5_restoreDrillVerified: false,
+      wave42_1_cleanConfigVerified: null,
+      wave42_2_sqliteRehearsalVerified: null,
+      wave42_3_realDeviceAttestationReceipt: null,
+      wave42_4_externalOidcAndSisReceipt: null,
+      wave42_5_restoreDrillReceipt: null,
     },
+    institutionalSignature: null,
   };
 
   fs.writeFileSync(file04, JSON.stringify(attestationObj, null, 2) + "\n", "utf8");
@@ -184,6 +286,7 @@ export function generatePhase42PartnerHandoffPacket({
   return Object.freeze({
     outDir,
     evidenceBundleDigest,
+    challenge,
     files: Object.freeze([file01, file02, file03, file04]),
   });
 }
