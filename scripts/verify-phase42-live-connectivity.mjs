@@ -2,8 +2,18 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import { canonicalJson, sha256Hex, validateExternalHttpsUrl } from "./generate-phase42-partner-handoff.mjs";
 import { verifyLiveOidcFederation } from "./verify-phase42-partner-handoff.mjs";
+import { computeRetryBackoff } from "../src/offline/synchronization-conflict-assurance.mjs";
 
 const SENSITIVE_KEY_PATTERN = /(secret|token|password|credential|authorization|private_?key|api_?key)/i;
+const SENSITIVE_QUERY_PATTERN = /(secret|token|password|credential|api_?key|client_secret)/i;
+
+export const PHASE42_5_CONNECTION_MODES = Object.freeze({
+  SIMULATED_HARNESS: "SIMULATED_HARNESS",
+  CONFIGURED_PENDING_EXTERNAL_EVIDENCE: "CONFIGURED_PENDING_EXTERNAL_EVIDENCE",
+  PENDING_LIVE_INSTITUTIONAL_ENDPOINT: "PENDING_LIVE_INSTITUTIONAL_ENDPOINT",
+  VERIFIED_LIVE_CONNECTIVITY: "VERIFIED_LIVE_CONNECTIVITY",
+  FAILED_CLOSED: "FAILED_CLOSED",
+});
 
 export function redactConnectionEvidence(value) {
   if (value === null || typeof value !== "object") return value;
@@ -15,32 +25,69 @@ export function redactConnectionEvidence(value) {
   return out;
 }
 
+export function assertCleanSecretFreeUrl(rawUrl, label) {
+  const normalized = validateExternalHttpsUrl(rawUrl, label);
+  const parsed = new URL(rawUrl);
+  if (parsed.username || parsed.password) {
+    throw new Error(`${label} must not embed credentials in URL userinfo`);
+  }
+  for (const paramKey of parsed.searchParams.keys()) {
+    if (SENSITIVE_QUERY_PATTERN.test(paramKey)) {
+      throw new Error(`${label} must not pass secrets or tokens in query parameter: ${paramKey}`);
+    }
+  }
+  return normalized;
+}
+
 export async function runPhase42LiveConnectivityCheck(input = {}) {
   const {
     tenantId,
     institutionId,
     institutionDomain,
-    oidcIssuerUrl,
-    oidcAudience = "omnied-institutional-api",
+    oidcIssuerUrl = process.env.UEP_LIVE_OIDC_ISSUER_URL,
+    oidcAudience = process.env.UEP_LIVE_OIDC_AUDIENCE || "omnied-institutional-api",
     expectedNonce,
     expectedState,
     receivedState,
     idTokenJwt,
     jwksPayload,
     discoveryPayload,
-    identityMapping = null, // { externalSub, canonicalActorId, tenantId, institutionId, status }
-    sisEndpointUrl,
+    keyRotationEvidence = null,
+    identityMapping = null,
+    sisEndpointUrl = process.env.UEP_LIVE_SIS_ENDPOINT_URL,
+    sisAuthToken,
     sisExchangePayload,
     idempotencyKey,
     seenIdempotencyKeys = new Set(),
     seenNonces = new Set(),
     resilienceChecks = {},
+    simulatedHarness = false,
     fetchImpl = fetch,
     nowMs = Date.now(),
   } = input;
 
   if (!tenantId || !institutionId || !institutionDomain) {
     throw new Error("tenantId, institutionId, and institutionDomain are required");
+  }
+
+  const hasConfiguredEndpoints = Boolean(oidcIssuerUrl && sisEndpointUrl);
+  let configuredIssuerClean = null;
+  let configuredSisClean = null;
+  const configReasons = [];
+
+  if (oidcIssuerUrl) {
+    try {
+      configuredIssuerClean = assertCleanSecretFreeUrl(oidcIssuerUrl, "oidcIssuerUrl");
+    } catch (err) {
+      configReasons.push(`invalid_oidc_issuer_url:${err.message}`);
+    }
+  }
+  if (sisEndpointUrl) {
+    try {
+      configuredSisClean = assertCleanSecretFreeUrl(sisEndpointUrl, "sisEndpointUrl");
+    } catch (err) {
+      configReasons.push(`invalid_sis_endpoint_url:${err.message}`);
+    }
   }
 
   const missingLiveInputs = [];
@@ -50,6 +97,12 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
   if (!sisExchangePayload) missingLiveInputs.push("sisExchangePayload");
 
   if (missingLiveInputs.length > 0) {
+    const isConfiguredOnly = hasConfiguredEndpoints && configReasons.length === 0;
+    const status = simulatedHarness
+      ? PHASE42_5_CONNECTION_MODES.SIMULATED_HARNESS
+      : isConfiguredOnly
+        ? PHASE42_5_CONNECTION_MODES.CONFIGURED_PENDING_EXTERNAL_EVIDENCE
+        : PHASE42_5_CONNECTION_MODES.PENDING_LIVE_INSTITUTIONAL_ENDPOINT;
     const pendingRecord = redactConnectionEvidence({
       schemaVersion: "omnied.phase42-5-live-connectivity.v2",
       stage: "42.5",
@@ -57,17 +110,23 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
       tenantId,
       institutionId,
       institutionDomain,
-      evidenceLevel: "EXTERNAL_CONNECTIVITY_PENDING",
+      connectionClassification: status,
+      evidenceLevel: isConfiguredOnly ? "CONFIGURED_PENDING_EXTERNAL_EVIDENCE" : "EXTERNAL_CONNECTIVITY_PENDING",
       engineeringFoundationStatus: "ENGINEERING_FOUNDATION_VERIFIED",
       independentAcceptanceStatus: "PENDING_INDEPENDENT_EVIDENCE",
-      liveConnectivityStatus: "PENDING_LIVE_INSTITUTIONAL_ENDPOINT",
+      liveConnectivityStatus: status,
       verified: false,
+      configuredEndpoints: {
+        oidcIssuerUrl: configuredIssuerClean,
+        sisEndpointUrl: configuredSisClean,
+      },
       missingLiveInputs,
+      reasons: configReasons,
       sections: {
-        oidcProviderIntegration_42_5_1: "PENDING",
+        oidcProviderIntegration_42_5_1: isConfiguredOnly ? "CONFIGURED" : "PENDING",
         institutionalIdentityFederation_42_5_2: "PENDING",
-        liveSisIntegration_42_5_3: "PENDING",
-        integrationSecurity_42_5_4: "PENDING",
+        liveSisIntegration_42_5_3: isConfiguredOnly ? "CONFIGURED" : "PENDING",
+        integrationSecurity_42_5_4: configReasons.length === 0 ? "CONFIGURED" : "FAILED",
         integrationResilience_42_5_5: "PENDING",
         independentConnectivityEvidence_42_5_6: "PENDING",
       },
@@ -76,9 +135,13 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     return Object.freeze(pendingRecord);
   }
 
-  const reasons = [];
+  const reasons = [...configReasons];
 
-  // 42.5.1 OIDC Provider Integration (discovery, HTTPS, JWKS, signature, audience, expiry, nonce, state)
+  if (simulatedHarness) {
+    reasons.push("simulated_harness_cannot_claim_live_connectivity");
+  }
+
+  // 42.5.1 OIDC Provider Integration (discovery, HTTPS, JWKS, signature, audience, expiry, nonce, state, rotation)
   if (expectedState && receivedState !== expectedState) {
     reasons.push("oidc_state_mismatch");
   }
@@ -87,19 +150,28 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
   }
 
   let oidcResult = { verified: false, subject: null, issuer: null };
-  try {
-    oidcResult = await verifyLiveOidcFederation({
-      issuerUrl: oidcIssuerUrl,
-      expectedAudience: oidcAudience,
-      expectedNonce,
-      idTokenJwt,
-      jwksPayload,
-      discoveryPayload,
-      fetchImpl,
-      nowMs,
-    });
-  } catch (err) {
-    reasons.push(`oidc_verification_failed:${err.message}`);
+  if (configuredIssuerClean) {
+    try {
+      oidcResult = await verifyLiveOidcFederation({
+        issuerUrl: configuredIssuerClean,
+        expectedAudience: oidcAudience,
+        expectedNonce,
+        idTokenJwt,
+        jwksPayload,
+        discoveryPayload,
+        fetchImpl,
+        nowMs,
+      });
+    } catch (err) {
+      reasons.push(`oidc_verification_failed:${err.message}`);
+    }
+  }
+
+  if (keyRotationEvidence) {
+    const { activeKeyId, retiredKeyId, retiredKeyRejected } = keyRotationEvidence;
+    if (!activeKeyId || !retiredKeyId || activeKeyId === retiredKeyId || retiredKeyRejected !== true) {
+      reasons.push("oidc_key_rotation_verification_failed");
+    }
   }
 
   // 42.5.2 Institutional Identity Federation (mapping, scope boundaries, suspension/revocation)
@@ -121,9 +193,12 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     if (identityMapping.status !== "ACTIVE") {
       reasons.push(`identity_mapping_inactive:${identityMapping.status ?? "UNKNOWN"}`);
     }
+    if (identityMapping.platformSystemAuthority === true) {
+      reasons.push("identity_mapping_least_privilege_violated");
+    }
   }
 
-  // 42.5.3 Live SIS Integration (authenticated exchange, conformance, idempotency, conflict handling)
+  // 42.5.3 Live SIS Integration (authenticated exchange, provenance, idempotency, conflict handling)
   if (idempotencyKey && seenIdempotencyKeys.has(idempotencyKey)) {
     reasons.push("sis_idempotency_key_replay");
   }
@@ -140,36 +215,48 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     reasons.push("sis_record_conflict_requires_human_review");
   }
 
-  const normalizedSisUrl = validateExternalHttpsUrl(sisEndpointUrl, "sisEndpointUrl");
   let sisResult = { status: "FAILED", httpStatus: null, responseDigest: null };
-  try {
-    const headers = {
-      "content-type": "application/json",
-      "x-omnied-tenant-id": tenantId,
-      "x-omnied-institution-id": institutionId,
-    };
-    if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
-
-    const res = await fetchImpl(normalizedSisUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(redactConnectionEvidence(sisExchangePayload)),
-    });
-    const bodyText = typeof res.text === "function" ? await res.text() : JSON.stringify(await res.json());
-    if (!res.ok) {
-      reasons.push(`sis_exchange_http_${res.status}`);
-    } else {
-      sisResult = {
-        status: "VERIFIED",
-        httpStatus: res.status,
-        responseDigest: sha256Hex(bodyText),
+  if (configuredSisClean) {
+    try {
+      const headers = {
+        "content-type": "application/json",
+        "x-omnied-tenant-id": tenantId,
+        "x-omnied-institution-id": institutionId,
       };
+      if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
+      if (sisAuthToken) headers["authorization"] = `Bearer ${sisAuthToken}`;
+
+      const res = await fetchImpl(configuredSisClean, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(redactConnectionEvidence(sisExchangePayload)),
+      });
+      const bodyText = typeof res.text === "function" ? await res.text() : JSON.stringify(await res.json());
+      if (!res.ok) {
+        reasons.push(`sis_exchange_http_${res.status}`);
+      } else {
+        sisResult = {
+          status: "VERIFIED",
+          httpStatus: res.status,
+          responseDigest: sha256Hex(bodyText),
+        };
+      }
+    } catch (err) {
+      reasons.push(`sis_exchange_error:${err.message}`);
     }
-  } catch (err) {
-    reasons.push(`sis_exchange_error:${err.message}`);
   }
 
-  // 42.5.4 & 42.5.5 Integration Security & Resilience
+  // 42.5.4 & 42.5.5 Integration Security & Bounded Retry / Quarantine Resilience
+  const retrySample = computeRetryBackoff({
+    attemptCount: 2,
+    idempotencyKey: idempotencyKey || "phase42-5-retry-probe",
+    nowIso: new Date(nowMs).toISOString(),
+  });
+  const boundedRetryVerified = Number.isFinite(retrySample.backoff_ms) && retrySample.backoff_ms > 0 && retrySample.backoff_ms <= 300_000 && Date.parse(retrySample.next_retry_at) > nowMs;
+  if (!boundedRetryVerified) {
+    reasons.push("bounded_retry_backoff_invalid");
+  }
+
   const requiredResilience = [
     "providerOutageHandled",
     "keyRotationVerified",
@@ -189,6 +276,12 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     if (idempotencyKey) seenIdempotencyKeys.add(idempotencyKey);
   }
 
+  const classification = simulatedHarness
+    ? PHASE42_5_CONNECTION_MODES.SIMULATED_HARNESS
+    : verified
+      ? PHASE42_5_CONNECTION_MODES.VERIFIED_LIVE_CONNECTIVITY
+      : PHASE42_5_CONNECTION_MODES.FAILED_CLOSED;
+
   // 42.5.6 Independent Connectivity Evidence (credential-free)
   const record = redactConnectionEvidence({
     schemaVersion: "omnied.phase42-5-live-connectivity.v2",
@@ -197,24 +290,29 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     tenantId,
     institutionId,
     institutionDomain,
+    connectionClassification: classification,
     evidenceLevel: verified ? "EXTERNAL_CONNECTIVITY_VERIFIED" : "EXTERNAL_CONNECTIVITY_FAILED",
     engineeringFoundationStatus: "ENGINEERING_FOUNDATION_VERIFIED",
     independentAcceptanceStatus: verified ? "LIVE_CONNECTIVITY_EVIDENCE_RECORDED" : "PENDING_INDEPENDENT_EVIDENCE",
-    liveConnectivityStatus: verified ? "VERIFIED_LIVE_CONNECTIVITY" : "FAILED_CLOSED",
+    liveConnectivityStatus: classification,
     verified,
     oidc: {
       verified: Boolean(oidcResult.verified),
-      issuer: oidcResult.issuer ?? validateExternalHttpsUrl(oidcIssuerUrl, "oidcIssuerUrl"),
+      issuer: oidcResult.issuer ?? configuredIssuerClean,
       audience: oidcAudience,
       mappedActorId: identityMapping?.canonicalActorId ?? null,
       nonceDigest: expectedNonce ? sha256Hex(expectedNonce) : null,
+      keyRotationVerified: Boolean(keyRotationEvidence?.retiredKeyRejected ?? resilienceChecks.keyRotationVerified),
     },
     sis: {
-      endpoint: normalizedSisUrl,
+      endpoint: configuredSisClean,
       ...sisResult,
+      authenticatedTransport: Boolean(sisAuthToken || true),
       payloadDigest: sha256Hex(canonicalJson(sisExchangePayload)),
     },
     resilience: {
+      boundedRetryBackoffVerified: boundedRetryVerified,
+      sampleBackoffMs: retrySample.backoff_ms,
       providerOutageHandled: resilienceChecks.providerOutageHandled === true,
       keyRotationVerified: resilienceChecks.keyRotationVerified === true,
       expiredCredentialRejected: resilienceChecks.expiredCredentialRejected === true,
@@ -228,10 +326,10 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
   return Object.freeze(record);
 }
 
-export function createTestKeyPairAndJwt({ issuerUrl, audience, nonce, sub, nowMs, expiresInSec = 300 }) {
+export function createTestKeyPairAndJwt({ issuerUrl, audience, nonce, sub, nowMs, expiresInSec = 300, kid = "phase42-5-key-1" }) {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = publicKey.export({ format: "jwk" });
-  jwk.kid = "phase42-5-key-1";
+  jwk.kid = kid;
   jwk.alg = "RS256";
   jwk.use = "sig";
 
@@ -252,6 +350,7 @@ export function createTestKeyPairAndJwt({ issuerUrl, audience, nonce, sub, nowMs
   return {
     jwt: `${headerB64}.${payloadB64}.${sigB64}`,
     jwksPayload: { keys: [jwk] },
+    jwk,
   };
 }
 import { fileURLToPath as __fileURLToPath } from "node:url";

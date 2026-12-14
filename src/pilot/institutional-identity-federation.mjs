@@ -285,9 +285,44 @@ export function createInstitutionalIdentityFederationService(
     };
   }
 
+
+  function revokeInstitutionalOidcBinding({ tenantId, institutionId, issuer, revokedByActorRef, authorityRef, reason, expectedAuthorityRevision }) {
+    if (!nonEmpty(tenantId) || !nonEmpty(institutionId) || !nonEmpty(issuer)) {
+      throw new TypeError("tenantId, institutionId, and issuer are required");
+    }
+    const timestamp = now();
+    return runFencedPilotTransaction(database, { tenantId, expectedAuthorityRevision }, () => {
+      const existing = database.prepare("SELECT binding_ref, status FROM institutional_oidc_bindings WHERE tenant_id = ? AND institution_id = ? AND issuer = ?").get(tenantId, institutionId, issuer.trim());
+      if (!existing) {
+        throw new Error("OIDC binding not found for tenant/institution/issuer");
+      }
+      database.prepare("UPDATE institutional_oidc_bindings SET status = ?, updated_at = ? WHERE binding_ref = ?").run("revoked", timestamp, existing.binding_ref);
+      const authorityRevision = advanceTenantRevision(database, tenantId, timestamp);
+      return { bindingRef: existing.binding_ref, tenantId, institutionId, issuer: issuer.trim(), status: "revoked", revokedByActorRef: revokedByActorRef ?? null, authorityRef: authorityRef ?? null, reason: reason ?? "Institutional OIDC binding revoked", authorityRevision };
+    });
+  }
+
+  function revokeInstitutionalMember({ tenantId, institutionId, actorRef, issuer, subject, revokedByActorRef, authorityRef, reason, expectedAuthorityRevision }) {
+    if (!nonEmpty(tenantId) || !nonEmpty(institutionId) || !nonEmpty(actorRef)) {
+      throw new TypeError("tenantId, institutionId, and actorRef are required");
+    }
+    const timestamp = now();
+    return runFencedPilotTransaction(database, { tenantId, expectedAuthorityRevision }, () => {
+      database.prepare("UPDATE institution_memberships SET status = ?, updated_at = ? WHERE tenant_id = ? AND institution_id = ? AND actor_ref = ?").run("ended", timestamp, tenantId, institutionId, actorRef);
+      if (nonEmpty(issuer) && nonEmpty(subject)) {
+        database.prepare("UPDATE actor_identities SET status = ? WHERE actor_ref = ? AND issuer = ? AND subject = ?").run("disabled", actorRef, issuer.trim(), subject.trim());
+      }
+      database.prepare("UPDATE authorization_role_assignments SET status = ?, updated_at = ? WHERE tenant_id = ? AND institution_id = ? AND actor_ref = ? AND scope_type = ?").run("revoked", timestamp, tenantId, institutionId, actorRef, "institution");
+      const authorityRevision = advanceTenantRevision(database, tenantId, timestamp);
+      return { tenantId, institutionId, actorRef, status: "revoked", revokedByActorRef: revokedByActorRef ?? null, authorityRef: authorityRef ?? null, reason: reason ?? "Institutional membership revoked", authorityRevision };
+    });
+  }
+
   return Object.freeze({
     bindInstitutionalOidcIssuer,
     provisionInstitutionalMember,
-    resolveFederatedContext
+    resolveFederatedContext,
+    revokeInstitutionalOidcBinding,
+    revokeInstitutionalMember,
   });
 }
