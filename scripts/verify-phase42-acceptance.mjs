@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { canonicalJson, sha256Hex } from "./generate-phase42-partner-handoff.mjs";
 import { verifyPhase42PartnerHandoffPacket } from "./verify-phase42-partner-handoff.mjs";
 
@@ -154,4 +155,15 @@ export async function evaluatePhase42Acceptance(input = {}) {
 
   record.evidenceDigest = sha256Hex(canonicalJson(record));
   return Object.freeze(record);
+}
+import { fileURLToPath as __fileURLToPath } from "node:url";
+if (process.argv[1] === __fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const inputIdx = args.indexOf("--input");
+  const payload = inputIdx !== -1 && args[inputIdx + 1]
+    ? JSON.parse(fs.readFileSync(args[inputIdx + 1], "utf8"))
+    : { tenantId: "pending-tenant", institutionId: "pending-institution" };
+  const result = await evaluatePhase42Acceptance(payload);
+  console.log(JSON.stringify(result, null, 2));
+  if (result?.status === "FAIL" || result?.overallStatus === "NO_GO") process.exit(1);
 }

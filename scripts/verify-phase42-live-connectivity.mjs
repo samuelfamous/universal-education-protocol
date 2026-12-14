@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import crypto from "node:crypto";
 import { canonicalJson, sha256Hex, validateExternalHttpsUrl } from "./generate-phase42-partner-handoff.mjs";
 import { verifyLiveOidcFederation } from "./verify-phase42-partner-handoff.mjs";
@@ -252,4 +253,15 @@ export function createTestKeyPairAndJwt({ issuerUrl, audience, nonce, sub, nowMs
     jwt: `${headerB64}.${payloadB64}.${sigB64}`,
     jwksPayload: { keys: [jwk] },
   };
+}
+import { fileURLToPath as __fileURLToPath } from "node:url";
+if (process.argv[1] === __fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const inputIdx = args.indexOf("--input");
+  const payload = inputIdx !== -1 && args[inputIdx + 1]
+    ? JSON.parse(fs.readFileSync(args[inputIdx + 1], "utf8"))
+    : { tenantId: "pending-tenant", institutionId: "pending-institution", institutionDomain: "pending.example.edu" };
+  const result = await runPhase42LiveConnectivityCheck(payload);
+  console.log(JSON.stringify(result, null, 2));
+  if (result?.status === "FAIL" || result?.overallStatus === "NO_GO") process.exit(1);
 }
