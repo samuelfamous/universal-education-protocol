@@ -299,7 +299,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     institutionId: args["institution-id"] ?? "inst-partner-01",
     institutionName: args["institution-name"] ?? "Partner Higher Education Institution",
     institutionDomain: args["institution-domain"] ?? "partner-university.edu",
-    oidcIssuerUrl: args["oidc-issuer"] ?? "https://sso.partner-university.edu",
+    oidcIssuerUrl: args["oidc-issuer-url"] ?? args["oidc-issuer"] ?? "https://sso.partner-university.edu",
     oidcAudience: args["oidc-audience"] ?? "omnied-institutional-api",
   });
   console.log(JSON.stringify({ status: "GENERATED", ...result }, null, 2));
