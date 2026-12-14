@@ -416,3 +416,70 @@ test("Phase 42.5.2 enforces commit-time revocation and authority revision fencin
   assert.equal(atCommitAfterRevoke.verified, false);
   assert.equal(atCommitAfterRevoke.reason, "unmapped_or_inactive_institutional_member");
 });
+
+test("Phase 42.5.2 enforces active tenant_memberships and role validity bounds", () => {
+  const db = new DatabaseSync(":memory:");
+  runSqliteMigrations(db, SQLITE_MIGRATIONS, { now: () => new Date("2026-12-14T01:30:00.000Z") });
+  let currentIso = "2026-12-14T01:30:00.000Z";
+  const fed = createInstitutionalIdentityFederationService(db, { now: () => currentIso });
+  const ts = "2026-12-14T01:30:00.000Z";
+  db.prepare("INSERT INTO tenants (tenant_id, display_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("tenant-a", "Tenant A", "active", ts, ts);
+  db.prepare("INSERT INTO institutions (institution_id, display_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("inst-a", "Inst A", "active", ts, ts);
+  db.prepare("INSERT INTO tenant_institutions (tenant_id, institution_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("tenant-a", "inst-a", "active", ts, ts);
+  db.prepare("INSERT INTO actors (actor_ref, actor_type, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run("admin-a", "person", "active", ts, ts);
+  db.prepare("INSERT INTO institutional_onboarding_records (tenant_id, institution_id, institution_type, jurisdiction_code, lifecycle_state, registered_by_actor_ref, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run("tenant-a", "inst-a", "university", "US-MD", "active", "admin-a", ts, ts);
+
+  fed.bindInstitutionalOidcIssuer({
+    tenantId: "tenant-a",
+    institutionId: "inst-a",
+    issuer: "https://idp.inst-a.edu",
+    audience: "omnied-api",
+    jwksUri: "https://idp.inst-a.edu/jwks.json",
+    actorRef: "admin-a",
+    authorityRef: "auth-1",
+  });
+  fed.provisionInstitutionalMember({
+    tenantId: "tenant-a",
+    institutionId: "inst-a",
+    actorRef: "registrar-a",
+    issuer: "https://idp.inst-a.edu",
+    subject: "sub-reg-a",
+    roleKey: "REGISTRAR",
+    grantedByActorRef: "admin-a",
+    authorityRef: "auth-1",
+  });
+
+  // Set bounded role assignment [01:00Z, 02:00Z)
+  db.prepare("UPDATE authorization_role_assignments SET valid_from = ?, valid_until = ? WHERE actor_ref = ?").run(
+    "2026-12-14T01:00:00.000Z",
+    "2026-12-14T02:00:00.000Z",
+    "registrar-a"
+  );
+  const activeRoleCtx = fed.resolveFederatedContext({ tenantId: "tenant-a", institutionId: "inst-a", issuer: "https://idp.inst-a.edu", subject: "sub-reg-a" });
+  assert.equal(activeRoleCtx.verified, true);
+  assert.deepEqual(activeRoleCtx.roles, ["REGISTRAR"]);
+
+  // Advance clock past role valid_until (02:00Z) -> role is excluded while tenant membership remains active
+  currentIso = "2026-12-14T02:15:00.000Z";
+  const expiredRoleCtx = fed.resolveFederatedContext({ tenantId: "tenant-a", institutionId: "inst-a", issuer: "https://idp.inst-a.edu", subject: "sub-reg-a" });
+  assert.equal(expiredRoleCtx.verified, true);
+  assert.deepEqual(expiredRoleCtx.roles, []);
+
+  // Set bounded tenant membership [01:00Z, 02:30Z), then advance past 02:30Z -> fails closed
+  db.prepare("UPDATE tenant_memberships SET valid_from = ?, valid_until = ? WHERE tenant_id = ? AND actor_ref = ?").run(
+    "2026-12-14T01:00:00.000Z",
+    "2026-12-14T02:30:00.000Z",
+    "tenant-a",
+    "registrar-a"
+  );
+  currentIso = "2026-12-14T02:30:00.000Z";
+  const expiredTenantCtx = fed.resolveFederatedContext({ tenantId: "tenant-a", institutionId: "inst-a", issuer: "https://idp.inst-a.edu", subject: "sub-reg-a" });
+  assert.equal(expiredTenantCtx.verified, false);
+  assert.equal(expiredTenantCtx.reason, "inactive_or_expired_tenant_membership");
+
+  // Schema also blocks inverted valid_until <= valid_from
+  assert.throws(
+    () => db.prepare("UPDATE tenant_memberships SET valid_until = ? WHERE tenant_id = ? AND actor_ref = ?").run("2026-12-14T00:30:00.000Z", "tenant-a", "registrar-a"),
+    /CHECK constraint failed/
+  );
+});

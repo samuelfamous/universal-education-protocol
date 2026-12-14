@@ -229,7 +229,8 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
   }
 
   let sisResult = { status: "FAILED", httpStatus: null, responseDigest: null };
-  if (configuredSisClean) {
+  const hasTrimmedSisToken = typeof sisAuthToken === "string" && sisAuthToken.trim().length > 0;
+    if (configuredSisClean && hasTrimmedSisToken) {
     try {
       const headers = {
         "content-type": "application/json",

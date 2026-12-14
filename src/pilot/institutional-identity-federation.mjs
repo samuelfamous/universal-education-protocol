@@ -233,16 +233,47 @@ export function createInstitutionalIdentityFederationService(
     });
   }
 
+  function isWithinValidityWindow(validFrom, validUntil, nowIso) {
+    const nowMs = Date.parse(nowIso);
+    if (!Number.isFinite(nowMs)) return false;
+    if (validFrom !== null && validFrom !== undefined) {
+      const fromMs = Date.parse(validFrom);
+      if (!Number.isFinite(fromMs) || nowMs < fromMs) return false;
+    }
+    if (validUntil !== null && validUntil !== undefined) {
+      const untilMs = Date.parse(validUntil);
+      if (!Number.isFinite(untilMs) || nowMs >= untilMs) return false;
+      if (validFrom !== null && validFrom !== undefined && untilMs <= Date.parse(validFrom)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function resolveFederatedContext({ tenantId, institutionId, issuer, subject }) {
+    const currentTimestamp = now();
     const binding = database.prepare(`
-      SELECT b.binding_ref, b.audience, b.jwks_uri, o.lifecycle_state
+      SELECT b.binding_ref, b.audience, b.jwks_uri, o.lifecycle_state,
+             t.status AS tenant_status, i.status AS institution_status, ti.status AS tenant_institution_status
       FROM institutional_oidc_bindings b
       JOIN institutional_onboarding_records o
         ON o.tenant_id = b.tenant_id AND o.institution_id = b.institution_id
+      JOIN tenants t
+        ON t.tenant_id = b.tenant_id
+      JOIN institutions i
+        ON i.institution_id = b.institution_id
+      JOIN tenant_institutions ti
+        ON ti.tenant_id = b.tenant_id AND ti.institution_id = b.institution_id
       WHERE b.tenant_id = ? AND b.institution_id = ? AND b.issuer = ? AND b.status = 'active'
     `).get(tenantId, institutionId, issuer);
 
-    if (!binding || binding.lifecycle_state !== 'active') {
+    if (
+      !binding ||
+      binding.lifecycle_state !== 'active' ||
+      binding.tenant_status !== 'active' ||
+      binding.institution_status !== 'active' ||
+      binding.tenant_institution_status !== 'active'
+    ) {
       return { verified: false, reason: "inactive_or_unbound_institutional_issuer" };
     }
 
@@ -262,8 +293,23 @@ export function createInstitutionalIdentityFederationService(
       return { verified: false, reason: "unmapped_or_inactive_institutional_member" };
     }
 
-    const roles = database.prepare(`
-      SELECT r.role_key
+    const tenantMembership = database.prepare(`
+      SELECT tenant_membership_ref, status, valid_from, valid_until
+      FROM tenant_memberships
+      WHERE tenant_id = ?
+        AND actor_ref = ?
+        AND status = 'active'
+    `).get(tenantId, member.actor_ref);
+
+    if (
+      !tenantMembership ||
+      !isWithinValidityWindow(tenantMembership.valid_from, tenantMembership.valid_until, currentTimestamp)
+    ) {
+      return { verified: false, reason: "inactive_or_expired_tenant_membership" };
+    }
+
+    const roleRows = database.prepare(`
+      SELECT r.role_key, ra.valid_from, ra.valid_until
       FROM authorization_role_assignments ra
       JOIN authorization_roles r ON r.role_ref = ra.role_ref
       WHERE ra.tenant_id = ?
@@ -273,7 +319,11 @@ export function createInstitutionalIdentityFederationService(
         AND ra.status = 'active'
         AND r.status = 'active'
       ORDER BY r.role_key ASC
-    `).all(tenantId, institutionId, member.actor_ref).map((r) => r.role_key);
+    `).all(tenantId, institutionId, member.actor_ref);
+
+    const roles = roleRows
+      .filter((r) => isWithinValidityWindow(r.valid_from, r.valid_until, currentTimestamp))
+      .map((r) => r.role_key);
 
     return {
       verified: true,
