@@ -14,7 +14,7 @@ test("Phase 21.1: verifyDeploymentReproducibility confirms bounded packaging, st
   assert.equal(result.status, "reproducible");
   assert.equal(result.startupCommand, "node src/server.mjs");
   assert.equal(result.declaredEngine, ">=22");
-  assert.deepEqual(result.productionDependencies, ["canonicalize", "jose"]);
+  assert.deepEqual(result.productionDependencies, ["ajv", "ajv-formats", "canonicalize", "jose"]);
 });
 
 test("Phase 21.2: createDeploymentConfig rejects co-located UEP_BACKUP_DIR and enforces production requirements", () => {

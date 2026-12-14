@@ -133,7 +133,7 @@ test("verifyDeploymentReproducibility validates lockfile, Node version, and clea
 const verified = verifyDeploymentReproducibility();
 assert.equal(verified.status, "reproducible");
 assert.ok(verified.lockfileVersion >= 3);
-assert.deepEqual(verified.productionDependencies, ["canonicalize", "jose"]);
+assert.deepEqual(verified.productionDependencies, ["ajv", "ajv-formats", "canonicalize", "jose"]);
 
 assert.throws(() => verifyDeploymentReproducibility({ nodeVersion: "20.11.0" }), /Unsupported Node/);
 
