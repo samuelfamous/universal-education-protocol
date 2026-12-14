@@ -32,7 +32,9 @@
     "product:32:test": "node --test tests/product/phase32-records-exchange-console.test.mjs",
     "verify:wave42-3": "node scripts/wave42-3-real-device-verify.mjs",
     "verify:wave42-4": "node scripts/wave42-4-integration-verify.mjs",
-    "verify:wave42-5": "node scripts/wave42-5-promotion-gate-verify.mjs"
+    "verify:wave42-5": "node scripts/wave42-5-promotion-gate-verify.mjs",
+    "handoff:generate": "node scripts/generate-phase42-partner-handoff.mjs",
+    "handoff:verify": "node scripts/verify-phase42-partner-handoff.mjs"
   },
   "engines": {
     "node": ">=22"
