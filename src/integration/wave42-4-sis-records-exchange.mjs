@@ -1,0 +1,190 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const PROHIBITED_PII_FIELDS = Object.freeze([
+  "ssn",
+  "socialSecurityNumber",
+  "email",
+  "studentEmail",
+  "dateOfBirth",
+  "dob",
+  "phoneNumber",
+  "homeAddress",
+  "legalName",
+  "fullName",
+]);
+
+function scanForProhibitedPii(obj) {
+  if (!obj || typeof obj !== "object") return [];
+  const found = [];
+  for (const [key, value] of Object.entries(obj)) {
+    if (PROHIBITED_PII_FIELDS.includes(key)) {
+      found.push(key);
+    }
+    if (typeof value === "string" && /^[^s@]+@[^s@]+.[^s@]+$/.test(value)) {
+      found.push(key + "(email_pattern)");
+    }
+    if (value && typeof value === "object") {
+      found.push(...scanForProhibitedPii(value));
+    }
+  }
+  return found;
+}
+
+export function validateInstitutionalSisRecordPayload(payload) {
+  if (!payload || typeof payload !== "object") {
+    throw new Error("SIS payload must be an object");
+  }
+  const piiViolations = scanForProhibitedPii(payload);
+  if (piiViolations.length > 0) {
+    throw new Error("SIS payload rejected due to raw student PII fields: " + piiViolations.join(", "));
+  }
+  if (payload.autoGrantAcademicCredit === true || payload.automatedCreditDecision === true) {
+    throw new Error("Automated academic credit decisions are prohibited; human institutional review is required");
+  }
+  if (typeof payload.tenantId !== "string" || !payload.tenantId.trim()) {
+    throw new Error("SIS payload requires tenantId");
+  }
+  if (typeof payload.issuerInstitutionId !== "string" || !payload.issuerInstitutionId.trim()) {
+    throw new Error("SIS payload requires issuerInstitutionId");
+  }
+  if (typeof payload.recipientInstitutionId !== "string" || !payload.recipientInstitutionId.trim()) {
+    throw new Error("SIS payload requires recipientInstitutionId");
+  }
+  if (payload.issuerInstitutionId === payload.recipientInstitutionId) {
+    throw new Error("Issuer and recipient institution must be distinct");
+  }
+  if (typeof payload.pseudonymousLearnerRef !== "string" || !payload.pseudonymousLearnerRef.trim()) {
+    throw new Error("SIS payload requires pseudonymousLearnerRef");
+  }
+  if (typeof payload.canonicalRecordId !== "string" || !payload.canonicalRecordId.trim()) {
+    throw new Error("SIS payload requires canonicalRecordId");
+  }
+
+  const canonicalDigest = crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify({
+        tenantId: payload.tenantId,
+        issuerInstitutionId: payload.issuerInstitutionId,
+        recipientInstitutionId: payload.recipientInstitutionId,
+        pseudonymousLearnerRef: payload.pseudonymousLearnerRef,
+        canonicalRecordId: payload.canonicalRecordId,
+        recordType: payload.recordType ?? "ENROLLMENT_AND_COMPLETION_SUMMARY",
+        termCode: payload.termCode ?? "2026-FALL",
+      })
+    )
+    .digest("hex");
+
+  return Object.freeze({
+    valid: true,
+    canonicalDigest,
+  });
+}
+
+export function executeWave42Point4RecordsExchangeRoundtrip({
+  verifiedPrincipal,
+  sisPayload,
+  now = () => new Date().toISOString(),
+} = {}) {
+  if (!verifiedPrincipal || verifiedPrincipal.verified !== true) {
+    throw new Error("Verified OIDC principal is required before SIS records exchange");
+  }
+  const validation = validateInstitutionalSisRecordPayload(sisPayload);
+  if (verifiedPrincipal.tenantId && verifiedPrincipal.tenantId !== sisPayload.tenantId) {
+    throw new Error("Cross-tenant SIS exchange blocked: principal tenant mismatch");
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "omnied-wave42-4-"));
+  const dbPath = path.join(tempDir, "records-exchange.sqlite");
+  try {
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec(`
+      CREATE TABLE institutional_exchanges (
+        exchange_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        issuer_institution_id TEXT NOT NULL,
+        recipient_institution_id TEXT NOT NULL,
+        canonical_record_id TEXT NOT NULL,
+        canonical_digest TEXT NOT NULL,
+        state TEXT NOT NULL,
+        version INTEGER NOT NULL
+      );
+      CREATE TABLE exchange_audit_events (
+        event_id TEXT PRIMARY KEY,
+        exchange_id TEXT NOT NULL REFERENCES institutional_exchanges(exchange_id),
+        from_state TEXT,
+        to_state TEXT NOT NULL,
+        actor_subject TEXT NOT NULL,
+        occurred_at TEXT NOT NULL
+      );
+      CREATE TRIGGER block_exchange_audit_mutation
+      BEFORE UPDATE ON exchange_audit_events
+      BEGIN
+        SELECT RAISE(ABORT, "exchange_audit_events is append-only");
+      END;
+    `);
+
+    const exchangeId = "exch-" + crypto.randomUUID();
+    db.prepare(`
+      INSERT INTO institutional_exchanges
+      (exchange_id, tenant_id, issuer_institution_id, recipient_institution_id, canonical_record_id, canonical_digest, state, version)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      exchangeId,
+      sisPayload.tenantId,
+      sisPayload.issuerInstitutionId,
+      sisPayload.recipientInstitutionId,
+      sisPayload.canonicalRecordId,
+      validation.canonicalDigest,
+      "RECEIVED",
+      1
+    );
+
+    const insertAudit = db.prepare(`
+      INSERT INTO exchange_audit_events (event_id, exchange_id, from_state, to_state, actor_subject, occurred_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    insertAudit.run("evt-" + crypto.randomUUID(), exchangeId, null, "RECEIVED", verifiedPrincipal.subject, now());
+
+    // Transition 1: RECEIVED -> ISSUER_VERIFIED
+    db.prepare("UPDATE institutional_exchanges SET state = ?, version = 2 WHERE exchange_id = ? AND version = 1").run(
+      "ISSUER_VERIFIED",
+      exchangeId
+    );
+    insertAudit.run("evt-" + crypto.randomUUID(), exchangeId, "RECEIVED", "ISSUER_VERIFIED", verifiedPrincipal.subject, now());
+
+    // Transition 2: ISSUER_VERIFIED -> RECIPIENT_EVALUATED (human review queued, never auto-credited)
+    db.prepare("UPDATE institutional_exchanges SET state = ?, version = 3 WHERE exchange_id = ? AND version = 2").run(
+      "RECIPIENT_EVALUATED",
+      exchangeId
+    );
+    insertAudit.run(
+      "evt-" + crypto.randomUUID(),
+      exchangeId,
+      "ISSUER_VERIFIED",
+      "RECIPIENT_EVALUATED",
+      verifiedPrincipal.subject,
+      now()
+    );
+
+    const finalRow = db.prepare("SELECT * FROM institutional_exchanges WHERE exchange_id = ?").get(exchangeId);
+    const auditCount = db.prepare("SELECT COUNT(*) AS c FROM exchange_audit_events WHERE exchange_id = ?").get(exchangeId).c;
+    db.close();
+
+    return Object.freeze({
+      exchangeId,
+      finalState: finalRow.state,
+      canonicalDigest: finalRow.canonical_digest,
+      auditEventCount: auditCount,
+      requiresHumanAcademicReview: true,
+    });
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}

@@ -30,7 +30,8 @@
     "discovery:31:verify": "node scripts/phase31-verify-discovery.mjs",
     "console:start": "node scripts/run-omnied-console.mjs",
     "product:32:test": "node --test tests/product/phase32-records-exchange-console.test.mjs",
-    "verify:wave42-3": "node scripts/wave42-3-real-device-verify.mjs"
+    "verify:wave42-3": "node scripts/wave42-3-real-device-verify.mjs",
+    "verify:wave42-4": "node scripts/wave42-4-integration-verify.mjs"
   },
   "engines": {
     "node": ">=22"

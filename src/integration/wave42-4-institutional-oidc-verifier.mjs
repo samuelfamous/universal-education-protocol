@@ -1,0 +1,228 @@
+import crypto from "node:crypto";
+
+export const ALLOWED_ASYMMETRIC_JWT_ALGS = Object.freeze(["RS256", "ES256", "EdDSA"]);
+
+const PLACEHOLDER_HOST_PATTERNS = Object.freeze([
+  "example.com",
+  "example.org",
+  "example.net",
+  "localhost",
+  "127.0.0.1",
+  "0.0.0.0",
+  "::1",
+  ".local",
+  ".test",
+  ".invalid",
+  "mock",
+  "simulated",
+  "stub",
+  "dummy",
+  "placeholder",
+]);
+
+function base64UrlDecode(segment) {
+  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  return Buffer.from(normalized + "=".repeat(padLen), "base64");
+}
+
+export function classifyIssuerEndpoint(issuerUrl, { allowLocalHarness = false } = {}) {
+  if (typeof issuerUrl !== "string" || issuerUrl.trim().length === 0) {
+    return Object.freeze({ valid: false, isSimulatedOrLocal: true, reason: "missing_issuer_url" });
+  }
+  let parsed;
+  try {
+    parsed = new URL(issuerUrl);
+  } catch {
+    return Object.freeze({ valid: false, isSimulatedOrLocal: true, reason: "malformed_issuer_url" });
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  const isLocalOrPlaceholder = PLACEHOLDER_HOST_PATTERNS.some(
+    (pattern) => hostname === pattern || hostname.endsWith(pattern) || hostname.includes(pattern)
+  );
+
+  if (parsed.protocol !== "https:") {
+    if (allowLocalHarness && parsed.protocol === "http:" && (hostname === "127.0.0.1" || hostname === "localhost")) {
+      return Object.freeze({
+        valid: true,
+        isSimulatedOrLocal: true,
+        reason: "local_http_harness_permitted_for_protocol_verification_only",
+      });
+    }
+    return Object.freeze({ valid: false, isSimulatedOrLocal: true, reason: "non_https_issuer_rejected" });
+  }
+
+  if (isLocalOrPlaceholder) {
+    return Object.freeze({
+      valid: allowLocalHarness,
+      isSimulatedOrLocal: true,
+      reason: "placeholder_or_local_issuer_cannot_qualify_as_external_institution",
+    });
+  }
+
+  return Object.freeze({
+    valid: true,
+    isSimulatedOrLocal: false,
+    reason: "external_https_issuer",
+  });
+}
+
+export async function fetchAndVerifyOidcDiscovery({
+  issuerUrl,
+  fetchImpl = globalThis.fetch,
+  allowLocalHarness = false,
+} = {}) {
+  const endpointCheck = classifyIssuerEndpoint(issuerUrl, { allowLocalHarness });
+  if (!endpointCheck.valid) {
+    throw new Error("OIDC discovery rejected issuer endpoint: " + endpointCheck.reason);
+  }
+  if (typeof fetchImpl !== "function") {
+    throw new Error("fetchImpl is required for OIDC discovery");
+  }
+
+  let normalizedIssuer = issuerUrl;
+  while (normalizedIssuer.endsWith("/")) {
+    normalizedIssuer = normalizedIssuer.slice(0, -1);
+  }
+  const discoveryUrl = normalizedIssuer + "/.well-known/openid-configuration";
+  const res = await fetchImpl(discoveryUrl, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+  if (!res || !res.ok) {
+    throw new Error("OIDC discovery HTTP failure: " + String(res?.status ?? "unreachable"));
+  }
+
+  const doc = await res.json();
+  if (!doc || typeof doc !== "object") {
+    throw new Error("Invalid OIDC discovery JSON document");
+  }
+  if (doc.issuer !== normalizedIssuer) {
+    throw new Error("OIDC discovery issuer mismatch: expected " + normalizedIssuer + " got " + String(doc.issuer));
+  }
+  if (typeof doc.jwks_uri !== "string" || doc.jwks_uri.trim().length === 0) {
+    throw new Error("OIDC discovery missing jwks_uri");
+  }
+
+  const jwksCheck = classifyIssuerEndpoint(doc.jwks_uri, { allowLocalHarness });
+  if (!jwksCheck.valid) {
+    throw new Error("OIDC discovery rejected jwks_uri: " + jwksCheck.reason);
+  }
+
+  const supportedAlgs = Array.isArray(doc.id_token_signing_alg_values_supported)
+    ? doc.id_token_signing_alg_values_supported
+    : [];
+  const asymmetricSupported = supportedAlgs.filter((alg) => ALLOWED_ASYMMETRIC_JWT_ALGS.includes(alg));
+  if (supportedAlgs.length > 0 && asymmetricSupported.length === 0) {
+    throw new Error("OIDC provider advertises no supported asymmetric signing algorithms");
+  }
+
+  const jwksRes = await fetchImpl(doc.jwks_uri, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+  });
+  if (!jwksRes || !jwksRes.ok) {
+    throw new Error("OIDC JWKS fetch failure: " + String(jwksRes?.status ?? "unreachable"));
+  }
+  const jwksDoc = await jwksRes.json();
+  if (!jwksDoc || !Array.isArray(jwksDoc.keys) || jwksDoc.keys.length === 0) {
+    throw new Error("OIDC JWKS document contains no keys");
+  }
+
+  const keysByKid = new Map();
+  for (const jwk of jwksDoc.keys) {
+    if (!jwk || typeof jwk !== "object" || jwk.kty === "oct") {
+      continue;
+    }
+    if (jwk.use && jwk.use !== "sig") {
+      continue;
+    }
+    const keyObject = crypto.createPublicKey({ key: jwk, format: "jwk" });
+    const kid = typeof jwk.kid === "string" && jwk.kid.length > 0 ? jwk.kid : "default";
+    keysByKid.set(kid, Object.freeze({ kid, kty: jwk.kty, alg: jwk.alg ?? null, keyObject }));
+  }
+
+  if (keysByKid.size === 0) {
+    throw new Error("OIDC JWKS contains no usable asymmetric verification keys");
+  }
+
+  return Object.freeze({
+    issuer: normalizedIssuer,
+    jwksUri: doc.jwks_uri,
+    authorizationEndpoint: doc.authorization_endpoint ?? null,
+    tokenEndpoint: doc.token_endpoint ?? null,
+    isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal || jwksCheck.isSimulatedOrLocal,
+    keysByKid,
+  });
+}
+
+export function verifyInstitutionalJwt({
+  token,
+  discovery,
+  expectedAudience,
+  requiredTenantId,
+  requiredInstitutionId,
+  nowEpochSeconds = () => Math.floor(Date.now() / 1000),
+  clockSkewSeconds = 30,
+} = {}) {
+  if (typeof token !== "string" || token.split(".").length !== 3) {
+    throw new Error("Malformed JWT token");
+  }
+  const [rawHeader, rawPayload, rawSignature] = token.split(".");
+  const header = JSON.parse(base64UrlDecode(rawHeader).toString("utf8"));
+  const payload = JSON.parse(base64UrlDecode(rawPayload).toString("utf8"));
+
+  if (!ALLOWED_ASYMMETRIC_JWT_ALGS.includes(header.alg)) {
+    throw new Error("Rejected disallowed JWT algorithm: " + String(header.alg));
+  }
+
+  const keyEntry = header.kid
+    ? discovery.keysByKid.get(header.kid)
+    : (discovery.keysByKid.size === 1 ? [...discovery.keysByKid.values()][0] : null);
+  if (!keyEntry) {
+    throw new Error("No matching JWKS key found for kid: " + String(header.kid));
+  }
+
+  const signingInput = Buffer.from(rawHeader + "." + rawPayload, "utf8");
+  const signatureBytes = base64UrlDecode(rawSignature);
+  const digestAlg = header.alg === "EdDSA" ? null : "sha256";
+  const signatureValid = crypto.verify(digestAlg, signingInput, keyEntry.keyObject, signatureBytes);
+  if (!signatureValid) {
+    throw new Error("JWT cryptographic signature verification failed");
+  }
+
+  if (payload.iss !== discovery.issuer) {
+    throw new Error("JWT issuer mismatch");
+  }
+  const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if (!expectedAudience || !audList.includes(expectedAudience)) {
+    throw new Error("JWT audience mismatch");
+  }
+  const nowSec = nowEpochSeconds();
+  if (typeof payload.exp !== "number" || nowSec >= payload.exp + clockSkewSeconds) {
+    throw new Error("JWT token expired");
+  }
+  if (typeof payload.nbf === "number" && nowSec + clockSkewSeconds < payload.nbf) {
+    throw new Error("JWT token not yet valid");
+  }
+  if (typeof payload.sub !== "string" || payload.sub.trim().length === 0) {
+    throw new Error("JWT missing subject claim");
+  }
+  if (requiredTenantId && payload.tenant_id !== requiredTenantId) {
+    throw new Error("JWT tenant_id claim mismatch");
+  }
+  if (requiredInstitutionId && payload.institution_id !== requiredInstitutionId) {
+    throw new Error("JWT institution_id claim mismatch");
+  }
+
+  return Object.freeze({
+    verified: true,
+    issuer: payload.iss,
+    subject: payload.sub,
+    tenantId: payload.tenant_id ?? null,
+    institutionId: payload.institution_id ?? null,
+    roles: Object.freeze(Array.isArray(payload.roles) ? [...payload.roles] : []),
+    isSimulatedOrLocalProvider: discovery.isSimulatedOrLocal,
+  });
+}
