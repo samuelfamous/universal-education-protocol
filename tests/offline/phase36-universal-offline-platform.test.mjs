@@ -67,7 +67,7 @@ test("Phase 36.1–36.3: universal runtime captures multi-domain actions and orc
     captured_at: "2026-12-13T13:00:00Z",
     authority_revision: 8,
     authority_expires_at: "2026-12-14T13:00:00Z"
-  });
+  }, { nowMs: Date.parse("2026-12-13T13:05:00Z") });
 
   const ops = runtime.recordDomainAction("institutional_operations", {
     ...scope,
@@ -80,7 +80,7 @@ test("Phase 36.1–36.3: universal runtime captures multi-domain actions and orc
     captured_at: "2026-12-13T13:01:00Z",
     authority_revision: 8,
     authority_expires_at: "2026-12-14T13:00:00Z"
-  });
+  }, { nowMs: Date.parse("2026-12-13T13:05:00Z") });
 
   const assessment = runtime.recordDomainAction("assessment", {
     ...scope,
@@ -93,7 +93,7 @@ test("Phase 36.1–36.3: universal runtime captures multi-domain actions and orc
     captured_at: "2026-12-13T13:02:00Z",
     authority_revision: 8,
     authority_expires_at: "2026-12-14T13:00:00Z"
-  });
+  }, { nowMs: Date.parse("2026-12-13T13:05:00Z") });
 
   assert.equal(collab.authoritative_acceptance, false);
   assert.ok(DOMAIN_SYNC_PRIORITY.child_safeguarding > DOMAIN_SYNC_PRIORITY.institutional_operations);

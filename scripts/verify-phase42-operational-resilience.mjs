@@ -100,5 +100,5 @@ if (process.argv[1] === __fileURLToPath(import.meta.url)) {
     : { tenantId: "pending-tenant", institutionId: "pending-institution" };
   const result = await evaluatePhase42OperationalResilience(payload);
   console.log(JSON.stringify(result, null, 2));
-  if (result?.status === "FAIL" || result?.overallStatus === "NO_GO") process.exit(1);
+  if (result.verified !== true) process.exit(1);
 }

@@ -16,7 +16,7 @@ import {
 import { evaluatePhase42OperationalResilience } from "../../scripts/verify-phase42-operational-resilience.mjs";
 import { evaluatePhase42Acceptance } from "../../scripts/verify-phase42-acceptance.mjs";
 
-test("Phase 42.5–42.7 enforces the 5-level evidence ladder, preserves 15 domains / 12 capabilities, and holds fail-closed without real external evidence", async () => {
+test("Phase 42.5–42.7 rejects mutable status flags and holds fail-closed without signed evidence", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omnied-phase42-roadmap-"));
   const nowMs = Date.parse("2026-12-14T04:00:00.000Z");
 
@@ -357,13 +357,13 @@ test("Phase 42.5–42.7 enforces the 5-level evidence ladder, preserves 15 domai
       nowMs,
     });
 
-    assert.equal(finalAcceptance.evidenceLadder.engineeringVerified, true);
-    assert.equal(finalAcceptance.evidenceLadder.deploymentVerified, true);
-    assert.equal(finalAcceptance.evidenceLadder.externalConnectivityVerified, true);
-    assert.equal(finalAcceptance.evidenceLadder.operationallyVerified, true);
-    assert.equal(finalAcceptance.evidenceLadder.independentlyAccepted, true);
-    assert.equal(finalAcceptance.decision, "GO_CONTROLLED_PILOT");
-    assert.equal(finalAcceptance.releaseClassification, "INDEPENDENTLY_ACCEPTED_CONTROLLED_PILOT");
+    assert.equal(finalAcceptance.evidenceLadder.engineeringVerified, false);
+    assert.equal(finalAcceptance.evidenceLadder.deploymentVerified, false);
+    assert.equal(finalAcceptance.evidenceLadder.externalConnectivityVerified, false);
+    assert.equal(finalAcceptance.evidenceLadder.operationallyVerified, false);
+    assert.equal(finalAcceptance.evidenceLadder.independentlyAccepted, false);
+    assert.equal(finalAcceptance.decision, "HOLD_PENDING_INDEPENDENT_EVIDENCE");
+    assert.equal(finalAcceptance.releaseClassification, "ENGINEERING_FOUNDATION_UNVERIFIED");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

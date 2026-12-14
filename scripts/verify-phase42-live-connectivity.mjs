@@ -465,7 +465,7 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
         ? "EXTERNAL_CONNECTIVITY_VERIFIED"
         : "EXTERNAL_CONNECTIVITY_FAILED",
     engineeringFoundationStatus: "ENGINEERING_FOUNDATION_VERIFIED",
-    independentAcceptanceStatus: verified ? "LIVE_CONNECTIVITY_EVIDENCE_RECORDED" : "PENDING_INDEPENDENT_EVIDENCE",
+    independentAcceptanceStatus: "PENDING_INDEPENDENT_EVIDENCE",
     liveConnectivityStatus: classification,
     verified,
     oidc: {
@@ -474,12 +474,12 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
       audience: oidcAudience,
       mappedActorId: identityMapping?.canonicalActorId ?? null,
       nonceDigest: expectedNonce ? sha256Hex(expectedNonce) : null,
-      keyRotationVerified: Boolean(keyRotationEvidence?.retiredKeyRejected ?? resilienceChecks.keyRotationVerified),
+      keyRotationVerified: Boolean(keyRotationEvidence?.retiredKeyRejected === true),
     },
     sis: {
       endpoint: configuredSisClean,
       ...sisResult,
-      authenticatedTransport: Boolean(typeof sisAuthToken === "string" && sisAuthToken.trim()),
+      authenticatedTransport: Boolean(sisResult.status === "VERIFIED" && typeof sisAuthToken === "string" && sisAuthToken.trim()),
       payloadDigest: sha256Hex(canonicalJson(sisExchangePayload)),
     },
     resilience: {

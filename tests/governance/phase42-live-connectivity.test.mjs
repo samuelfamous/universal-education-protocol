@@ -168,6 +168,7 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
   });
 
   assert.equal(okResult.verified, false);
+  assert.equal(okResult.independentAcceptanceStatus, "PENDING_INDEPENDENT_EVIDENCE");
   assert.equal(okResult.liveConnectivityStatus, PHASE42_5_CONNECTION_MODES.SIMULATED_HARNESS);
   assert.equal(okResult.oidc.verified, true);
   assert.equal(okResult.sis.status, "VERIFIED");
@@ -302,6 +303,52 @@ test("Phase 42.5.2 enforces fenced revocation of institutional members and OIDC 
   assert.equal(revokedBindingCtx.reason, "inactive_or_unbound_institutional_issuer");
 });
 
+
+test("Phase 42.5 SIS transport failures become UNKNOWN_OUTCOME and are not blindly retried", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omnied-42-5-unknown-"));
+  const dbPath = path.join(tmpDir, "sis-dispatch.sqlite");
+  try {
+    const result = await dispatchAuthenticatedSisExchange({
+      sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
+      sisAuthToken: "secret-sis-token",
+      sisPayload: {
+        tenantId: "tenant-univ-01",
+        issuerInstitutionId: "inst-univ-01",
+        recipientInstitutionId: "inst-univ-02",
+        pseudonymousLearnerRef: "lrn-anon-001",
+        canonicalRecordId: "rec-unknown-001",
+      },
+      idempotencyKey: "idem-unknown-001",
+      dispatchDbPath: dbPath,
+      nowMs: Date.parse("2026-12-14T03:00:00.000Z"),
+      fetchImpl: async () => { throw new Error("socket closed after request; Bearer secret-sis-token"); },
+    });
+    assert.equal(result.status, "UNKNOWN_OUTCOME");
+    assert.equal(result.delivered, false);
+    assert.equal(result.reason, "sis_transport_outcome_requires_reconciliation");
+    assert.equal(JSON.stringify(result).includes("secret-sis-token"), false);
+    let retryCalls = 0;
+    const replay = await dispatchAuthenticatedSisExchange({
+      sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
+      sisAuthToken: "secret-sis-token",
+      sisPayload: {
+        tenantId: "tenant-univ-01",
+        issuerInstitutionId: "inst-univ-01",
+        recipientInstitutionId: "inst-univ-02",
+        pseudonymousLearnerRef: "lrn-anon-001",
+        canonicalRecordId: "rec-unknown-001",
+      },
+      idempotencyKey: "idem-unknown-001",
+      dispatchDbPath: dbPath,
+      nowMs: Date.parse("2026-12-14T03:01:00.000Z"),
+      fetchImpl: async () => { retryCalls += 1; return { ok: true, status: 200, text: async () => "{}" }; },
+    });
+    assert.equal(replay.status, "UNKNOWN_OUTCOME");
+    assert.equal(retryCalls, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
 
 test("Phase 42.5.1 & 42.5.5 enforce OIDC discovery timeout, durable SQLite restart recovery, idempotency replay, and quarantine", async (t) => {
   await assert.rejects(

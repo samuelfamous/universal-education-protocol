@@ -315,7 +315,8 @@ async function main() {
 
   const report = {
     status: "PASS",
-    releaseClassification: "ENGINEERING_FOUNDATION_VERIFIED",
+    releaseClassification: "ENGINEERING_VALIDATION_PASSED_PENDING_SIGNED_EVIDENCE",
+    evidenceTrustStatus: process.env.PHASE42_EVIDENCE_TRUST_STORE ? "TRUST_STORE_CONFIGURED_NOT_INSTITUTIONALLY_ACCEPTED" : "TRUST_STORE_NOT_CONFIGURED",
     independentAcceptanceStatus: independentGate.independentAcceptanceStatus,
     evaluatedAt: new Date().toISOString(),
     totalDurationMs: Date.now() - startedAt,

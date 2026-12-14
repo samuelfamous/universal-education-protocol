@@ -39,9 +39,15 @@ test('resumable sync halts at interrupted transfer, records backoff checkpoint, 
   const repo = createSqliteLocalActionJournalRepository(db);
   const journalService = createLocalActionJournalService({ repository: repo });
 
-  journalService.captureOfflineAction(makeAction(1));
-  journalService.captureOfflineAction(makeAction(2));
-  journalService.captureOfflineAction(makeAction(3));
+  journalService.captureOfflineAction(makeAction(1), {
+    nowMs: Date.parse('2026-12-13T12:00:00Z')
+  });
+  journalService.captureOfflineAction(makeAction(2), {
+    nowMs: Date.parse('2026-12-13T12:00:00Z')
+  });
+  journalService.captureOfflineAction(makeAction(3), {
+    nowMs: Date.parse('2026-12-13T12:00:00Z')
+  });
 
   const submittedEventIds = [];
   let failNext = false;
@@ -91,7 +97,9 @@ test('child safeguarding blocks offline unverified pickup/handover and requires 
     operation_type: 'pickup.handover.record',
     event_type: 'education.safeguarding.pickup_recorded',
     payload: { learner_ref: 'learner:child-09', pickup_authorized: true }
-  }));
+  }), {
+    nowMs: Date.parse('2026-12-13T12:00:00Z')
+  });
 
   let serverCalled = false;
   const syncService = createOfflineSynchronizationService({

@@ -183,7 +183,18 @@ export async function fetchAndVerifyOidcDiscovery({
     }
     const keyObject = crypto.createPublicKey({ key: jwk, format: "jwk" });
     const kid = typeof jwk.kid === "string" && jwk.kid.length > 0 ? jwk.kid : "default";
-    keysByKid.set(kid, Object.freeze({ kid, kty: jwk.kty, alg: jwk.alg ?? null, keyObject }));
+
+    if (keysByKid.has(kid)) {
+      throw new Error("OIDC JWKS contains duplicate key identifier: " + kid);
+    }
+
+    keysByKid.set(kid, Object.freeze({
+      kid,
+      kty: jwk.kty,
+      crv: jwk.crv ?? null,
+      alg: jwk.alg ?? null,
+      keyObject,
+    }));
   }
 
   if (keysByKid.size === 0) {
@@ -208,6 +219,7 @@ export function verifyInstitutionalJwt({
   requiredInstitutionId,
   nowEpochSeconds = () => Math.floor(Date.now() / 1000),
   clockSkewSeconds = 30,
+  expectedNonce,
 } = {}) {
   if (typeof token !== "string" || token.split(".").length !== 3) {
     throw new Error("Malformed JWT token");
@@ -227,10 +239,27 @@ export function verifyInstitutionalJwt({
     throw new Error("No matching JWKS key found for kid: " + String(header.kid));
   }
 
+  if (keyEntry.alg && keyEntry.alg !== header.alg) {
+    throw new Error("JWT algorithm does not match the selected JWKS key");
+  }
+
+  const compatibleKey =
+    (header.alg === "RS256" && keyEntry.kty === "RSA") ||
+    (header.alg === "ES256" && keyEntry.kty === "EC" && keyEntry.crv === "P-256") ||
+    (header.alg === "EdDSA" && keyEntry.kty === "OKP" &&
+      ["Ed25519", "Ed448"].includes(keyEntry.crv));
+
+  if (!compatibleKey) {
+    throw new Error("JWT algorithm is incompatible with the selected JWKS key");
+  }
+
   const signingInput = Buffer.from(rawHeader + "." + rawPayload, "utf8");
   const signatureBytes = base64UrlDecode(rawSignature);
   const digestAlg = header.alg === "EdDSA" ? null : "sha256";
-  const signatureValid = crypto.verify(digestAlg, signingInput, keyEntry.keyObject, signatureBytes);
+  const verificationKey = header.alg === "ES256"
+    ? { key: keyEntry.keyObject, dsaEncoding: "ieee-p1363" }
+    : keyEntry.keyObject;
+  const signatureValid = crypto.verify(digestAlg, signingInput, verificationKey, signatureBytes);
   if (!signatureValid) {
     throw new Error("JWT cryptographic signature verification failed");
   }
@@ -249,6 +278,31 @@ export function verifyInstitutionalJwt({
   if (typeof payload.nbf === "number" && nowSec + clockSkewSeconds < payload.nbf) {
     throw new Error("JWT token not yet valid");
   }
+
+  if (payload.iat !== undefined) {
+    if (typeof payload.iat !== "number" || !Number.isFinite(payload.iat)) {
+      throw new Error("JWT issued-at claim is invalid");
+    }
+    if (payload.iat > nowSec + clockSkewSeconds) {
+      throw new Error("JWT issued-at claim is in the future");
+    }
+  }
+
+  if (expectedNonce !== undefined && (
+    typeof expectedNonce !== "string" ||
+    expectedNonce.length === 0 ||
+    payload.nonce !== expectedNonce
+  )) {
+    throw new Error("JWT nonce mismatch");
+  }
+
+  if (audList.length > 1 && payload.azp !== expectedAudience) {
+    throw new Error("JWT authorized party mismatch");
+  }
+  if (payload.azp !== undefined && payload.azp !== expectedAudience) {
+    throw new Error("JWT authorized party mismatch");
+  }
+
   if (typeof payload.sub !== "string" || payload.sub.trim().length === 0) {
     throw new Error("JWT missing subject claim");
   }

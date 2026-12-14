@@ -253,6 +253,10 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
           db.exec("COMMIT");
           return Object.freeze({ outcome: "ALREADY_VERIFIED", record: existing });
         }
+        if (existing.status === "UNKNOWN_OUTCOME") {
+          db.exec("COMMIT");
+          return Object.freeze({ outcome: "UNKNOWN_OUTCOME", record: existing });
+        }
         if (Number(existing.quarantined) === 1 || existing.status === "QUARANTINED") {
           db.exec("COMMIT");
           return Object.freeze({ outcome: "QUARANTINED", record: existing });
@@ -487,6 +491,21 @@ export async function dispatchAuthenticatedSisExchange({
         retrySchedule: [],
       });
     }
+    if (claim.outcome === "UNKNOWN_OUTCOME") {
+      if (managedStore) managedStore.close();
+      return Object.freeze({
+        delivered: false,
+        status: "UNKNOWN_OUTCOME",
+        quarantined: false,
+        httpStatus: claim.record.last_http_status,
+        attempts: claim.record.attempts,
+        canonicalDigest: validation.canonicalDigest,
+        responseDigest: claim.record.response_digest,
+        isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+        reason: "sis_transport_outcome_requires_reconciliation",
+        retrySchedule: [],
+      });
+    }
     if (claim.outcome === "QUARANTINED") {
       if (managedStore) managedStore.close();
       return Object.freeze({
@@ -668,50 +687,30 @@ export async function dispatchAuthenticatedSisExchange({
       });
     } catch (err) {
       const safeReason = err instanceof Error
-        ? err.message.replace(/Bearers+S+/gi, "Bearer [REDACTED]")
+        ? err.message.replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
         : "transport_error";
-      if (attempt >= maxAttempts) {
-        persistState({ status: "FAILED_EXHAUSTED", quarantined: false, httpStatus: null, lastError: safeReason, responseDigest: null, nextRetryAt: null });
-        if (managedStore) managedStore.close();
-        return Object.freeze({
-          delivered: false,
-          status: "FAILED_EXHAUSTED",
-          quarantined: false,
-          httpStatus: null,
-          attempts: attempt,
-          canonicalDigest: validation.canonicalDigest,
-          responseDigest: null,
-          isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
-          reason: safeReason,
-          retrySchedule,
-        });
-      }
-      const backoff = computeRetryBackoff({
-        attemptCount: attempt,
-        idempotencyKey: retryKey,
-        nowIso,
-      });
-      retrySchedule.push(backoff);
+      // The receiver may have committed before the connection failed. A transport
+      // exception is therefore ambiguous and must be reconciled, not blindly retried.
       persistState({
-        status: "RETRY_PENDING",
+        status: "UNKNOWN_OUTCOME",
         quarantined: false,
         httpStatus: null,
         lastError: safeReason,
         responseDigest: null,
-        nextRetryAt: backoff.next_retry_at,
+        nextRetryAt: null,
       });
       if (managedStore) managedStore.close();
       return Object.freeze({
         delivered: false,
-        status: "RETRY_PENDING",
+        status: "UNKNOWN_OUTCOME",
         quarantined: false,
         httpStatus: null,
         attempts: attempt,
-        nextRetryAt: backoff.next_retry_at,
         canonicalDigest: validation.canonicalDigest,
         responseDigest: null,
         isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
-        reason: safeReason,
+        reason: "sis_transport_outcome_requires_reconciliation",
+        diagnostic: safeReason,
         retrySchedule,
       });
     }
