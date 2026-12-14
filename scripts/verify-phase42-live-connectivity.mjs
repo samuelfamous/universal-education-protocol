@@ -71,6 +71,12 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
   }
 
   const hasConfiguredEndpoints = Boolean(oidcIssuerUrl && sisEndpointUrl);
+  const isLocalOrInjectedHarness = Boolean(
+    simulatedHarness ||
+    fetchImpl !== globalThis.fetch ||
+    Boolean(discoveryPayload) ||
+    Boolean(jwksPayload)
+  );
   let configuredIssuerClean = null;
   let configuredSisClean = null;
   const configReasons = [];
@@ -208,8 +214,15 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
   ) {
     reasons.push("sis_tenant_or_institution_mismatch");
   }
-  if (!sisExchangePayload.pseudonymousLearnerRef || !sisExchangePayload.canonicalRecordId) {
+  if (
+    !sisExchangePayload.recipientInstitutionId ||
+    !sisExchangePayload.pseudonymousLearnerRef ||
+    !sisExchangePayload.canonicalRecordId
+  ) {
     reasons.push("sis_payload_schema_nonconformant");
+  }
+  if (!sisAuthToken || typeof sisAuthToken !== "string" || !sisAuthToken.trim()) {
+    reasons.push("sis_authentication_missing");
   }
   if (sisExchangePayload.hasUnresolvedConflict === true) {
     reasons.push("sis_record_conflict_requires_human_review");
@@ -270,13 +283,13 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     }
   }
 
-  const verified = reasons.length === 0;
-  if (verified) {
+  const verified = reasons.length === 0 && !isLocalOrInjectedHarness;
+  if (reasons.length === 0) {
     if (expectedNonce) seenNonces.add(expectedNonce);
     if (idempotencyKey) seenIdempotencyKeys.add(idempotencyKey);
   }
 
-  const classification = simulatedHarness
+  const classification = isLocalOrInjectedHarness
     ? PHASE42_5_CONNECTION_MODES.SIMULATED_HARNESS
     : verified
       ? PHASE42_5_CONNECTION_MODES.VERIFIED_LIVE_CONNECTIVITY
@@ -291,7 +304,11 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     institutionId,
     institutionDomain,
     connectionClassification: classification,
-    evidenceLevel: verified ? "EXTERNAL_CONNECTIVITY_VERIFIED" : "EXTERNAL_CONNECTIVITY_FAILED",
+    evidenceLevel: isLocalOrInjectedHarness
+      ? "SIMULATED_HARNESS_EVIDENCE"
+      : verified
+        ? "EXTERNAL_CONNECTIVITY_VERIFIED"
+        : "EXTERNAL_CONNECTIVITY_FAILED",
     engineeringFoundationStatus: "ENGINEERING_FOUNDATION_VERIFIED",
     independentAcceptanceStatus: verified ? "LIVE_CONNECTIVITY_EVIDENCE_RECORDED" : "PENDING_INDEPENDENT_EVIDENCE",
     liveConnectivityStatus: classification,
@@ -307,7 +324,7 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     sis: {
       endpoint: configuredSisClean,
       ...sisResult,
-      authenticatedTransport: Boolean(sisAuthToken || true),
+      authenticatedTransport: Boolean(typeof sisAuthToken === "string" && sisAuthToken.trim()),
       payloadDigest: sha256Hex(canonicalJson(sisExchangePayload)),
     },
     resilience: {

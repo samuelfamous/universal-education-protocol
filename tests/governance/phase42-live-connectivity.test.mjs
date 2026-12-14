@@ -85,6 +85,7 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
     sisExchangePayload: {
       tenantId: "tenant-univ-01",
       issuerInstitutionId: "inst-univ-01",
+      recipientInstitutionId: "inst-univ-02",
       pseudonymousLearnerRef: "lrn-anon-001",
       canonicalRecordId: "rec-2026-001",
     },
@@ -106,8 +107,11 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
     nowMs,
   });
 
-  assert.equal(okResult.verified, true);
-  assert.equal(okResult.liveConnectivityStatus, PHASE42_5_CONNECTION_MODES.VERIFIED_LIVE_CONNECTIVITY);
+  assert.equal(okResult.verified, false);
+  assert.equal(okResult.liveConnectivityStatus, PHASE42_5_CONNECTION_MODES.SIMULATED_HARNESS);
+  assert.equal(okResult.oidc.verified, true);
+  assert.equal(okResult.sis.status, "VERIFIED");
+  assert.equal(okResult.sis.authenticatedTransport, true);
   assert.equal(okResult.resilience.boundedRetryBackoffVerified, true);
   assert.equal(JSON.stringify(okResult).includes("secret-sis-bearer-token"), false);
 
@@ -123,7 +127,8 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
     jwksPayload,
     identityMapping: { externalSub: "registrar-connector-01", canonicalActorId: "actor-registrar-01", tenantId: "tenant-univ-01", institutionId: "inst-univ-01", status: "ACTIVE" },
     sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
-    sisExchangePayload: { tenantId: "tenant-univ-01", issuerInstitutionId: "inst-univ-01", pseudonymousLearnerRef: "lrn-anon-001", canonicalRecordId: "rec-2026-001" },
+    sisAuthToken: "secret-sim-token",
+    sisExchangePayload: { tenantId: "tenant-univ-01", issuerInstitutionId: "inst-univ-01", recipientInstitutionId: "inst-univ-02", pseudonymousLearnerRef: "lrn-anon-001", canonicalRecordId: "rec-2026-001" },
     simulatedHarness: true,
     resilienceChecks: { providerOutageHandled: true, keyRotationVerified: true, expiredCredentialRejected: true, interruptedTransferRecovered: true, credentialIsolationVerified: true },
     fetchImpl: async () => ({ ok: true, status: 200, text: async () => "{}" }),
@@ -261,37 +266,59 @@ test("Phase 42.5.1 & 42.5.5 enforce OIDC discovery timeout, durable SQLite resta
       canonicalRecordId: "rec-2026-001",
     };
 
-    // Attempt 1 fails transiently (503) and persists RETRY_PENDING with attempt=1
+    // Attempt 1 fails transiently (503) with maxAttempts=3 -> persists RETRY_PENDING with nextRetryAt
     let calls = 0;
-    const failOnce = await dispatchAuthenticatedSisExchange({
+    const baseMs = Date.parse("2026-12-14T03:00:00.000Z");
+    const retryPending = await dispatchAuthenticatedSisExchange({
       sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
       sisAuthToken: "secret-sis-token",
       sisPayload,
       idempotencyKey: "idem-durable-001",
-      maxAttempts: 1,
+      maxAttempts: 3,
       dispatchDbPath: dbPath,
+      nowMs: baseMs,
       fetchImpl: async () => {
         calls += 1;
         return { ok: false, status: 503, text: async () => "busy" };
       },
     });
-    assert.equal(failOnce.status, "FAILED_EXHAUSTED");
-    assert.equal(failOnce.attempts, 1);
+    assert.equal(retryPending.status, "RETRY_PENDING");
+    assert.equal(retryPending.attempts, 1);
+    assert.ok(retryPending.nextRetryAt);
     assert.equal(calls, 1);
 
-    // After process/store restart, attempt 2 succeeds and persists VERIFIED
+    // Premature retry before nextRetryAt is blocked by schedule gate (RETRY_NOT_DUE)
+    const tooEarly = await dispatchAuthenticatedSisExchange({
+      sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
+      sisAuthToken: "secret-sis-token",
+      sisPayload,
+      idempotencyKey: "idem-durable-001",
+      maxAttempts: 3,
+      dispatchDbPath: dbPath,
+      nowMs: baseMs + 100,
+      fetchImpl: async () => {
+        calls += 1;
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+    });
+    assert.equal(tooEarly.status, "RETRY_NOT_DUE");
+    assert.equal(calls, 1);
+
+    // After backoff window elapses, attempt 2 succeeds and persists VERIFIED
     const recovered = await dispatchAuthenticatedSisExchange({
       sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
       sisAuthToken: "secret-sis-token",
       sisPayload,
       idempotencyKey: "idem-durable-001",
-      maxAttempts: 2,
+      maxAttempts: 3,
       dispatchDbPath: dbPath,
+      nowMs: Date.parse(retryPending.nextRetryAt) + 1000,
       fetchImpl: async () => {
         calls += 1;
         return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
       },
     });
+
     assert.equal(recovered.delivered, true);
     assert.equal(recovered.status, "VERIFIED");
     assert.equal(recovered.attempts, 2);

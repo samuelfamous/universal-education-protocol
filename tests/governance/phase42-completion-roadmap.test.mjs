@@ -63,9 +63,11 @@ test("Phase 42.5–42.7 enforces the 5-level evidence ladder, preserves 15 domai
         status: "ACTIVE",
       },
       sisEndpointUrl: "https://sis.partner-state.edu/api/v1/records/exchange",
+      sisAuthToken: "roadmap-test-sis-token",
       sisExchangePayload: {
         tenantId: "tenant-univ-01",
         issuerInstitutionId: "inst-univ-01",
+        recipientInstitutionId: "inst-univ-02",
         pseudonymousLearnerRef: "lrn-anon-9001",
         canonicalRecordId: "rec-2026-9001",
       },
@@ -84,8 +86,11 @@ test("Phase 42.5–42.7 enforces the 5-level evidence ladder, preserves 15 domai
       }),
       nowMs,
     });
-    assert.equal(verifiedConn.verified, true);
-    assert.equal(verifiedConn.evidenceLevel, "EXTERNAL_CONNECTIVITY_VERIFIED");
+    assert.equal(verifiedConn.verified, false);
+    assert.equal(verifiedConn.connectionClassification, "SIMULATED_HARNESS");
+    assert.equal(verifiedConn.evidenceLevel, "SIMULATED_HARNESS_EVIDENCE");
+    assert.equal(verifiedConn.oidc.verified, true);
+    assert.equal(verifiedConn.sis.status, "VERIFIED");
 
     // Stage 42.6: Operational resilience & low-data acceptance
     const opResilience = evaluatePhase42OperationalResilience({
@@ -250,13 +255,70 @@ test("Phase 42.5–42.7 enforces the 5-level evidence ladder, preserves 15 domai
     assert.equal(heldAcceptance.evidenceLadder.independentlyAccepted, false);
     assert.equal(heldAcceptance.independentAcceptanceStatus, "PENDING_INDEPENDENT_EVIDENCE");
 
-    // Promote to GO_CONTROLLED_PILOT when all 5 evidence levels pass
-    const finalAcceptance = await evaluatePhase42Acceptance({
+    // Simulated/mocked connectivity evidence must NOT promote to GO_CONTROLLED_PILOT
+    const blockedBySimConnectivity = await evaluatePhase42Acceptance({
       tenantId: "tenant-univ-01",
       institutionId: "inst-univ-01",
       engineeringVerified: true,
       deploymentVerified: true,
       liveConnectivityRecord: verifiedConn,
+      operationalResilienceRecord: opResilience,
+      handoffPacketDir: packetDir,
+      handoffVerifyOptions: { trustedAuthority },
+      reviewPackage: {
+        architectureAndSecurityDocs: true,
+        deploymentInstructions: true,
+        protocolConformanceEvidence: true,
+        dataGovernanceAndPrivacyDocs: true,
+        operationalAndSafeguardingProcedures: true,
+      },
+      workflowAcceptance: {
+        verifiedDomainCount: 15,
+        verifiedCapabilityAreaCount: 12,
+        crossDomainWorkflowsVerified: true,
+      },
+      securityAndGovernanceAcceptance: {
+        independentAuthorizationReviewed: true,
+        tenantAndInstitutionIsolated: true,
+        privacyAndDataOwnershipVerified: true,
+        auditAndEvidenceIntegrityVerified: true,
+        childSafeguardingVerified: true,
+        failureAndRecoveryVerified: true,
+      },
+      offlineAndLowDataAcceptance: {
+        realDevicesVerified: true,
+        realNetworkConstraintsVerified: true,
+        disconnectedWorkflowsVerified: true,
+        simulatedEvidenceExcluded: true,
+      },
+      readinessDecision: {
+        acceptedScope: "Controlled single-campus pilot across 15 domains",
+        operationalOwner: "Partner State University IT & Registrar",
+        limitationsAndConditions: ["Dual-human review required for safeguarding holds"],
+        residualRisks: ["Limited to initial 250-learner cohort"],
+      },
+      nowMs,
+    });
+    assert.equal(blockedBySimConnectivity.evidenceLadder.externalConnectivityVerified, false);
+    assert.notEqual(blockedBySimConnectivity.decision, "GO_CONTROLLED_PILOT");
+
+    // Promote to GO_CONTROLLED_PILOT when genuine external connectivity + all 5 evidence levels pass
+    const genuineLiveConnectivity = {
+      ...verifiedConn,
+      verified: true,
+      liveConnectivityStatus: "VERIFIED_LIVE_CONNECTIVITY",
+      connectionClassification: "VERIFIED_LIVE_CONNECTIVITY",
+      evidenceLevel: "EXTERNAL_CONNECTIVITY_VERIFIED",
+      simulatedHarness: false,
+      oidc: { ...verifiedConn.oidc, verified: true, mode: "LIVE_EXTERNAL" },
+      sis: { ...verifiedConn.sis, verified: true, authenticatedTransport: true, status: "VERIFIED" },
+    };
+    const finalAcceptance = await evaluatePhase42Acceptance({
+      tenantId: "tenant-univ-01",
+      institutionId: "inst-univ-01",
+      engineeringVerified: true,
+      deploymentVerified: true,
+      liveConnectivityRecord: genuineLiveConnectivity,
       operationalResilienceRecord: opResilience,
       handoffPacketDir: packetDir,
       handoffVerifyOptions: { trustedAuthority },

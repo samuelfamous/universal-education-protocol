@@ -210,6 +210,8 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
       status TEXT NOT NULL,
       quarantined INTEGER NOT NULL DEFAULT 0,
       attempts INTEGER NOT NULL DEFAULT 0,
+      lease_owner TEXT,
+      lease_expires_at TEXT,
       last_http_status INTEGER,
       last_error TEXT,
       response_digest TEXT,
@@ -222,37 +224,138 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
     return db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey) ?? null;
   }
 
-  function upsertAttemptRecord(record) {
-    db.prepare(`
-      INSERT INTO sis_dispatch_attempts (
-        idempotency_key, tenant_id, institution_id, canonical_digest,
-        status, quarantined, attempts, last_http_status, last_error,
-        response_digest, next_retry_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(idempotency_key) DO UPDATE SET
-        canonical_digest = excluded.canonical_digest,
-        status = excluded.status,
-        quarantined = excluded.quarantined,
-        attempts = excluded.attempts,
-        last_http_status = excluded.last_http_status,
-        last_error = excluded.last_error,
-        response_digest = excluded.response_digest,
-        next_retry_at = excluded.next_retry_at,
-        updated_at = excluded.updated_at
-    `).run(
-      record.idempotencyKey,
-      record.tenantId,
-      record.institutionId,
-      record.canonicalDigest,
-      record.status,
-      record.quarantined ? 1 : 0,
-      record.attempts,
-      record.lastHttpStatus ?? null,
-      record.lastError ?? null,
-      record.responseDigest ?? null,
-      record.nextRetryAt ?? null,
-      record.updatedAt
-    );
+  function claimDispatchAttempt({
+    idempotencyKey,
+    tenantId,
+    institutionId,
+    canonicalDigest,
+    leaseOwner,
+    leaseExpiresAt,
+    nowIso,
+  }) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey) ?? null;
+      if (existing) {
+        if (
+          existing.tenant_id !== tenantId ||
+          existing.institution_id !== institutionId ||
+          existing.canonical_digest !== canonicalDigest
+        ) {
+          throw new Error("SIS idempotency key reused with mismatched scope or payload digest");
+        }
+        if (existing.status === "VERIFIED") {
+          db.exec("COMMIT");
+          return Object.freeze({ outcome: "ALREADY_VERIFIED", record: existing });
+        }
+        if (Number(existing.quarantined) === 1 || existing.status === "QUARANTINED") {
+          db.exec("COMMIT");
+          return Object.freeze({ outcome: "QUARANTINED", record: existing });
+        }
+        if (existing.next_retry_at && Date.parse(existing.next_retry_at) > Date.parse(nowIso)) {
+          db.exec("COMMIT");
+          return Object.freeze({ outcome: "RETRY_NOT_DUE", record: existing });
+        }
+        if (
+          existing.lease_owner &&
+          existing.lease_owner !== leaseOwner &&
+          existing.lease_expires_at &&
+          Date.parse(existing.lease_expires_at) > Date.parse(nowIso)
+        ) {
+          db.exec("COMMIT");
+          return Object.freeze({ outcome: "LEASE_HELD", record: existing });
+        }
+        db.prepare(`
+          UPDATE sis_dispatch_attempts
+          SET status = ?, lease_owner = ?, lease_expires_at = ?, updated_at = ?
+          WHERE idempotency_key = ?
+        `).run("IN_FLIGHT", leaseOwner, leaseExpiresAt, nowIso, idempotencyKey);
+        const claimed = db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey);
+        db.exec("COMMIT");
+        return Object.freeze({ outcome: "CLAIMED", record: claimed });
+      }
+
+      db.prepare(`
+        INSERT INTO sis_dispatch_attempts (
+          idempotency_key, tenant_id, institution_id, canonical_digest,
+          status, quarantined, attempts, lease_owner, lease_expires_at,
+          last_http_status, last_error, response_digest, next_retry_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NULL, NULL, NULL, ?)
+      `).run(
+        idempotencyKey,
+        tenantId,
+        institutionId,
+        canonicalDigest,
+        "IN_FLIGHT",
+        leaseOwner,
+        leaseExpiresAt,
+        nowIso
+      );
+      const inserted = db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey);
+      db.exec("COMMIT");
+      return Object.freeze({ outcome: "CLAIMED", record: inserted });
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {}
+      throw err;
+    }
+  }
+
+  function finalizeDispatchAttempt({
+    idempotencyKey,
+    leaseOwner,
+    status,
+    quarantined,
+    attempts,
+    lastHttpStatus,
+    lastError,
+    responseDigest,
+    nextRetryAt,
+    updatedAt,
+  }) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey);
+      if (!existing) {
+        throw new Error("Cannot finalize missing SIS dispatch attempt record");
+      }
+      if (leaseOwner && existing.lease_owner && existing.lease_owner !== leaseOwner) {
+        throw new Error("Cannot finalize SIS dispatch attempt owned by another lease");
+      }
+      db.prepare(`
+        UPDATE sis_dispatch_attempts
+        SET status = ?,
+            quarantined = ?,
+            attempts = ?,
+            lease_owner = NULL,
+            lease_expires_at = NULL,
+            last_http_status = ?,
+            last_error = ?,
+            response_digest = ?,
+            next_retry_at = ?,
+            updated_at = ?
+        WHERE idempotency_key = ?
+      `).run(
+        status,
+        quarantined ? 1 : 0,
+        attempts,
+        lastHttpStatus ?? null,
+        lastError ?? null,
+        responseDigest ?? null,
+        nextRetryAt ?? null,
+        updatedAt,
+        idempotencyKey
+      );
+      const updated = db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey);
+      db.exec("COMMIT");
+      return updated;
+    } catch (err) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {}
+      throw err;
+    }
   }
 
   function close() {
@@ -261,7 +364,12 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
     }
   }
 
-  return Object.freeze({ getAttemptRecord, upsertAttemptRecord, close });
+  return Object.freeze({
+    getAttemptRecord,
+    claimDispatchAttempt,
+    finalizeDispatchAttempt,
+    close,
+  });
 }
 
 export async function dispatchAuthenticatedSisExchange({
@@ -274,13 +382,18 @@ export async function dispatchAuthenticatedSisExchange({
   fetchImpl = globalThis.fetch,
   maxAttempts = 3,
   timeoutMs = 10000,
+  leaseTtlMs = 30000,
   allowLocalHarness = false,
   dispatchDbPath = null,
   dispatchStore = null,
+  leaseOwner = "sis-dispatcher-" + crypto.randomUUID(),
   nowMs = Date.now(),
 } = {}) {
   if (typeof sisEndpointUrl !== "string" || !sisEndpointUrl.trim()) {
     throw new Error("sisEndpointUrl is required for authenticated SIS exchange");
+  }
+  if (typeof sisAuthToken !== "string" || !sisAuthToken.trim()) {
+    throw new Error("sisAuthToken is required for authenticated SIS exchange");
   }
   const endpointCheck = classifyIssuerEndpoint(sisEndpointUrl, { allowLocalHarness });
   if (!endpointCheck.valid) {
@@ -289,93 +402,128 @@ export async function dispatchAuthenticatedSisExchange({
   if (typeof fetchImpl !== "function") {
     throw new Error("fetchImpl is required for authenticated SIS exchange");
   }
-
-  const normalizedPayload = {
-    ...sisPayload,
-    tenantId: sisPayload?.tenantId ?? tenantId,
-    issuerInstitutionId: sisPayload?.issuerInstitutionId ?? institutionId,
-    recipientInstitutionId: sisPayload?.recipientInstitutionId ?? "recipient-institution",
-    pseudonymousLearnerRef: sisPayload?.pseudonymousLearnerRef ?? "lrn-pseudonymous-001",
-    canonicalRecordId: sisPayload?.canonicalRecordId ?? "rec-canonical-001",
-  };
-  const validation = validateInstitutionalSisRecordPayload(normalizedPayload);
-  if (tenantId && normalizedPayload.tenantId !== tenantId) {
+  if (!sisPayload || typeof sisPayload !== "object") {
+    throw new Error("sisPayload is required for authenticated SIS exchange");
+  }
+  if (tenantId && sisPayload.tenantId && sisPayload.tenantId !== tenantId) {
     throw new Error("SIS exchange tenant mismatch");
   }
-  if (institutionId && normalizedPayload.issuerInstitutionId !== institutionId) {
+  if (institutionId && sisPayload.issuerInstitutionId && sisPayload.issuerInstitutionId !== institutionId) {
     throw new Error("SIS exchange issuer institution mismatch");
   }
 
-  const headers = {
-    "content-type": "application/json",
-    "x-omnied-tenant-id": normalizedPayload.tenantId,
-    "x-omnied-institution-id": normalizedPayload.issuerInstitutionId,
-    "x-omnied-record-digest": validation.canonicalDigest,
+  const resolvedPayload = {
+    ...sisPayload,
+    tenantId: sisPayload.tenantId ?? tenantId,
+    issuerInstitutionId: sisPayload.issuerInstitutionId ?? institutionId,
   };
-  if (typeof idempotencyKey === "string" && idempotencyKey.trim()) {
-    headers["idempotency-key"] = idempotencyKey.trim();
-  }
-  if (typeof sisAuthToken === "string" && sisAuthToken.trim()) {
-    headers["authorization"] = "Bearer " + sisAuthToken.trim();
-  }
+  const validation = validateInstitutionalSisRecordPayload(resolvedPayload);
 
-  const retryKey = idempotencyKey && idempotencyKey.trim()
-    ? idempotencyKey.trim()
-    : validation.canonicalDigest;
   const managedStore = !dispatchStore && dispatchDbPath ? createDurableSisDispatchStore({ dbPath: dispatchDbPath }) : null;
   const activeStore = dispatchStore ?? managedStore;
   const effectiveIdempotencyKey = typeof idempotencyKey === "string" && idempotencyKey.trim()
     ? idempotencyKey.trim()
     : null;
-  const priorRecord = activeStore && effectiveIdempotencyKey
-    ? activeStore.getAttemptRecord(effectiveIdempotencyKey)
-    : null;
+  const nowIso = new Date(nowMs).toISOString();
+  const leaseExpiresAt = new Date(nowMs + Math.max(1000, leaseTtlMs)).toISOString();
 
-  if (priorRecord && priorRecord.canonical_digest !== validation.canonicalDigest) {
-    if (managedStore) managedStore.close();
-    throw new Error("SIS idempotency key reused with different canonical payload digest");
-  }
-  if (priorRecord && priorRecord.status === "VERIFIED") {
-    if (managedStore) managedStore.close();
-    return Object.freeze({
-      delivered: true,
-      status: "VERIFIED",
-      quarantined: false,
-      deduplicated: true,
-      httpStatus: priorRecord.last_http_status,
-      attempts: priorRecord.attempts,
+  let priorRecord = null;
+  if (activeStore && effectiveIdempotencyKey) {
+    const claim = activeStore.claimDispatchAttempt({
+      idempotencyKey: effectiveIdempotencyKey,
+      tenantId: resolvedPayload.tenantId,
+      institutionId: resolvedPayload.issuerInstitutionId,
       canonicalDigest: validation.canonicalDigest,
-      responseDigest: priorRecord.response_digest,
-      isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
-      retrySchedule: [],
+      leaseOwner,
+      leaseExpiresAt,
+      nowIso,
     });
-  }
-  if (priorRecord && priorRecord.quarantined === 1) {
-    if (managedStore) managedStore.close();
-    return Object.freeze({
-      delivered: false,
-      status: "QUARANTINED",
-      quarantined: true,
-      deduplicated: true,
-      httpStatus: priorRecord.last_http_status,
-      attempts: priorRecord.attempts,
-      canonicalDigest: validation.canonicalDigest,
-      responseDigest: priorRecord.response_digest,
-      isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
-      reason: priorRecord.last_error || "non_retryable_sis_response_quarantined",
-      retrySchedule: [],
-    });
+    if (claim.outcome === "ALREADY_VERIFIED") {
+      if (managedStore) managedStore.close();
+      return Object.freeze({
+        delivered: true,
+        status: "VERIFIED",
+        quarantined: false,
+        deduplicated: true,
+        httpStatus: claim.record.last_http_status,
+        attempts: claim.record.attempts,
+        canonicalDigest: validation.canonicalDigest,
+        responseDigest: claim.record.response_digest,
+        isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+        retrySchedule: [],
+      });
+    }
+    if (claim.outcome === "QUARANTINED") {
+      if (managedStore) managedStore.close();
+      return Object.freeze({
+        delivered: false,
+        status: "QUARANTINED",
+        quarantined: true,
+        deduplicated: true,
+        httpStatus: claim.record.last_http_status,
+        attempts: claim.record.attempts,
+        canonicalDigest: validation.canonicalDigest,
+        responseDigest: claim.record.response_digest,
+        isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+        reason: claim.record.last_error || "non_retryable_sis_response_quarantined",
+        retrySchedule: [],
+      });
+    }
+    if (claim.outcome === "RETRY_NOT_DUE") {
+      if (managedStore) managedStore.close();
+      return Object.freeze({
+        delivered: false,
+        status: "RETRY_NOT_DUE",
+        quarantined: false,
+        httpStatus: claim.record.last_http_status,
+        attempts: claim.record.attempts,
+        nextRetryAt: claim.record.next_retry_at,
+        canonicalDigest: validation.canonicalDigest,
+        responseDigest: claim.record.response_digest,
+        isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+        reason: "sis_retry_scheduled_for_later_backoff",
+        retrySchedule: [],
+      });
+    }
+    if (claim.outcome === "LEASE_HELD") {
+      if (managedStore) managedStore.close();
+      return Object.freeze({
+        delivered: false,
+        status: "LEASE_IN_PROGRESS",
+        quarantined: false,
+        httpStatus: claim.record.last_http_status,
+        attempts: claim.record.attempts,
+        leaseExpiresAt: claim.record.lease_expires_at,
+        canonicalDigest: validation.canonicalDigest,
+        responseDigest: claim.record.response_digest,
+        isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+        reason: "sis_dispatch_lease_held_by_active_worker",
+        retrySchedule: [],
+      });
+    }
+    priorRecord = claim.record;
   }
 
+  const headers = {
+    "content-type": "application/json",
+    "x-omnied-tenant-id": resolvedPayload.tenantId,
+    "x-omnied-institution-id": resolvedPayload.issuerInstitutionId,
+    "x-omnied-record-digest": validation.canonicalDigest,
+    "authorization": "Bearer " + sisAuthToken.trim(),
+  };
+  if (effectiveIdempotencyKey) {
+    headers["idempotency-key"] = effectiveIdempotencyKey;
+  }
+
+  const retryKey = effectiveIdempotencyKey ?? validation.canonicalDigest;
   const retrySchedule = [];
   let attempt = priorRecord ? Number(priorRecord.attempts) : 0;
+
   const persistState = ({ status, quarantined, httpStatus, lastError, responseDigest, nextRetryAt }) => {
     if (!activeStore || !effectiveIdempotencyKey) return;
-    activeStore.upsertAttemptRecord({
+    activeStore.finalizeDispatchAttempt({
       idempotencyKey: effectiveIdempotencyKey,
-      tenantId: normalizedPayload.tenantId,
-      institutionId: normalizedPayload.issuerInstitutionId,
-      canonicalDigest: validation.canonicalDigest,
+      leaseOwner,
       status,
       quarantined,
       attempts: attempt,
@@ -383,7 +531,7 @@ export async function dispatchAuthenticatedSisExchange({
       lastError: lastError ?? null,
       responseDigest: responseDigest ?? null,
       nextRetryAt: nextRetryAt ?? null,
-      updatedAt: new Date(nowMs).toISOString(),
+      updatedAt: nowIso,
     });
   };
 
@@ -394,7 +542,7 @@ export async function dispatchAuthenticatedSisExchange({
       const res = await fetchImpl(sisEndpointUrl, {
         method: "POST",
         headers,
-        body: JSON.stringify(normalizedPayload),
+        body: JSON.stringify(resolvedPayload),
         ...(signal ? { signal } : {}),
       });
       const bodyText = typeof res?.text === "function"
@@ -442,12 +590,35 @@ export async function dispatchAuthenticatedSisExchange({
       const backoff = computeRetryBackoff({
         attemptCount: attempt,
         idempotencyKey: retryKey,
-        nowIso: new Date(nowMs).toISOString(),
+        nowIso,
       });
       retrySchedule.push(backoff);
-      persistState({ status: "RETRY_PENDING", quarantined: false, httpStatus, lastError: "transient_sis_http_" + httpStatus, responseDigest, nextRetryAt: backoff.next_retry_at });
+      persistState({
+        status: "RETRY_PENDING",
+        quarantined: false,
+        httpStatus,
+        lastError: "transient_sis_http_" + httpStatus,
+        responseDigest,
+        nextRetryAt: backoff.next_retry_at,
+      });
+      if (managedStore) managedStore.close();
+      return Object.freeze({
+        delivered: false,
+        status: "RETRY_PENDING",
+        quarantined: false,
+        httpStatus,
+        attempts: attempt,
+        nextRetryAt: backoff.next_retry_at,
+        canonicalDigest: validation.canonicalDigest,
+        responseDigest,
+        isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+        reason: "transient_sis_http_" + httpStatus,
+        retrySchedule,
+      });
     } catch (err) {
-      const safeReason = err instanceof Error ? err.message.replace(/Bearers+[^s]+/gi, "Bearer [REDACTED]") : "transport_error";
+      const safeReason = err instanceof Error
+        ? err.message.replace(/Bearers+S+/gi, "Bearer [REDACTED]")
+        : "transport_error";
       if (attempt >= maxAttempts) {
         persistState({ status: "FAILED_EXHAUSTED", quarantined: false, httpStatus: null, lastError: safeReason, responseDigest: null, nextRetryAt: null });
         if (managedStore) managedStore.close();
@@ -467,10 +638,31 @@ export async function dispatchAuthenticatedSisExchange({
       const backoff = computeRetryBackoff({
         attemptCount: attempt,
         idempotencyKey: retryKey,
-        nowIso: new Date(nowMs).toISOString(),
+        nowIso,
       });
       retrySchedule.push(backoff);
-      persistState({ status: "RETRY_PENDING", quarantined: false, httpStatus: null, lastError: safeReason, responseDigest: null, nextRetryAt: backoff.next_retry_at });
+      persistState({
+        status: "RETRY_PENDING",
+        quarantined: false,
+        httpStatus: null,
+        lastError: safeReason,
+        responseDigest: null,
+        nextRetryAt: backoff.next_retry_at,
+      });
+      if (managedStore) managedStore.close();
+      return Object.freeze({
+        delivered: false,
+        status: "RETRY_PENDING",
+        quarantined: false,
+        httpStatus: null,
+        attempts: attempt,
+        nextRetryAt: backoff.next_retry_at,
+        canonicalDigest: validation.canonicalDigest,
+        responseDigest: null,
+        isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+        reason: safeReason,
+        retrySchedule,
+      });
     }
   }
   if (managedStore) managedStore.close();
