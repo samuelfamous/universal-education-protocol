@@ -194,3 +194,22 @@ export {
   createUniversalOfflineRuntime
 } from "./universal-offline-runtime.mjs";
 export { createOfflineHttpSyncAdapter } from "./offline-http-sync-adapter.mjs";
+
+export {
+  REAL_DEVICE_EVIDENCE_SCHEMA_VERSION,
+  DEVICE_EVIDENCE_CLASSIFICATIONS,
+  SUPPORTED_REAL_DEVICE_PLATFORMS,
+  computeAttestationDigest,
+  issueDeviceAttestationChallenge,
+  createRealDeviceEvidenceRecord,
+  createRealDeviceEvidenceVerifier,
+} from "./real-device-evidence-protocol.mjs";
+export {
+  macosSecureEnclaveEvidenceAdapter,
+  linuxTpmEvidenceAdapter,
+  androidKeystoreEvidenceAdapter,
+  getRealDeviceAdapter,
+} from "./real-device-adapters.mjs";
+export {
+  runWave42Point3DeviceValidation,
+} from "./real-device-validation-runner.mjs";
