@@ -232,9 +232,14 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
     leaseOwner,
     leaseExpiresAt,
     nowIso,
+    maxAttempts = 3,
   }) {
     db.exec("BEGIN IMMEDIATE");
     try {
+      const nowMs = Date.parse(nowIso);
+      if (!Number.isFinite(nowMs)) {
+        throw new Error("Invalid nowIso timestamp for SIS dispatch lease claim");
+      }
       const existing = db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey) ?? null;
       if (existing) {
         if (
@@ -252,7 +257,7 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
           db.exec("COMMIT");
           return Object.freeze({ outcome: "QUARANTINED", record: existing });
         }
-        if (existing.next_retry_at && Date.parse(existing.next_retry_at) > Date.parse(nowIso)) {
+        if (existing.next_retry_at && Date.parse(existing.next_retry_at) > nowMs) {
           db.exec("COMMIT");
           return Object.freeze({ outcome: "RETRY_NOT_DUE", record: existing });
         }
@@ -260,19 +265,30 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
           existing.lease_owner &&
           existing.lease_owner !== leaseOwner &&
           existing.lease_expires_at &&
-          Date.parse(existing.lease_expires_at) > Date.parse(nowIso)
+          Date.parse(existing.lease_expires_at) > nowMs
         ) {
           db.exec("COMMIT");
           return Object.freeze({ outcome: "LEASE_HELD", record: existing });
         }
+        const priorAttempts = Number(existing.attempts ?? 0);
+        if (priorAttempts >= maxAttempts) {
+          db.exec("COMMIT");
+          return Object.freeze({ outcome: "RETRY_EXHAUSTED", record: existing });
+        }
+        const reservedAttempts = priorAttempts + 1;
         db.prepare(`
           UPDATE sis_dispatch_attempts
-          SET status = ?, lease_owner = ?, lease_expires_at = ?, updated_at = ?
+          SET status = ?, attempts = ?, lease_owner = ?, lease_expires_at = ?, updated_at = ?
           WHERE idempotency_key = ?
-        `).run("IN_FLIGHT", leaseOwner, leaseExpiresAt, nowIso, idempotencyKey);
+        `).run("IN_FLIGHT", reservedAttempts, leaseOwner, leaseExpiresAt, nowIso, idempotencyKey);
         const claimed = db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey);
         db.exec("COMMIT");
         return Object.freeze({ outcome: "CLAIMED", record: claimed });
+      }
+
+      if (maxAttempts < 1) {
+        db.exec("COMMIT");
+        return Object.freeze({ outcome: "RETRY_EXHAUSTED", record: null });
       }
 
       db.prepare(`
@@ -280,7 +296,7 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
           idempotency_key, tenant_id, institution_id, canonical_digest,
           status, quarantined, attempts, lease_owner, lease_expires_at,
           last_http_status, last_error, response_digest, next_retry_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NULL, NULL, NULL, ?)
+        ) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, NULL, NULL, NULL, NULL, ?)
       `).run(
         idempotencyKey,
         tenantId,
@@ -320,10 +336,21 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
       if (!existing) {
         throw new Error("Cannot finalize missing SIS dispatch attempt record");
       }
-      if (leaseOwner && existing.lease_owner && existing.lease_owner !== leaseOwner) {
+      if (existing.status !== "IN_FLIGHT") {
+        throw new Error("Cannot finalize SIS dispatch attempt not in IN_FLIGHT state");
+      }
+      if (!leaseOwner || existing.lease_owner !== leaseOwner) {
         throw new Error("Cannot finalize SIS dispatch attempt owned by another lease");
       }
-      db.prepare(`
+      const finalizedAtMs = Date.parse(updatedAt);
+      const leaseExpiryMs = existing.lease_expires_at ? Date.parse(existing.lease_expires_at) : NaN;
+      if (!Number.isFinite(finalizedAtMs) || !Number.isFinite(leaseExpiryMs) || leaseExpiryMs <= finalizedAtMs) {
+        throw new Error("Cannot finalize SIS dispatch attempt after lease expiry");
+      }
+      const effectiveAttempts = typeof attempts === "number" && Number.isFinite(attempts)
+        ? Math.max(Number(existing.attempts ?? 0), attempts)
+        : Number(existing.attempts ?? 0);
+      const info = db.prepare(`
         UPDATE sis_dispatch_attempts
         SET status = ?,
             quarantined = ?,
@@ -336,17 +363,23 @@ export function createDurableSisDispatchStore({ dbPath, database: existingDb } =
             next_retry_at = ?,
             updated_at = ?
         WHERE idempotency_key = ?
+          AND status = 'IN_FLIGHT'
+          AND lease_owner = ?
       `).run(
         status,
         quarantined ? 1 : 0,
-        attempts,
+        effectiveAttempts,
         lastHttpStatus ?? null,
         lastError ?? null,
         responseDigest ?? null,
         nextRetryAt ?? null,
         updatedAt,
-        idempotencyKey
+        idempotencyKey,
+        leaseOwner
       );
+      if (info.changes !== 1) {
+        throw new Error("Conditional SIS lease finalization conflicted with concurrent transition");
+      }
       const updated = db.prepare("SELECT * FROM sis_dispatch_attempts WHERE idempotency_key = ?").get(idempotencyKey);
       db.exec("COMMIT");
       return updated;
@@ -437,6 +470,7 @@ export async function dispatchAuthenticatedSisExchange({
       leaseOwner,
       leaseExpiresAt,
       nowIso,
+      maxAttempts,
     });
     if (claim.outcome === "ALREADY_VERIFIED") {
       if (managedStore) managedStore.close();
@@ -501,6 +535,21 @@ export async function dispatchAuthenticatedSisExchange({
         retrySchedule: [],
       });
     }
+    if (claim.outcome === "RETRY_EXHAUSTED") {
+      if (managedStore) managedStore.close();
+      return Object.freeze({
+        delivered: false,
+        status: "FAILED_EXHAUSTED",
+        quarantined: false,
+        httpStatus: claim.record?.last_http_status ?? null,
+        attempts: claim.record?.attempts ?? maxAttempts,
+        canonicalDigest: validation.canonicalDigest,
+        responseDigest: claim.record?.response_digest ?? null,
+        isSimulatedOrLocal: endpointCheck.isSimulatedOrLocal,
+        reason: "sis_retry_budget_exhausted",
+        retrySchedule: [],
+      });
+    }
     priorRecord = claim.record;
   }
 
@@ -517,7 +566,7 @@ export async function dispatchAuthenticatedSisExchange({
 
   const retryKey = effectiveIdempotencyKey ?? validation.canonicalDigest;
   const retrySchedule = [];
-  let attempt = priorRecord ? Number(priorRecord.attempts) : 0;
+  let attempt = priorRecord ? Math.max(1, Number(priorRecord.attempts)) : 0;
 
   const persistState = ({ status, quarantined, httpStatus, lastError, responseDigest, nextRetryAt }) => {
     if (!activeStore || !effectiveIdempotencyKey) return;
@@ -535,8 +584,10 @@ export async function dispatchAuthenticatedSisExchange({
     });
   };
 
-  while (attempt < maxAttempts) {
-    attempt += 1;
+  while (attempt <= maxAttempts) {
+    if (attempt === 0) {
+      attempt = 1;
+    }
     const signal = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(timeoutMs) : undefined;
     try {
       const res = await fetchImpl(sisEndpointUrl, {

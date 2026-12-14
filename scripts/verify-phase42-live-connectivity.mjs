@@ -7,6 +7,70 @@ import { computeRetryBackoff } from "../src/offline/synchronization-conflict-ass
 const SENSITIVE_KEY_PATTERN = /(secret|token|password|credential|authorization|private_?key|api_?key)/i;
 const SENSITIVE_QUERY_PATTERN = /(secret|token|password|credential|api_?key|client_secret)/i;
 
+function verifyInstitutionalAttestationSignature(attestation, nowMs) {
+  if (!attestation || typeof attestation !== "object") {
+    return { valid: false, reason: "institutional_attestation_missing" };
+  }
+  const {
+    signature,
+    signerPublicKeyPem,
+    keyId,
+    signedAt,
+    expiresAt,
+    tenantId,
+    institutionId,
+    canonicalRecordId,
+    idempotencyKey,
+    ...unsignedPayload
+  } = attestation;
+  if (typeof signature !== "string" || !signature.trim()) {
+    return { valid: false, reason: "institutional_attestation_unsigned" };
+  }
+  if (typeof signerPublicKeyPem !== "string" || !signerPublicKeyPem.includes("BEGIN PUBLIC KEY")) {
+    return { valid: false, reason: "institutional_attestation_missing_signer_key" };
+  }
+  const signedMs = typeof signedAt === "string" ? Date.parse(signedAt) : NaN;
+  const expiresMs = typeof expiresAt === "string" ? Date.parse(expiresAt) : NaN;
+  if (!Number.isFinite(signedMs) || signedMs > nowMs + 60_000) {
+    return { valid: false, reason: "institutional_attestation_invalid_signed_at" };
+  }
+  if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+    return { valid: false, reason: "institutional_attestation_expired" };
+  }
+  const digest = sha256Hex(canonicalJson({
+    keyId: keyId ?? null,
+    signedAt,
+    expiresAt,
+    tenantId,
+    institutionId,
+    canonicalRecordId: canonicalRecordId ?? null,
+    idempotencyKey: idempotencyKey ?? null,
+    ...unsignedPayload,
+  }));
+  try {
+    const ok = crypto.verify(
+      null,
+      Buffer.from(digest, "utf8"),
+      signerPublicKeyPem,
+      Buffer.from(signature, "base64")
+    );
+    return ok ? { valid: true } : { valid: false, reason: "institutional_attestation_signature_invalid" };
+  } catch {
+    return { valid: false, reason: "institutional_attestation_signature_malformed" };
+  }
+}
+
+function hasVerifiedResilienceProof(entry) {
+  if (!entry || typeof entry !== "object") return false;
+  return (
+    entry.verified === true &&
+    typeof entry.method === "string" && entry.method.trim().length > 0 &&
+    typeof entry.artifactRef === "string" && entry.artifactRef.trim().length > 0 &&
+    typeof entry.evidenceDigest === "string" && /^[a-f0-9]{64}$/i.test(entry.evidenceDigest.trim()) &&
+    typeof entry.verifiedAt === "string" && Number.isFinite(Date.parse(entry.verifiedAt))
+  );
+}
+
 export const PHASE42_5_CONNECTION_MODES = Object.freeze({
   SIMULATED_HARNESS: "SIMULATED_HARNESS",
   CONFIGURED_PENDING_EXTERNAL_EVIDENCE: "CONFIGURED_PENDING_EXTERNAL_EVIDENCE",
@@ -58,6 +122,7 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     sisAuthToken,
     sisExchangePayload,
     idempotencyKey,
+    institutionalAttestation = null,
     seenIdempotencyKeys = new Set(),
     seenNonces = new Set(),
     resilienceChecks = {},
@@ -279,8 +344,26 @@ export async function runPhase42LiveConnectivityCheck(input = {}) {
     "credentialIsolationVerified",
   ];
   for (const key of requiredResilience) {
-    if (resilienceChecks[key] !== true) {
-      reasons.push(`resilience_or_security_check_failed:${key}`);
+    if (!hasVerifiedResilienceProof(resilienceChecks[key])) {
+      reasons.push(`resilience_or_security_evidence_unverified:${key}`);
+    }
+  }
+
+  const attestationCheck = verifyInstitutionalAttestationSignature(institutionalAttestation, nowMs);
+  if (!attestationCheck.valid) {
+    reasons.push(attestationCheck.reason);
+  } else {
+    if (institutionalAttestation.tenantId !== tenantId || institutionalAttestation.institutionId !== institutionId) {
+      reasons.push("institutional_attestation_scope_mismatch");
+    }
+    if (
+      sisExchangePayload?.canonicalRecordId &&
+      institutionalAttestation.canonicalRecordId !== sisExchangePayload.canonicalRecordId
+    ) {
+      reasons.push("institutional_attestation_record_mismatch");
+    }
+    if (idempotencyKey && institutionalAttestation.idempotencyKey !== idempotencyKey) {
+      reasons.push("institutional_attestation_idempotency_mismatch");
     }
   }
 

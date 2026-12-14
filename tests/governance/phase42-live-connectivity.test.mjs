@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
   PHASE42_5_CONNECTION_MODES,
@@ -16,6 +17,57 @@ import { dispatchAuthenticatedSisExchange } from "../../src/integration/wave42-4
 import { fetchAndVerifyOidcDiscovery } from "../../src/integration/wave42-4-institutional-oidc-verifier.mjs";
 import { SQLITE_MIGRATIONS } from "../../src/persistence/migrations.mjs";
 import { runSqliteMigrations } from "../../src/persistence/sqlite-migration-runner.mjs";
+
+
+const localSha256Hex = (value) => crypto.createHash("sha256").update(String(value)).digest("hex");
+const localCanonicalJson = (value) => JSON.stringify(value, Object.keys(value ?? {}).sort());
+
+function buildStructuredResilienceProofs(nowMs) {
+  const verifiedAt = new Date(nowMs - 10_000).toISOString();
+  const makeEntry = (method, artifactRef) => ({
+    verified: true,
+    method,
+    artifactRef,
+    evidenceDigest: localSha256Hex(localCanonicalJson({ method, artifactRef, verifiedAt })),
+    verifiedAt,
+  });
+  return {
+    providerOutageHandled: makeEntry("oidc_jwks_timeout_fail_closed", "probe:oidc-outage-01"),
+    keyRotationVerified: makeEntry("jwks_active_key_accepted_retired_rejected", "probe:oidc-rotation-01"),
+    expiredCredentialRejected: makeEntry("exp_claim_and_revoked_status_rejected", "probe:cred-expiry-01"),
+    interruptedTransferRecovered: makeEntry("sis_lease_and_backoff_checkpoint_recovery", "probe:sis-transfer-01"),
+    credentialIsolationVerified: makeEntry("tenant_institution_scope_and_secret_redaction", "probe:scope-isolation-01"),
+  };
+}
+
+function buildSignedInstitutionalAttestation({
+  signerKeyPair,
+  keyId = "inst-attest-key-1",
+  tenantId,
+  institutionId,
+  canonicalRecordId,
+  idempotencyKey,
+  nowMs,
+}) {
+  const signedAt = new Date(nowMs - 5_000).toISOString();
+  const expiresAt = new Date(nowMs + 15 * 60 * 1000).toISOString();
+  const unsigned = {
+    keyId,
+    signedAt,
+    expiresAt,
+    tenantId,
+    institutionId,
+    canonicalRecordId,
+    idempotencyKey,
+  };
+  const digest = localSha256Hex(localCanonicalJson(unsigned));
+  const signature = crypto.sign(null, Buffer.from(digest, "utf8"), signerKeyPair.privateKey).toString("base64");
+  return {
+    ...unsigned,
+    signerPublicKeyPem: signerKeyPair.publicKey,
+    signature,
+  };
+}
 
 test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifies authenticated OIDC + SIS flows", async () => {
   const nowMs = Date.parse("2026-12-14T03:00:00.000Z");
@@ -92,13 +144,15 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
     idempotencyKey: "idem-req-001",
     seenNonces,
     seenIdempotencyKeys,
-    resilienceChecks: {
-      providerOutageHandled: true,
-      keyRotationVerified: true,
-      expiredCredentialRejected: true,
-      interruptedTransferRecovered: true,
-      credentialIsolationVerified: true,
-    },
+    institutionalAttestation: buildSignedInstitutionalAttestation({
+      signerKeyPair: crypto.generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } }),
+      tenantId: "tenant-univ-01",
+      institutionId: "inst-univ-01",
+      canonicalRecordId: "rec-2026-001",
+      idempotencyKey: "idem-req-001",
+      nowMs,
+    }),
+    resilienceChecks: buildStructuredResilienceProofs(nowMs),
     fetchImpl: async () => ({
       ok: true,
       status: 200,
@@ -161,13 +215,15 @@ test("Phase 42.5 keeps unconfigured live endpoints explicitly PENDING and verifi
     idempotencyKey: "idem-req-001",
     seenNonces,
     seenIdempotencyKeys,
-    resilienceChecks: {
-      providerOutageHandled: true,
-      keyRotationVerified: true,
-      expiredCredentialRejected: true,
-      interruptedTransferRecovered: true,
-      credentialIsolationVerified: true,
-    },
+    institutionalAttestation: buildSignedInstitutionalAttestation({
+      signerKeyPair: crypto.generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } }),
+      tenantId: "tenant-univ-01",
+      institutionId: "inst-univ-01",
+      canonicalRecordId: "rec-2026-001",
+      idempotencyKey: "idem-req-001",
+      nowMs,
+    }),
+    resilienceChecks: buildStructuredResilienceProofs(nowMs),
     fetchImpl: async () => ({
       ok: true,
       status: 200,
@@ -482,4 +538,104 @@ test("Phase 42.5.2 enforces active tenant_memberships and role validity bounds",
     () => db.prepare("UPDATE tenant_memberships SET valid_until = ? WHERE tenant_id = ? AND actor_ref = ?").run("2026-12-14T00:30:00.000Z", "tenant-a", "registrar-a"),
     /CHECK constraint failed/
   );
+});
+
+test("Phase 42.5 rejects bare boolean resilience claims and unsigned/mismatched institutional attestation", async () => {
+  const nowMs = Date.parse("2026-12-14T00:00:00.000Z");
+  const attestKeyPair = crypto.generateKeyPairSync("ed25519", { publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
+  const keyPair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const publicJwk = keyPair.publicKey.export({ format: "jwk" });
+  const kid = "live-oidc-kid-2";
+  const issuer = "https://idp.partner-inst.example/realms/main";
+  const audience = "omnied-institutional-api";
+  const nonce = "nonce-strict-002";
+  const state = "state-strict-002";
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const headerB64 = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid })).toString("base64url");
+  const payloadB64 = Buffer.from(JSON.stringify({
+    iss: issuer,
+    sub: "registrar-sub-002",
+    aud: audience,
+    nonce,
+    iat: nowSec - 30,
+    exp: nowSec + 300,
+  })).toString("base64url");
+  const sigB64 = crypto.sign("RSA-SHA256", Buffer.from(`${headerB64}.${payloadB64}`), keyPair.privateKey).toString("base64url");
+  const idTokenJwt = `${headerB64}.${payloadB64}.${sigB64}`;
+
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith("/.well-known/openid-configuration")) {
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            issuer,
+            jwks_uri: "https://idp.partner-inst.example/realms/main/protocol/openid-connect/certs",
+            id_token_signing_alg_values_supported: ["RS256"],
+          });
+        },
+      };
+    }
+    if (String(url).includes("/certs")) {
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({ keys: [{ ...publicJwk, kid, alg: "RS256", use: "sig" }] });
+        },
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      async text() {
+        return JSON.stringify({ accepted: true });
+      },
+    };
+  };
+
+  const bareBoolResult = await runPhase42LiveConnectivityCheck({
+    tenantId: "tenant-live-1",
+    institutionId: "inst-live-1",
+    institutionDomain: "registrar.partner-inst.example",
+    oidcIssuerUrl: issuer,
+    oidcAudience: audience,
+    expectedNonce: nonce,
+    expectedState: state,
+    receivedState: state,
+    idTokenJwt,
+    identityMapping: {
+      canonicalActorId: "actor-registrar-2",
+      externalSub: "registrar-sub-002",
+      tenantId: "tenant-live-1",
+      institutionId: "inst-live-1",
+      status: "ACTIVE",
+      platformSystemAuthority: false,
+    },
+    sisEndpointUrl: "https://sis.partner-inst.example/api/v1/records/exchange",
+    sisAuthToken: "live-sis-token-secret",
+    sisExchangePayload: {
+      tenantId: "tenant-live-1",
+      issuerInstitutionId: "inst-live-1",
+      recipientInstitutionId: "inst-recipient-2",
+      pseudonymousLearnerRef: "learner-hash-002",
+      canonicalRecordId: "rec-live-002",
+    },
+    idempotencyKey: "sis-idem-002",
+    resilienceChecks: {
+      providerOutageHandled: true,
+      keyRotationVerified: true,
+      expiredCredentialRejected: true,
+      interruptedTransferRecovered: true,
+      credentialIsolationVerified: true,
+    },
+    fetchImpl,
+    nowMs,
+  });
+
+  assert.equal(bareBoolResult.verified, false);
+  assert.ok(bareBoolResult.reasons.some((r) => r.startsWith("resilience_or_security_evidence_unverified:")));
+  assert.ok(bareBoolResult.reasons.includes("institutional_attestation_missing"));
 });
