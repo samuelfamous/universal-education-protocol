@@ -68,7 +68,11 @@ export function createOmniEdSharedServices({
   nowFn = () => new Date().toISOString(),
   // Production must verify identity server-side. Without a resolver, caller
   // claims are accepted only outside production and are labelled CALLER_ASSERTED.
-  requireVerifiedIdentity = process.env.NODE_ENV === "production"
+  requireVerifiedIdentity = process.env.NODE_ENV === "production",
+  // Stage 2: every protected operation needs a verifiable authority path. A
+  // PERMIT that carries no decision evidence cannot be verified, so production
+  // refuses it. Outside production it is allowed and labelled NOT_PROVIDED.
+  requireDecisionEvidence = process.env.NODE_ENV === "production"
 }) {
   if (!registry || typeof registry.getDomain !== "function") {
     throw new TypeError("A valid universal domain registry is required.");
@@ -285,6 +289,10 @@ export function createOmniEdSharedServices({
       typeof decision?.evidence_ref === "string" && decision.evidence_ref.trim() !== ""
         ? decision.evidence_ref
         : null;
+    if (permitted && evidenceRef === null && requireDecisionEvidence) {
+      permitted = false;
+      denialReason = "DECISION_EVIDENCE_MISSING";
+    }
     recordAuditEntry({
       domain_id: domainId,
       service_name: "authorization",

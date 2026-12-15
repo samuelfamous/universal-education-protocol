@@ -1530,6 +1530,20 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 70: Production refuses a permit that carries no decision evidence (Stage 2.4, 2.7)
+
+Branch: `feat/decision-evidence-required`, based on `feat/lesson-plan-revisions`
+
+Item 59 stopped the shared authorization service from inventing an evidence reference. A PERMIT with no evidence was still accepted, so a protected operation could run without a verifiable authority path. Stage 2 requires one for every protected operation.
+
+Acceptance criteria:
+1. In production, a PERMIT whose decision carries no evidence reference (missing, empty or blank) is refused with DECISION_EVIDENCE_MISSING and audited as a denial.
+2. A PERMIT with evidence proceeds as before.
+3. Outside production the PERMIT is still allowed and labelled NOT_PROVIDED, matching how unverified identity is handled. The setting is `requireDecisionEvidence`, which defaults to production.
+4. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
