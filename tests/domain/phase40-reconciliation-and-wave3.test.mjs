@@ -251,7 +251,9 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
         connector: {
           connector_id: "conn-offline",
           vendor_ref: "vendor:sis-a",
-          scope_digest: "sha256:scope-1",
+          scope_digest: "sha256:d2a47c515d3dfdb29e5929c459c317d28dcae6c3c07fa7f78112441b6bacae1b",
+          contract_id: "uep-sis-sync",
+          contract_versions: ["1.0.0"],
         },
       }),
     /OFFLINE_NOT_SUPPORTED_FOR_EXTERNAL_CONNECTOR/
@@ -263,7 +265,10 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
       connector_id: "conn-sis-lagos",
       vendor_ref: "vendor:open-sis",
       connector_type: "SIS_ADAPTER",
-      scope_digest: "sha256:scope-transcripts-read",
+      scope_digest: "sha256:d2a47c515d3dfdb29e5929c459c317d28dcae6c3c07fa7f78112441b6bacae1b",
+      contract_id: "uep-sis-sync",
+      contract_versions: ["1.0.0"],
+      credential_ref: "secret-store:conn-sis-lagos",
     },
   });
   assert.equal(conn.status, "ACTIVE");
@@ -272,8 +277,11 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
     context: adminCtx,
     exchange: {
       connector_id: "conn-sis-lagos",
+      exchange_id: "xch-batch-001",
       direction: "OUTBOUND",
-      payload_digest: "sha256:batch-001",
+      payload_digest: "sha256:b015cb4101d002d0ed078d98073b6d0ca619b9035ab394af2c75a5eaf70dc527",
+      contract_version: "1.0.0",
+      source_system_ref: "omnied:records",
     },
   });
   assert.equal(exch.direction, "OUTBOUND");
@@ -290,8 +298,11 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
         context: adminCtx,
         exchange: {
           connector_id: "conn-sis-lagos",
+          exchange_id: "xch-batch-002",
           direction: "OUTBOUND",
-          payload_digest: "sha256:batch-002",
+          payload_digest: "sha256:3fc47d55be7f25fa895427efc1181bfcc7040c4a837fd45b757ca6b3449a537d",
+          contract_version: "1.0.0",
+          source_system_ref: "omnied:records",
         },
       }),
     /CONNECTOR_NOT_ACTIVE/

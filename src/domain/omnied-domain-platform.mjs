@@ -656,12 +656,16 @@ export function createWave5CrossDomainPlatformSuite({
   }
 
   async function runInteroperabilityFlow({ connectorId = "conn-sis-w5" } = {}) {
+    // Demo digests are computed from the demo scope and payload, so they are real.
+    const digestOf = (text) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
     const connector = await wave3.registerExternalConnector({
       context: ctx,
       connector: {
         connector_id: connectorId,
         vendor_ref: "authorized-sis-vendor",
-        scope_digest: "sha256-scopes-records-read-sync",
+        scope_digest: digestOf("scope:records.read.sync"),
+        contract_id: "uep-sis-sync",
+        contract_versions: ["1.0.0"],
       },
     });
 
@@ -669,8 +673,11 @@ export function createWave5CrossDomainPlatformSuite({
       context: ctx,
       exchange: {
         connector_id: connector?.connector_id ?? connectorId,
+        exchange_id: `xch-${connectorId}-01`,
         direction: "OUTBOUND",
-        payload_digest: "sha256-w5-exchange-01",
+        payload_digest: digestOf("w5-exchange-01"),
+        contract_version: "1.0.0",
+        source_system_ref: "omnied:records",
       },
     });
 
@@ -680,8 +687,11 @@ export function createWave5CrossDomainPlatformSuite({
         context: { tenant_id: ctx.tenant_id, institution_id: ctx.institution_id, actor_ref: "", actor_type: "EXTERNAL" },
         exchange: {
           connector_id: connector?.connector_id ?? connectorId,
+          exchange_id: `xch-${connectorId}-unauth`,
           direction: "INBOUND",
-          payload_digest: "sha256-w5-exchange-unauth",
+          payload_digest: digestOf("w5-exchange-unauth"),
+          contract_version: "1.0.0",
+          source_system_ref: "external:unknown",
         },
       });
     } catch {

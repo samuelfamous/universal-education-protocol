@@ -728,6 +728,45 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 31: Integration contracts, idempotency and reconciliation (Stage 7.13, OM-D13)
+
+Branch: `feat/integration-exchange-integrity`, based on `feat/data-governance`
+
+Acceptance criteria:
+1. Contract versioning:
+   - Connectors declare a contract id and the MAJOR.MINOR.PATCH versions they support.
+   - An exchange on an unsupported version is refused (`CONNECTOR_CONTRACT_VERSION_UNSUPPORTED`).
+   - Connectors registered before contracts existed declare none, so they are refused (`CONNECTOR_CONTRACT_UNDECLARED`) until they are registered again with a contract.
+2. Secure credentials:
+   - A connector record can only hold a `credential_ref` that points into the secret store.
+   - Any field that looks like a credential is refused, including nested ones (`CONNECTOR_SECRET_FORBIDDEN`). Examples are `api_key`, `client_secret`, `password` and tokens.
+   - The scope digest must be a real SHA-256.
+3. Provenance: each exchange records its source system, its contract version, a real payload digest, who recorded it and when.
+4. Idempotency:
+   - `exchange_id` is required. Before this change, a missing id was replaced by a random one, so a replay was counted twice.
+   - Replaying the same exchange returns it unchanged. Reusing the id for different content is refused (`CONNECTOR_EXCHANGE_ID_CONFLICT`).
+5. Failure reconciliation:
+   - Outbound exchanges start as PENDING_CONFIRMATION, because sending is not delivery. Inbound exchanges are RECEIVED.
+   - `recordExchangeOutcome` sets DELIVERED, FAILED or UNKNOWN once.
+   - UNKNOWN outcomes are listed. A person settles each one with evidence, using `reconcileConnectorExchange`, as delivered or not delivered.
+   - Every status change is an append-only exchange event.
+6. No blind retries:
+   - A retry must name an outbound exchange that is FAILED or reconciled as not delivered, with the same content.
+   - Each exchange can be retried only once. A delivered exchange is never resent.
+7. Fixture changes:
+   - The Wave 5 demo interoperability flow and the phase40 fixtures now pass a real digest, a contract, an exchange id and a source.
+   - The old placeholders, such as `sha256-w5-exchange-01`, were not real digests. No assertion was weakened.
+8. Regression tests (`tests/domain/integration-exchange-integrity.test.mjs`, 6 tests):
+   - The file fails on the old code. All 6 tests pass on the new code.
+   - Existing tests pass, and the release gate passes.
+
+Not built here:
+- Adapters for specific systems (SIS, identity providers, learning, assessment, finance or government systems).
+- Event schema interoperability.
+- Contract compatibility rules between versions.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
