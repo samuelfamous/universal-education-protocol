@@ -9,6 +9,8 @@ import {
   createSafeguardingAndTransportationSlice,
   createWave1SchoolOperationsSlice,
   createWave2AcademicFinanceCollabSlice,
+  createWave3AiAndIntegrationsSlice,
+  createUniversalExperienceOrchestrator,
 } from "../../src/domain/index.mjs";
 
 async function buildSlices({ permit }) {
@@ -32,6 +34,7 @@ async function buildSlices({ permit }) {
     safeguarding: createSafeguardingAndTransportationSlice(env),
     wave1: createWave1SchoolOperationsSlice(env),
     wave2: createWave2AcademicFinanceCollabSlice(env),
+    wave3: createWave3AiAndIntegrationsSlice(env),
   };
 }
 
@@ -55,9 +58,17 @@ const READS = [
   ["wave2", "getLearnerFeeBalance", { learnerRef: "l-1" }],
   ["wave2", "listThreadNotes", { threadId: "thr-1" }],
   ["wave2", "getCohortIndicators", { cohortId: "c-1" }],
+  ["records", "getTranscript", { learnerRef: "l-1" }],
+  ["records", "verifyCredential", { credentialId: "cred-1" }],
+  ["learning", "listLearnerProgress", { learnerRef: "l-1" }],
+  ["safeguarding", "listHandoverEvents", { learnerRef: "l-1" }],
+  ["wave1", "getContentBundle", { bundleId: "b-1" }],
+  ["wave1", "listInventoryAssets", { facilityRef: "f-1" }],
+  ["wave3", "getAiSessionSummary", { sessionId: "ai-1" }],
+  ["wave3", "getExternalConnector", { connectorId: "conn-1" }],
 ];
 
-test("17 learner, family and institutional reads are refused when authorization denies", async () => {
+test("25 learner, family and institutional reads are refused when authorization denies", async () => {
   const slices = await buildSlices({ permit: () => false });
   for (const [slice, method, args] of READS) {
     await assert.rejects(() => slices[slice][method]({ context, ...args }), /UEP_AUTHORIZATION_DENIED/, `${slice}.${method}`);
@@ -83,4 +94,27 @@ test("permitted reads return data scoped to the caller's own institution", async
   for (const [slice, method, args] of READS) {
     await slices[slice][method]({ context, ...args });
   }
+});
+
+test("the unified learner summary reads each part through its domain's authorization", async () => {
+  const denyTranscript = (action) => action !== "records.read_transcript";
+  const slices = await buildSlices({ permit: denyTranscript });
+  const orchestrator = createUniversalExperienceOrchestrator({
+    identityAndInstitutions: {},
+    learningAndTeaching: slices.learning,
+    assessmentAndRecords: slices.records,
+    safeguardingAndTransportation: slices.safeguarding,
+  });
+  await assert.rejects(() => orchestrator.getLearnerUnifiedSummary({ context, learnerRef: "l-1" }), /UEP_AUTHORIZATION_DENIED/);
+
+  const allowed = await buildSlices({ permit: () => true });
+  const ok = createUniversalExperienceOrchestrator({
+    identityAndInstitutions: {},
+    learningAndTeaching: allowed.learning,
+    assessmentAndRecords: allowed.records,
+    safeguardingAndTransportation: allowed.safeguarding,
+  });
+  const summary = await ok.getLearnerUnifiedSummary({ context, learnerRef: "l-1" });
+  assert.equal(summary.learner_ref, "l-1");
+  assert.deepEqual([...summary.transcript_entries], []);
 });

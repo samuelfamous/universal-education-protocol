@@ -70,7 +70,7 @@ test("a failed transcript correction leaves the original entry active", async ()
       correction: { new_entry_id: "tr-1", supersedes_entry_id: "tr-1", grade: "A", reason: "Appeal upheld" },
     })
   );
-  const transcript = slice.getTranscript({ tenantId: "t-1", institutionId: "inst-1", learnerRef: "learner:ada" });
+  const transcript = await slice.getTranscript({ context: registrar, learnerRef: "learner:ada" });
   assert.equal(transcript.length, 1);
   assert.equal(transcript[0].entry_id, "tr-1");
   assert.equal(transcript[0].grade, "B");

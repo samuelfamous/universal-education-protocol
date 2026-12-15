@@ -1014,9 +1014,17 @@ export function createAssessmentAndRecordsSlice({
       return Object.freeze({ credential_id: credentialId, status: "REVOKED", reason });
     },
 
-    // Legacy read with no authorization, kept because tests with uncommitted
-    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
-    verifyCredential({ tenantId, institutionId, credentialId }) {
+    // Authorized read. Tenant and institution come from the caller's context.
+    async verifyCredential({ context, credentialId }) {
+      assertNonEmptyString(credentialId, "credentialId");
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeSliceRead({
+        sharedServices,
+        dataBoundary,
+        context,
+        action: "credentials.verify_credential",
+        resourceRef: `credential:${credentialId}`,
+        targets: [{ domainId: "credentials_and_certification", namespace: "credentials.verifications" }],
+      });
       const row = db.prepare(`
         SELECT credential_id, learner_ref, credential_type, pathway_id, evidence_entry_ids_json,
                digest_sha256, status, revocation_reason, issued_by, issued_at
@@ -1114,10 +1122,17 @@ export function createAssessmentAndRecordsSlice({
 
     // 39.4.4 — Coherent Academic History & Cross-Institution Records Exchange Package
 
-    // Legacy read with no authorization. Still called by the universal experience
-    // orchestrator and by tests with uncommitted local edits. Do not add callers;
-    // see EXECUTION-PROGRESS item 17.
-    getTranscript({ tenantId, institutionId, learnerRef, includeSuperseded = false }) {
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getTranscript({ context, learnerRef, includeSuperseded = false }) {
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeSliceRead({
+        sharedServices,
+        dataBoundary,
+        context,
+        action: "records.read_transcript",
+        resourceRef: `learner-record:${learnerRef}`,
+        targets: [{ domainId: "learner_records", namespace: "records.transcripts" }],
+      });
       return readTranscriptRows({ tenantId, institutionId, learnerRef, includeSuperseded });
     },
 

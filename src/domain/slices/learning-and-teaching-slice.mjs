@@ -1209,10 +1209,15 @@ export function createLearningAndTeachingSlice({
       });
     },
 
-    // Legacy read with no authorization. Still called by the universal experience
-    // orchestrator and by tests with uncommitted local edits. Do not add callers;
-    // see EXECUTION-PROGRESS item 17.
-    listLearnerProgress({ tenantId, institutionId, learnerRef }) {
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listLearnerProgress({ context, learnerRef }) {
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeRead(
+        context,
+        "learning.list_progress",
+        `learner:${learnerRef}`,
+        [{ domainId: "learning_progress", namespace: "learning.mastery" }]
+      );
       return readProgressRows({ tenantId, institutionId, learnerRef });
     },
 

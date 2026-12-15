@@ -290,13 +290,29 @@ Still open, waiting on Samuel: 9 reads stay unauthorized because test files with
 
 Status: closed for the 17. Release gate PASS.
 
+## Main after Samuel's WIP commit (2026-12-15)
+
+Samuel committed his local work on `main` as `2d03600` ("WIP: local test edits", not pushed). Because the working tree also held the latest versions of every file from the stacked branches, that commit contains items 1 to 17 as well. Checked: all 50 files the stacked chain changed are identical between `main` and `feat/authorized-domain-reads`. The chain's base is `6e35d8f`, the commit before the WIP commit. Nothing on `main` was rewritten. Whether to split the WIP commit is Samuel's call.
+
+## Item 18: Remaining 9 domain reads authorized (Principles 2.3 and 2.6)
+
+Branch: `feat/authorized-domain-reads-remaining`, based on `main` (`2d03600`)
+
+Acceptance criteria:
+1. `getTranscript`, `verifyCredential`, `listLearnerProgress`, `listHandoverEvents`, `getContentBundle`, `listInventoryAssets`, `getAiSessionSummary` and `getExternalConnector` take `{ context, ... }`, are async and authorized, and take tenant and institution from the context only.
+2. The orchestrator's `getLearnerUnifiedSummary` takes a context and reads each part through that domain's authorized read. Any denial fails the call. `getRoleScopedExperienceView` passes its context through.
+3. Internal connector lookups in the integrations slice use a private helper, so the public read is not used to bypass authorization.
+4. No unauthorized `{ tenantId, institutionId }` read remains in the domain slices.
+5. Callers in the experience, Phase 39 and Phase 40 tests were updated. Regression tests fail on the old code (4 of 4) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
 - Policy approvers (item 13): which roles may approve an institutional policy revision, and whether approvers must be verified institution members.
 - Membership lifecycle (item 15): which statuses besides ACTIVE and REVOKED exist, and whether re-admitting a revoked member needs approval.
 - Result moderation (item 16): whether the grader of a result may also approve it.
-- Item 17 follow-up: commit the local test edits so the remaining 9 reads can be converted (chosen 2026-12-15).
 - Merging `integration/master-plan` and the stacked feature branches into `main`. Not done: `main` has uncommitted local work.
 
 ## Open governance decisions (not decided here)

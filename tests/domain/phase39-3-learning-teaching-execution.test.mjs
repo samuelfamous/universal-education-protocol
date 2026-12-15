@@ -160,9 +160,8 @@ test("Phase 39.3.1 & 39.3.2: Curriculum foundation and Teaching execution persis
 
   // Reopen SQLite and verify tenant isolation
   const slice2 = createLearningAndTeachingSlice({ dbPath, ...env });
-  const otherTenantProgress = slice2.listLearnerProgress({
-    tenantId: "tenant-other-99",
-    institutionId: "inst-lagos-01",
+  const otherTenantProgress = await slice2.listLearnerProgress({
+    context: { ...educatorCtx, tenant_id: "tenant-other-99" },
     learnerRef: "learner:ada-01",
   });
   assert.equal(otherTenantProgress.length, 0);

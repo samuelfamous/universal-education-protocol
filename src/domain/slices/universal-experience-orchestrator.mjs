@@ -642,9 +642,8 @@ export function createUniversalExperienceOrchestrator({
           });
           linked = guardians.some((g) => g.guardian_ref === context.actor_ref && g.status === "ACTIVE");
         } else {
-          const handovers = safeguardingAndTransportation.listHandoverEvents({
-            tenantId: context.tenant_id,
-            institutionId: context.institution_id,
+          const handovers = await safeguardingAndTransportation.listHandoverEvents({
+            context,
             learnerRef,
           });
           const notices = await safeguardingAndTransportation.listGuardianNotifications({
@@ -670,9 +669,8 @@ export function createUniversalExperienceOrchestrator({
         throw new Error(`UEP_EXPERIENCE_ACCESS_DENIED: ${viewDecision.reason ?? "UEP denied experience view"}`);
       }
 
-      const summary = this.getLearnerUnifiedSummary({
-        tenantId: context.tenant_id,
-        institutionId: context.institution_id,
+      const summary = await this.getLearnerUnifiedSummary({
+        context,
         learnerRef,
         credentialId,
       });
@@ -693,30 +691,14 @@ export function createUniversalExperienceOrchestrator({
       });
     },
 
-    // Legacy read with no authorization, kept because tests with uncommitted
-    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
-    getLearnerUnifiedSummary({ tenantId, institutionId, learnerRef, credentialId = null }) {
-      const progress = learningAndTeaching.listLearnerProgress({
-        tenantId,
-        institutionId,
-        learnerRef,
-      });
-      const transcript = assessmentAndRecords.getTranscript({
-        tenantId,
-        institutionId,
-        learnerRef,
-      });
-      const handovers = safeguardingAndTransportation.listHandoverEvents({
-        tenantId,
-        institutionId,
-        learnerRef,
-      });
+    // Each part is read through its own domain's authorized read, so a caller
+    // only sees the parts its authorization permits; any denial fails the call.
+    async getLearnerUnifiedSummary({ context, learnerRef, credentialId = null }) {
+      const progress = await learningAndTeaching.listLearnerProgress({ context, learnerRef });
+      const transcript = await assessmentAndRecords.getTranscript({ context, learnerRef });
+      const handovers = await safeguardingAndTransportation.listHandoverEvents({ context, learnerRef });
       const credentialVerification = credentialId
-        ? assessmentAndRecords.verifyCredential({
-            tenantId,
-            institutionId,
-            credentialId,
-          })
+        ? await assessmentAndRecords.verifyCredential({ context, credentialId })
         : null;
 
       return Object.freeze({

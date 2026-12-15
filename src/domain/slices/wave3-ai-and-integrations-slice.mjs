@@ -136,6 +136,14 @@ export function createWave3AiAndIntegrationsSlice({
     return Object.freeze({ log_id: logId, rule_code: ruleCode, outcome, logged_at: now });
   }
 
+
+  function readConnector(tenantId, institutionId, connectorId) {
+    const row = db.prepare(`
+      SELECT * FROM external_connectors
+      WHERE tenant_id = ? AND institution_id = ? AND connector_id = ?
+    `).get(tenantId, institutionId, connectorId);
+    return row ? Object.freeze({ ...row }) : null;
+  }
   return Object.freeze({
     async recordAiInteraction({ context, interaction, mode = "ONLINE" }) {
       assertScope(context);
@@ -269,11 +277,12 @@ export function createWave3AiAndIntegrationsSlice({
       });
     },
 
-    // Legacy read with no authorization, kept because tests with uncommitted
-    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
-    getAiSessionSummary({ tenantId, institutionId, sessionId }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getAiSessionSummary({ context, sessionId }) {
+      assertScope(context);
+      await authorize({ domainId: "ai_learning_companion", action: "ai.get_session_summary", resourceRef: `ai_session:${sessionId}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(sessionId, "sessionId");
 
       const interactions = db.prepare(`
@@ -316,11 +325,7 @@ export function createWave3AiAndIntegrationsSlice({
         throw new Error("OFFLINE_NOT_SUPPORTED_FOR_EXTERNAL_CONNECTOR: External connector registration requires ONLINE governance verification.");
       }
 
-      const existing = this.getExternalConnector({
-        tenantId: context.tenant_id,
-        institutionId: context.institution_id,
-        connectorId: connector.connector_id,
-      });
+      const existing = readConnector(context.tenant_id, context.institution_id, connector.connector_id);
       if (existing) {
         throw new Error(`CONFLICT_ALREADY_EXISTS: External connector ${connector.connector_id} already exists.`);
       }
@@ -411,11 +416,7 @@ export function createWave3AiAndIntegrationsSlice({
         throw new Error(`UNKNOWN_EXTERNAL_CONNECTOR: ${connectorId}`);
       }
 
-      return this.getExternalConnector({
-        tenantId: context.tenant_id,
-        institutionId: context.institution_id,
-        connectorId,
-      });
+      return readConnector(context.tenant_id, context.institution_id, connectorId);
     },
 
     async recordConnectorExchange({ context, exchange }) {
@@ -427,11 +428,7 @@ export function createWave3AiAndIntegrationsSlice({
         throw new Error(`INVALID_FIELD: Unsupported exchange.direction ${exchange.direction}`);
       }
 
-      const conn = this.getExternalConnector({
-        tenantId: context.tenant_id,
-        institutionId: context.institution_id,
-        connectorId: exchange.connector_id,
-      });
+      const conn = readConnector(context.tenant_id, context.institution_id, exchange.connector_id);
       if (!conn) {
         throw new Error(`UNKNOWN_EXTERNAL_CONNECTOR: ${exchange.connector_id}`);
       }
@@ -478,11 +475,12 @@ export function createWave3AiAndIntegrationsSlice({
       });
     },
 
-    // Legacy read with no authorization, kept because tests with uncommitted
-    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
-    getExternalConnector({ tenantId, institutionId, connectorId }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getExternalConnector({ context, connectorId }) {
+      assertScope(context);
+      await authorize({ domainId: "integration_and_marketplace", action: "integrations.get_external_connector", resourceRef: `connector:${connectorId}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(connectorId, "connectorId");
       const row = db.prepare(`
         SELECT * FROM external_connectors

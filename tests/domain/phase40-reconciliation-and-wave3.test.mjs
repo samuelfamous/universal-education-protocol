@@ -105,7 +105,7 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
     },
   });
   assert.equal(
-    w1.getContentBundle({ tenantId: "tenant-ng-lagos", institutionId: "school-ikeja-01", bundleId: "bnd-immutable-01" }).manifest_verified,
+    (await w1.getContentBundle({ context: ctx, bundleId: "bnd-immutable-01" })).manifest_verified,
     true
   );
 
@@ -134,7 +134,7 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
     },
   });
   assert.equal(
-    w1.listInventoryAssets({ tenantId: "tenant-ng-lagos", institutionId: "school-ikeja-01", facilityRef: "room-101" }).length,
+    (await w1.listInventoryAssets({ context: ctx, facilityRef: "room-101" })).length,
     1
   );
 
@@ -298,18 +298,16 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
 
   // Verify SQLite restart persistence
   const reopened = createWave3AiAndIntegrationsSlice({ dbPath, ...env });
-  const summary = reopened.getAiSessionSummary({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const summary = await reopened.getAiSessionSummary({
+    context: adminCtx,
     sessionId: "ai-sess-01",
   });
   assert.equal(summary.interaction_count, 1);
   assert.equal(summary.guardrail_log_count, 3);
   assert.equal(summary.human_authority_preserved, true);
 
-  const reloadedConn = reopened.getExternalConnector({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const reloadedConn = await reopened.getExternalConnector({
+    context: adminCtx,
     connectorId: "conn-sis-lagos",
   });
   assert.equal(reloadedConn.status, "SUSPENDED");

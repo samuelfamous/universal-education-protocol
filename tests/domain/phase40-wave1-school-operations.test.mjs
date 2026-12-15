@@ -121,9 +121,8 @@ test("Phase 40 Wave 1: Persists content bundles, operations tasks, and family no
 
   // Reopen SQLite database and verify persistence
   const reopened = createWave1SchoolOperationsSlice({ dbPath, ...env });
-  const loadedBundle = reopened.getContentBundle({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const loadedBundle = await reopened.getContentBundle({
+    context: ctx,
     bundleId: "bnd-math-jhs1",
   });
   assert.equal(loadedBundle.subject_code, "MTH-101");

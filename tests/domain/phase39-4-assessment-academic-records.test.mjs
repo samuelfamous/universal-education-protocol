@@ -230,9 +230,8 @@ test("Phase 39.4.1–39.4.4: Assessment design, rubrics, versioned attempts, mod
   assert.equal(corrected.grade, "A-");
   assert.equal(corrected.supersedes_entry_id, "tr-bio-01");
 
-  const activeTranscript = slice1.getTranscript({
-    tenantId: registrarCtx.tenant_id,
-    institutionId: registrarCtx.institution_id,
+  const activeTranscript = await slice1.getTranscript({
+    context: registrarCtx,
     learnerRef: "learner:ada-01",
   });
   assert.equal(activeTranscript.length, 1);

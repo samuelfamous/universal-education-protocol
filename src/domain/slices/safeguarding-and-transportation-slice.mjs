@@ -1042,10 +1042,19 @@ export function createSafeguardingAndTransportationSlice({
       });
     },
 
-    // Legacy read with no authorization. Still called by the universal experience
-    // orchestrator's getLearnerUnifiedSummary, which tests with uncommitted local
-    // edits call synchronously. Do not add callers; see EXECUTION-PROGRESS item 17.
-    listHandoverEvents({ tenantId, institutionId, learnerRef }) {
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listHandoverEvents({ context, learnerRef }) {
+      if (typeof learnerRef !== "string" || learnerRef.trim().length === 0) {
+        throw new Error("INVALID_SLICE_INPUT: learnerRef is required.");
+      }
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeSliceRead({
+        sharedServices,
+        dataBoundary,
+        context,
+        action: "safeguarding.list_handover_events",
+        resourceRef: `learner:${learnerRef}`,
+        targets: [{ domainId: "child_safeguarding", namespace: "safeguarding.custody" }],
+      });
       const rows = db.prepare(`
         SELECT handover_id, learner_ref, guardian_ref, checkpoint_type, disposition, pass_id, staff_acknowledged, recorded_by, recorded_at
         FROM transit_handover_events

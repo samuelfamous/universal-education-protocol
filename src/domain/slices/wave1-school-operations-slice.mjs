@@ -250,11 +250,12 @@ export function createWave1SchoolOperationsSlice({
       });
     },
 
-    // Legacy read with no authorization, kept because tests with uncommitted
-    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
-    getContentBundle({ tenantId, institutionId, bundleId }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getContentBundle({ context, bundleId }) {
+      assertScope(context);
+      await authorize({ domainId: "resources_and_content", action: "resources.get_content_bundle", resourceRef: `bundle:${bundleId}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(bundleId, "bundleId");
       const row = db.prepare(`
         SELECT * FROM content_bundles
@@ -424,11 +425,12 @@ export function createWave1SchoolOperationsSlice({
       });
     },
 
-    // Legacy read with no authorization, kept because tests with uncommitted
-    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
-    listInventoryAssets({ tenantId, institutionId, facilityRef }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listInventoryAssets({ context, facilityRef }) {
+      assertScope(context);
+      await authorize({ domainId: "institutional_operations", action: "operations.list_inventory_assets", resourceRef: `facility:${facilityRef}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(facilityRef, "facilityRef");
       const rows = db.prepare(`
         SELECT * FROM operations_inventory
