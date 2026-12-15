@@ -13,7 +13,10 @@ import {
 
 const permit = async ({ domain_id, action }) => ({ permitted: true, decision: "PERMIT", evidence_ref: `ev-${domain_id}-${action}` });
 
-async function buildSlice(dbPath = ":memory:") {
+// Each slice's clock, so a test can set when a policy is published.
+const clocks = new WeakMap();
+
+async function buildSlice(dbPath = ":memory:", clock = { t: Date.now() }) {
   const catalog = createOmniEdDomainCatalog();
   const platform = createOmniEdDomainPlatform({
     availablePlatformServices: ["uep_trust", "local_journal", "offline_sync"],
@@ -23,11 +26,15 @@ async function buildSlice(dbPath = ":memory:") {
   catalog.registerAllOnPlatform(platform);
   await platform.start();
   const sharedServices = createOmniEdSharedServices({ registry: platform.registry, dataBoundary: platform.dataBoundary, authorizeUepAction: permit });
-  return createIdentityAndInstitutionsSlice({ dbPath, sharedServices, dataBoundary: platform.dataBoundary });
+  const slice = createIdentityAndInstitutionsSlice({ dbPath, sharedServices, dataBoundary: platform.dataBoundary, now: () => clock.t });
+  clocks.set(slice, clock);
+  return slice;
 }
 
 // Approvers must be active members and the approver policy must exist first.
 async function withApprovers(slice, { bootstrap = true } = {}) {
+  // Publication times come from the slice's clock.
+  clocks.get(slice).t = Date.parse("2026-01-01T00:00:00Z");
   for (const [target_actor_id, role] of [["p-1", "PRINCIPAL"], ["p-2", "GOVERNOR"], ["principal-01", "PRINCIPAL"], ["dsl-1", "SAFEGUARDING_LEAD"], ["clerk-1", "CLERK"]]) {
     await slice.registerMembership({ actor, tenant_id: "t-1", institution_id: "inst-1", target_actor_id, role });
   }
@@ -36,7 +43,6 @@ async function withApprovers(slice, { bootstrap = true } = {}) {
       actor, tenant_id: "t-1", institution_id: "inst-1",
       policy_key: "governance.policy_approvers", revision: 1, quorum_approvals: ["p-1", "p-2"],
       rules: { approver_roles: ["PRINCIPAL", "GOVERNOR", "SAFEGUARDING_LEAD"], safeguarding_lead_roles: ["SAFEGUARDING_LEAD"] },
-      published_at: "2026-01-01T00:00:00Z",
     });
   }
   return slice;
@@ -71,12 +77,13 @@ test("empty approver entries are rejected", async () => {
 
 test("a revision with a future effective date does not replace the one in effect", async () => {
   const slice = await withApprovers(await buildSlice());
-  await slice.publishPolicyRevision({ ...base, revision: 1, quorum_approvals: ["p-1", "p-2"], published_at: "2026-09-01T00:00:00Z" });
+  clocks.get(slice).t = Date.parse("2026-09-01T00:00:00Z");
+  await slice.publishPolicyRevision({ ...base, revision: 1, quorum_approvals: ["p-1", "p-2"] });
+  clocks.get(slice).t = Date.parse("2026-10-01T00:00:00Z");
   await slice.publishPolicyRevision({
     ...base,
     revision: 2,
     quorum_approvals: ["p-1", "p-2"],
-    published_at: "2026-10-01T00:00:00Z",
     effective_from: "2027-01-05T00:00:00Z",
   });
   const before = await slice.getActivePolicyRevision({ ...base, as_of: "2026-12-01T00:00:00Z" });

@@ -1454,6 +1454,23 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 65: Policy revisions and academic terms are timed by the server (Stage 3, governance)
+
+Branch: `feat/governance-record-times`, based on `feat/safeguarding-record-times`
+
+The caller chose a policy revision's publication time and effective date freely, and an academic term's update time. A policy could be backdated so that it appeared to be in force when earlier decisions were made.
+
+Acceptance criteria:
+1. A caller-supplied `published_at` on a policy revision, or `updated_at` on an academic term, is refused with CALLER_TIMESTAMP_REFUSED. Both are set from the slice's clock.
+2. A policy may take effect later than it is published, never earlier. An earlier `effective_from` is refused with POLICY_RETROACTIVE_EFFECT_FORBIDDEN. Without one, the policy takes effect when it is published.
+3. The approver policy that governs a new revision is looked up at the slice's clock, not the machine clock.
+4. Existing tests that supplied publication times now set the slice's clock instead. What they check is unchanged.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Note: refusing retroactive effective dates is an integrity rule, not a threshold. If an institution ever needs a retroactive correction, it would need its own recorded, approved path.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

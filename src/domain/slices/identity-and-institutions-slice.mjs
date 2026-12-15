@@ -658,7 +658,7 @@ export function createIdentityAndInstitutionsSlice({
 
     if (policy_key === POLICY_APPROVERS_POLICY_KEY) normalizeApproverRules(rules);
 
-    const approverPolicy = getEffectivePolicyRevStmt.get(tenant_id, institution_id, POLICY_APPROVERS_POLICY_KEY, new Date().toISOString());
+    const approverPolicy = getEffectivePolicyRevStmt.get(tenant_id, institution_id, POLICY_APPROVERS_POLICY_KEY, new Date(now()).toISOString());
     if (!approverPolicy) {
       if (policy_key !== POLICY_APPROVERS_POLICY_KEY) {
         throw new Error(
@@ -686,10 +686,18 @@ export function createIdentityAndInstitutionsSlice({
     revision,
     quorum_approvals,
     rules,
-    published_at = new Date().toISOString(),
-    effective_from = published_at,
+    published_at = null,
+    effective_from = null,
   }) {
     assertHumanAuthority(actor, "governance.publish_policy_revision");
+    // The publication time is the server's. A policy may take effect later than
+    // it is published, never earlier: a retroactive effective date would
+    // rewrite which policy was in force when past decisions were made.
+    if (published_at !== null && published_at !== undefined) {
+      throw new Error("CALLER_TIMESTAMP_REFUSED: published_at is set by the server.");
+    }
+    published_at = new Date(now()).toISOString();
+    effective_from = effective_from ?? published_at;
     assertNonEmptyString(policy_key, "policy_key");
     if (!Number.isInteger(revision) || revision < 1) {
       throw new Error("INVALID_SLICE_INPUT: revision must be a positive integer.");
@@ -713,6 +721,9 @@ export function createIdentityAndInstitutionsSlice({
       if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
         throw new Error(`INVALID_SLICE_INPUT: ${field} must be an ISO-8601 timestamp.`);
       }
+    }
+    if (Date.parse(effective_from) < Date.parse(published_at)) {
+      throw new Error(`POLICY_RETROACTIVE_EFFECT_FORBIDDEN: effective_from ${effective_from} is before publication at ${published_at}.`);
     }
 
     const commandPayload = { policy_key, revision, quorum_approvals, rules, published_at, effective_from };
@@ -837,8 +848,12 @@ export function createIdentityAndInstitutionsSlice({
     starts_on,
     ends_on,
     status = "ACTIVE",
-    updated_at = new Date().toISOString(),
+    updated_at = null,
   }) {
+    if (updated_at !== null && updated_at !== undefined) {
+      throw new Error("CALLER_TIMESTAMP_REFUSED: updated_at is set by the server.");
+    }
+    updated_at = new Date(now()).toISOString();
     assertNonEmptyString(term_id, "term_id");
     assertNonEmptyString(label, "label");
     assertNonEmptyString(starts_on, "starts_on");

@@ -150,7 +150,6 @@ test("Phase 39.2–39.4: Identity & Institutions slice persists memberships, pol
       revision: 1,
       quorum_approvals: ["principal-01", "governor-03"],
       rules: { approver_roles: ["PRINCIPAL", "DESIGNATED_SAFEGUARDING_LEAD", "GOVERNOR"], safeguarding_lead_roles: ["DESIGNATED_SAFEGUARDING_LEAD"] },
-      published_at: "2026-12-13T16:00:30.000Z",
     });
 
     const polRes = await slice.publishPolicyRevision({
@@ -161,7 +160,6 @@ test("Phase 39.2–39.4: Identity & Institutions slice persists memberships, pol
       revision: 1,
       quorum_approvals: ["principal-01", "safeguarding-lead-02"],
       rules: { require_guardian_pin: true, max_offline_hours: 12 },
-      published_at: "2026-12-13T16:01:00.000Z",
     });
     assert.equal(polRes.policy.revision, 1);
 
