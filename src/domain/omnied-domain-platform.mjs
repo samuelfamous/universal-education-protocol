@@ -262,7 +262,7 @@ export function createWave5CrossDomainPlatformSuite({
     institution_id: context?.institution_id ?? "inst-w5",
     actor_ref: context?.actor_ref ?? "educator-w5",
     actor_type: context?.actor_type ?? "HUMAN",
-    roles: Object.freeze(Array.isArray(context?.roles) ? context.roles.slice() : ["educator", "registrar", "safeguarding_lead", "admin"]),
+    roles: Object.freeze(Array.isArray(context?.roles) ? context.roles.slice() : []),
   });
 
   async function runLearnerProgressionFlow({ learnerRef = "learner-w5-1", termId = "term-2026-1" } = {}) {

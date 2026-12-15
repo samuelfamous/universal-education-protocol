@@ -42,16 +42,23 @@ async function authorizeAndGuardWrite({
   assertContext(context);
   const bytes = assertLowDataBound(payload);
 
+  if (context.authenticated === false) {
+    throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (UNAUTHENTICATED).`);
+  }
+  if (typeof sharedServices?.authorization?.authorizeOperation !== "function") {
+    throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (AUTHORIZATION_SERVICE_UNAVAILABLE).`);
+  }
+
   const actorContext = {
     actor_ref: context.actor_ref,
     tenant_id: context.tenant_id,
     institution_id: context.institution_id,
-    roles: Array.isArray(context.roles) ? context.roles : ["educator"],
+    roles: Array.isArray(context.roles) ? context.roles : [],
     authenticated: context.authenticated !== false,
   };
 
   let evidenceRef = null;
-  if (sharedServices?.authorization?.authorizeOperation) {
+  {
     const authz = await sharedServices.authorization.authorizeOperation({
       requesting_domain_id: domainId,
       action,
@@ -59,7 +66,7 @@ async function authorizeAndGuardWrite({
       actor_context: actorContext,
       execution_mode: mode,
     });
-    if (!authz || authz.permitted === false) {
+    if (!authz || authz.permitted !== true) {
       throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied.`);
     }
     evidenceRef = authz.evidence_ref ?? authz.decision_id ?? null;
