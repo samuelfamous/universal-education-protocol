@@ -1175,6 +1175,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 47: Conformance report counts tests that exercise each domain
+
+Branch: `feat/conformance-evidence`, based on `feat/ci-claims-correction`
+
+The domain conformance report counted only test files that quote a domain id, so OM-D03 and OM-D07 showed no tests even though their code is tested.
+
+Acceptance criteria:
+1. A source file counts as implementing a domain only if it quotes the domain id. The three catalogue files, which list every domain id, never count.
+2. A test file counts as exercising a domain if it calls a `create*` factory exported by one of that domain's implementing modules. The report lists those files under `exercising_tests`.
+3. A domain that has implementing modules but no exercising test gets the gap "No test exercises an implementing module".
+4. Every listed module and test file exists. The markdown report shows tests naming and exercising each domain, and no domain is classified as complete.
+5. The new test fails on the previous report script and passes on the new one. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
