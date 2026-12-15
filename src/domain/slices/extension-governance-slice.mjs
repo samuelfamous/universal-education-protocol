@@ -9,6 +9,7 @@
 // belong to the runtime that executes extensions, and no limit values are set
 // here because none have been approved.
 import { DatabaseSync } from "node:sqlite";
+import { isAutomatedActor } from "../../authorization/human-authority.mjs";
 
 export const EXTENSION_VERSION_STATUS = Object.freeze({
   SUBMITTED: "SUBMITTED",
@@ -192,9 +193,7 @@ export function createExtensionGovernanceSlice({ dbPath = ":memory:", sharedServ
   }
 
   function assertHuman(context, label) {
-    const ref = String(context?.actor_ref ?? "").toLowerCase();
-    const type = String(context?.actor_type ?? "HUMAN").toUpperCase();
-    if (["AI", "AI_MODEL", "AUTOMATED", "EXTENSION"].includes(type) || /^(ai|model|bot|extension):/.test(ref)) {
+    if (isAutomatedActor(context)) {
       throw new Error(`EXTENSION_HUMAN_DECISION_REQUIRED: ${label} must be made by an accountable person.`);
     }
   }

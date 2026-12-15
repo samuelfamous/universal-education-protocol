@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { isAutomatedActor } from "../../authorization/human-authority.mjs";
 
 function assertNonEmptyString(val, fieldName) {
   if (typeof val !== "string" || val.trim().length === 0) {
@@ -624,8 +625,7 @@ export function createWave3AiAndIntegrationsSlice({
     // A person settles an UNKNOWN outcome against the other system's records.
     async reconcileConnectorExchange({ context, exchangeId, delivered, evidenceRef, note }) {
       assertScope(context);
-      const ref = String(context.actor_ref).toLowerCase();
-      if (/^(ai|model|bot|extension):/.test(ref) || ["AI", "AI_MODEL", "AUTOMATED"].includes(String(context.actor_type ?? "").toUpperCase())) {
+      if (isAutomatedActor(context)) {
         throw new Error("CONNECTOR_RECONCILIATION_HUMAN_REQUIRED: an unknown outcome is settled by an accountable person.");
       }
       assertNonEmptyString(exchangeId, "exchangeId");

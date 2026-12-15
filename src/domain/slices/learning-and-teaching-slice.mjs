@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { assertHumanAuthority } from "../../authorization/human-authority.mjs";
 import { ALLOWED_ATTENDANCE_STATUSES } from "../../offline/classroom-attendance-workflow.mjs";
 import { authorizeSliceRead } from "./slice-read-authorization.mjs";
 
@@ -791,6 +792,8 @@ export function createLearningAndTeachingSlice({
     // only. The caller states the status it expects to replace, so a concurrent
     // change is refused rather than overwritten.
     async correctAttendanceMark({ context, correction }) {
+      // Changing an official attendance record is a human decision (Stage 8.4).
+      assertHumanAuthority(context, "attendance.correct_mark");
       assertNonEmptyString(correction?.mark_id, "correction.mark_id");
       assertAttendanceStatus(correction?.expected_status, "correction.expected_status");
       assertAttendanceStatus(correction?.status, "correction.status");

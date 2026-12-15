@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { isAutomatedActor } from "../../authorization/human-authority.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { authorizeSliceRead } from "./slice-read-authorization.mjs";
 import { createSafeguardingCaseManagement } from "./safeguarding-case-management.mjs";
@@ -56,16 +57,8 @@ function assertNoProhibitedPii(obj, pathPrefix = "") {
 }
 
 function assertHumanAccountableActor(context, operationLabel) {
-  const actorRef = String(context?.actor_ref ?? "").trim().toLowerCase();
-  const actorType = String(context?.actor_type ?? "HUMAN").trim().toUpperCase();
-  if (
-    actorType === "AI" ||
-    actorType === "AI_MODEL" ||
-    actorType === "AUTOMATED" ||
-    actorRef.startsWith("ai:") ||
-    actorRef.startsWith("model:") ||
-    actorRef.startsWith("bot:")
-  ) {
+  // Shared definition (Stage 8.4): AI, bots, extensions, services and system actors.
+  if (isAutomatedActor(context)) {
     throw new Error(`AI_SAFEGUARDING_DECISION_FORBIDDEN: AI or automated actors cannot perform ${operationLabel}.`);
   }
 }

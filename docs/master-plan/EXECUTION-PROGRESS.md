@@ -767,6 +767,38 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 32: Human authority boundaries for AI and automation (Stage 8.4)
+
+Branch: `feat/human-authority-boundaries`, based on `feat/integration-exchange-integrity`
+
+Acceptance criteria:
+1. One shared definition of an automated actor, in `src/authorization/human-authority.mjs`:
+   - The actor type is AI, AI_MODEL, AUTOMATED, EXTENSION, SERVICE, SYSTEM or BOT; or
+   - the actor reference starts with `ai:`, `model:`, `bot:`, `extension:`, `service:`, `system:` or `auto:`.
+   - Before this change, each module had its own list. The assessment and safeguarding checks missed extensions, services and system actors, and the offline conflict resolver missed AI models and extensions.
+2. Decisions that now refuse automated actors (`HUMAN_AUTHORITY_REQUIRED`):
+   - Restricted access: registering, revoking, suspending, reinstating and ending memberships.
+   - Policy: publishing policy revisions. Automated quorum approvers are also refused (`GOVERNANCE_APPROVER_NOT_HUMAN`).
+   - Records: correcting official attendance.
+   - Finance: configuring a learner's fee schedule.
+3. Existing checks now use the shared definition:
+   - Grades and records: result approval, transcript entries and corrections, credential issue and revocation (`AI_ACADEMIC_DECISION_FORBIDDEN`).
+   - Safeguarding: every safeguarding decision, including closing cases (`AI_SAFEGUARDING_DECISION_FORBIDDEN`).
+   - Quarantined offline conflicts: release.
+   - Extension review, retention approvals and connector reconciliation.
+4. AI recommendations stay distinguishable from authoritative decisions:
+   - AI interaction records already mark `authoritative_academic_decision` as false.
+   - Every human decision above is attributed to a named person and audited by its own module.
+5. Regression tests (`tests/domain/human-authority-boundaries.test.mjs`, 5 tests):
+   - 4 fail on the old code. The fifth tests the new shared helper itself.
+   - Domain, offline and pilot suites: 387 pass. The release gate passes.
+
+Not built here:
+- Stage 8.1 AI governance artefacts: the use-case register, evaluation, monitoring, provider governance and incident response. These need decisions from an AI governance owner.
+- Stage 8.2 purpose-bound data access for AI.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.

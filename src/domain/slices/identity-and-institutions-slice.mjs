@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { assertHumanAuthority, isAutomatedActor } from "../../authorization/human-authority.mjs";
 
 export const IDENTITY_INSTITUTIONS_SLICE_API_VERSION = "v1";
 export const LOW_DATA_PAYLOAD_MAX_BYTES = 4096;
@@ -335,6 +336,8 @@ export function createIdentityAndInstitutionsSlice({
     mode = "ONLINE",
     occurred_at = new Date().toISOString(),
   }) {
+    // Granting access is a human decision (Stage 8.4).
+    assertHumanAuthority(actor, "identity.register_membership");
     assertNonEmptyString(target_actor_id, "target_actor_id");
     assertNonEmptyString(role, "role");
     if (status !== MEMBERSHIP_STATUS.INVITED && status !== MEMBERSHIP_STATUS.ACTIVE) {
@@ -445,6 +448,7 @@ export function createIdentityAndInstitutionsSlice({
     mode = "ONLINE",
     occurred_at = new Date().toISOString(),
   }) {
+    assertHumanAuthority(actor, "identity.revoke_membership");
     assertNonEmptyString(target_actor_id, "target_actor_id");
     assertNonEmptyString(reason, "reason");
     if (mode !== "ONLINE") {
@@ -511,6 +515,7 @@ export function createIdentityAndInstitutionsSlice({
   // Suspend, reinstate or end a membership. Online only, authorized, reason
   // required, and limited to the lifecycle transitions above.
   async function changeMembershipStatus({ actor, tenant_id, institution_id, target_actor_id, reason, toStatus, action, mode, occurred_at }) {
+    assertHumanAuthority(actor, `identity.${action}`);
     assertNonEmptyString(target_actor_id, "target_actor_id");
     assertNonEmptyString(reason, "reason");
     if (mode !== "ONLINE") {
@@ -671,6 +676,7 @@ export function createIdentityAndInstitutionsSlice({
     published_at = new Date().toISOString(),
     effective_from = published_at,
   }) {
+    assertHumanAuthority(actor, "governance.publish_policy_revision");
     assertNonEmptyString(policy_key, "policy_key");
     if (!Number.isInteger(revision) || revision < 1) {
       throw new Error("INVALID_SLICE_INPUT: revision must be a positive integer.");
@@ -678,7 +684,12 @@ export function createIdentityAndInstitutionsSlice({
     if (!Array.isArray(quorum_approvals) || quorum_approvals.length < 2) {
       throw new Error("GOVERNANCE_QUORUM_REQUIRED: At least 2 quorum approvals are required.");
     }
-    for (const approver of quorum_approvals) assertNonEmptyString(approver, "quorum_approvals[]");
+    for (const approver of quorum_approvals) {
+      assertNonEmptyString(approver, "quorum_approvals[]");
+      if (isAutomatedActor(approver)) {
+        throw new Error(`GOVERNANCE_APPROVER_NOT_HUMAN: ${approver} is an automated actor and cannot approve institutional policy.`);
+      }
+    }
     if (new Set(quorum_approvals).size !== quorum_approvals.length) {
       throw new Error("GOVERNANCE_QUORUM_DUPLICATE_APPROVER: Each quorum approval must come from a different approver.");
     }

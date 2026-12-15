@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { assertHumanAuthority } from "../../authorization/human-authority.mjs";
 
 function assertNonEmptyString(val, fieldName) {
   if (typeof val !== "string" || val.trim().length === 0) {
@@ -293,6 +294,8 @@ export function createWave2AcademicFinanceCollabSlice({
     // currency cannot change once receipts exist in the old currency.
     async configureLearnerFeeSchedule({ context, schedule }) {
       assertScope(context);
+      // What a learner is charged is a human financial decision (Stage 8.4).
+      assertHumanAuthority(context, "finance.configure_fee_schedule");
       assertNonEmptyString(schedule?.learner_ref, "schedule.learner_ref");
       requireCurrencyCode(schedule?.currency, "schedule.currency");
       const assessedMinor = requireMinorUnits(schedule?.assessed_minor ?? 0, "schedule.assessed_minor", { allowZero: true });

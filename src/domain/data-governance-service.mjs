@@ -10,6 +10,7 @@
 // someone other than its author approves it. A record with no approved rule is
 // never disposed of.
 import { DatabaseSync } from "node:sqlite";
+import { isAutomatedActor } from "../authorization/human-authority.mjs";
 
 export const DISPOSITION_METHODS = Object.freeze(["DELETE", "DEIDENTIFY", "ARCHIVE", "CRYPTOGRAPHIC_ERASURE"]);
 export const RETENTION_RULE_STATUS = Object.freeze({ PROPOSED: "PROPOSED", APPROVED: "APPROVED", REJECTED: "REJECTED" });
@@ -116,9 +117,7 @@ export function createDataGovernanceService({ dbPath = ":memory:", sharedService
   }
 
   function assertHuman(context, label) {
-    const ref = String(context?.actor_ref ?? "").toLowerCase();
-    const type = String(context?.actor_type ?? "HUMAN").toUpperCase();
-    if (["AI", "AI_MODEL", "AUTOMATED", "EXTENSION"].includes(type) || /^(ai|model|bot|extension):/.test(ref)) {
+    if (isAutomatedActor(context)) {
       throw new Error(`DATA_GOVERNANCE_HUMAN_DECISION_REQUIRED: ${label} must be made by an accountable person.`);
     }
   }
