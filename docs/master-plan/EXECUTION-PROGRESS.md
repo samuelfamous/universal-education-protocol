@@ -1377,6 +1377,23 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 60: Child release records cannot be overwritten, backdated or assumed (Stage 2.7, safeguarding)
+
+Branch: `feat/child-release-integrity`, based on `feat/authorization-obligations`
+
+Several gaps in the custody and pickup path of the safeguarding slice: registering a custody id that already existed silently replaced its details, even from another tenant. Custody, pass and handover times could be supplied by the caller, so a record could be backdated. A pass whose expiry could not be read never expired, and expiry was judged on the machine clock instead of the slice's clock. Leaving out staff acknowledgment counted as acknowledging. A reused handover id failed only after the pass had been consumed.
+
+Acceptance criteria:
+1. Registering an identical custody record again is a replay and changes nothing. Any difference under the same custody id, including from another tenant, is refused with CUSTODY_ID_CONFLICT and the original stays in force.
+2. The custody authorization time, the pass issue time and the handover time are set by the server. A caller-supplied value is refused with CALLER_TIMESTAMP_REFUSED.
+3. A pass is not issued with an expiry that cannot be read or is not in the future. At handover, an unreadable expiry counts as expired, and expiry is judged on the slice's clock.
+4. Staff acknowledgment must be exactly true. Two existing tests that left it out now pass it explicitly.
+5. A reused handover id is refused before anything changes. Consuming the pass and recording the handover happen in one transaction, and the pass is consumed only if it is still unused, so two concurrent handovers consume it once.
+6. The two slices that labelled missing authorization evidence as "uep-verified" now record null. That audit hook is not currently wired to the shared services, so this changes no stored record today.
+7. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

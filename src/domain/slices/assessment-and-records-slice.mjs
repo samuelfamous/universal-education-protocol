@@ -132,7 +132,7 @@ async function authorizeAndGuardWrite({
       actor_ref: context.actor_ref,
       execution_mode: mode,
       payload_bytes: payloadBytes,
-      evidence_ref: authz.evidence_ref ?? "uep-verified",
+      evidence_ref: authz.evidence_ref ?? null,
     });
   }
 

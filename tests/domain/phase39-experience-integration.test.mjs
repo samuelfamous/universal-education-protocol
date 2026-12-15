@@ -192,6 +192,7 @@ test("Phase 39.6: Universal Experience Integration executes end-to-end onboardin
       handover_id: "ho-chidi-01",
       learner_ref: "learner:chidi-01",
       guardian_ref: "guardian:mrs-okafor-01",
+      staff_acknowledged: true,
     },
   });
   assert.equal(handover.disposition, "RELEASE_AUTHORIZED");

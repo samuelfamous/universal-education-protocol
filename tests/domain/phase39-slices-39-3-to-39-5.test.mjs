@@ -274,6 +274,7 @@ test("Phase 39.5: Child Safeguarding & Transportation slice enforces custody aut
       handover_id: "ho-offline-01",
       learner_ref: "learner:ada-01",
       guardian_ref: "guardian:mother-01",
+      staff_acknowledged: true,
     },
   });
   assert.equal(offlineHandover.disposition, "PENDING_INSTITUTIONAL_VERIFICATION");
@@ -287,6 +288,7 @@ test("Phase 39.5: Child Safeguarding & Transportation slice enforces custody aut
       handover_id: "ho-online-01",
       learner_ref: "learner:ada-01",
       guardian_ref: "guardian:mother-01",
+      staff_acknowledged: true,
     },
   });
   assert.equal(onlineHandover.disposition, "RELEASE_AUTHORIZED");

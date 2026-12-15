@@ -135,7 +135,7 @@ async function authorizeAndGuardWrite({
       actor_ref: context.actor_ref,
       execution_mode: mode,
       payload_bytes: payloadBytes,
-      evidence_ref: authz.evidence_ref ?? "uep-verified",
+      evidence_ref: authz.evidence_ref ?? null,
     });
   }
 
@@ -285,13 +285,15 @@ export function createSafeguardingAndTransportationSlice({
       custody_id, tenant_id, institution_id, learner_ref, guardian_ref, relationship,
       authority_role, custody_restrictions, status, authorized_by, authorized_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(custody_id) DO UPDATE SET
-      authority_role = excluded.authority_role,
-      custody_restrictions = excluded.custody_restrictions,
-      status = excluded.status,
-      authorized_by = excluded.authorized_by,
-      authorized_at = excluded.authorized_at
   `);
+  const nowIso = () => new Date(now()).toISOString();
+  // Times that make up the custody and release record are the server's. A
+  // caller-supplied time could backdate an authorization or a release.
+  function refuseCallerTimestamp(record, field, label) {
+    if (record?.[field] !== undefined && record?.[field] !== null) {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server and cannot be supplied.`);
+    }
+  }
 
   const insertHandover = db.prepare(`
     INSERT INTO transit_handover_events (
@@ -379,8 +381,46 @@ export function createSafeguardingAndTransportationSlice({
       assertNonEmptyString(custody?.guardian_ref, "custody.guardian_ref");
       assertNonEmptyString(custody?.relationship, "custody.relationship");
 
+      refuseCallerTimestamp(custody, "authorized_at", "custody");
       const authorityRole = custody.authority_role ?? "CUSTODIAL_GUARDIAN";
       const custodyRestrictions = custody.custody_restrictions ?? "";
+
+      // A custody record is never silently overwritten: an identical
+      // registration is a replay, anything else under the same id is refused.
+      const existingCustody = () => db.prepare(`
+        SELECT tenant_id, institution_id, learner_ref, guardian_ref, relationship,
+               authority_role, custody_restrictions, status
+        FROM authorized_custody_guardians WHERE custody_id = ?
+      `).get(custody.custody_id);
+      const sameRegistration = (row) =>
+        row.tenant_id === context.tenant_id &&
+        row.institution_id === context.institution_id &&
+        row.learner_ref === custody.learner_ref &&
+        row.guardian_ref === custody.guardian_ref &&
+        row.relationship === custody.relationship &&
+        row.authority_role === authorityRole &&
+        row.custody_restrictions === custodyRestrictions &&
+        row.status === "ACTIVE";
+      const custodyResult = (replayed) => Object.freeze({
+        custody_id: custody.custody_id,
+        learner_ref: custody.learner_ref,
+        guardian_ref: custody.guardian_ref,
+        authority_role: authorityRole,
+        custody_restrictions: custodyRestrictions,
+        status: "ACTIVE",
+        authoritative_acceptance: true,
+        replayed,
+      });
+      const checkExisting = () => {
+        const row = existingCustody();
+        if (!row) return null;
+        if (!sameRegistration(row)) {
+          throw new Error(`CUSTODY_ID_CONFLICT: Custody ${custody.custody_id} already exists with different details and cannot be overwritten.`);
+        }
+        return custodyResult(true);
+      };
+      const earlyReplay = checkExisting();
+      if (earlyReplay) return earlyReplay;
 
       const payload = {
         custody_id: custody.custody_id,
@@ -402,7 +442,10 @@ export function createSafeguardingAndTransportationSlice({
         payload,
       });
 
-      const authorizedAt = custody.authorized_at ?? new Date().toISOString();
+      // Re-check after the authorization await: another registration may have landed.
+      const lateReplay = checkExisting();
+      if (lateReplay) return lateReplay;
+      const authorizedAt = nowIso();
       insertCustody.run(
         custody.custody_id,
         context.tenant_id,
@@ -425,6 +468,7 @@ export function createSafeguardingAndTransportationSlice({
         custody_restrictions: custodyRestrictions,
         status: "ACTIVE",
         authoritative_acceptance: true,
+        replayed: false,
       });
     },
 
@@ -438,6 +482,14 @@ export function createSafeguardingAndTransportationSlice({
       assertNonEmptyString(pass?.learner_ref, "pass.learner_ref");
       assertNonEmptyString(pass?.collector_ref, "pass.collector_ref");
       assertNonEmptyString(pass?.expires_at, "pass.expires_at");
+      refuseCallerTimestamp(pass, "issued_at", "pass");
+      const expiresAtMs = Date.parse(pass.expires_at);
+      if (!Number.isFinite(expiresAtMs)) {
+        throw new Error(`PICKUP_PASS_EXPIRY_INVALID: expires_at "${pass.expires_at}" is not a valid time.`);
+      }
+      if (expiresAtMs <= now()) {
+        throw new Error(`PICKUP_PASS_EXPIRY_INVALID: expires_at ${pass.expires_at} is not in the future.`);
+      }
 
       const nonce = pass.nonce ?? randomBytes(12).toString("hex");
       const passDigestSha256 = createHash("sha256")
@@ -472,7 +524,7 @@ export function createSafeguardingAndTransportationSlice({
         payload,
       });
 
-      const issuedAt = pass.issued_at ?? new Date().toISOString();
+      const issuedAt = nowIso();
       db.prepare(`
         INSERT INTO safeguarding_pickup_passes (
           pass_id, tenant_id, institution_id, learner_ref, collector_ref,
@@ -862,8 +914,10 @@ export function createSafeguardingAndTransportationSlice({
       assertNonEmptyString(handover?.guardian_ref, "handover.guardian_ref");
 
       const checkpointType = handover.checkpoint_type ?? "DISMISSAL_PICKUP";
-      const staffAcknowledged = handover.staff_acknowledged !== false;
+      // Acknowledgment must be explicit: leaving it out is not a yes.
+      const staffAcknowledged = handover.staff_acknowledged === true;
       const presentedPassId = handover.pass_id ?? null;
+      refuseCallerTimestamp(handover, "recorded_at", "handover");
 
       // Critical Rule: A pass/token/QR/scan alone never grants standalone authority to release a child.
       if (handover.standalone_token_release === true) {
@@ -930,7 +984,9 @@ export function createSafeguardingAndTransportationSlice({
         if (passRow.learner_ref !== handover.learner_ref || passRow.collector_ref !== handover.guardian_ref) {
           throw new Error("PICKUP_PASS_SUBJECT_MISMATCH: Pass does not match learner_ref and guardian_ref.");
         }
-        if (Date.parse(passRow.expires_at) <= Date.now()) {
+        const passExpiryMs = Date.parse(passRow.expires_at);
+        // An expiry that cannot be read is treated as expired.
+        if (!Number.isFinite(passExpiryMs) || passExpiryMs <= now()) {
           throw new Error(`PICKUP_PASS_EXPIRED: Pass ${presentedPassId} expired at ${passRow.expires_at}.`);
         }
       }
@@ -962,14 +1018,27 @@ export function createSafeguardingAndTransportationSlice({
             : "ESCALATED_HUMAN_REVIEW_REQUIRED";
 
       const releaseAuthorized = disposition === "RELEASE_AUTHORIZED";
-      const recordedAt = handover.recorded_at ?? new Date().toISOString();
+      const recordedAt = nowIso();
 
+      const existingHandover = db.prepare(`
+        SELECT handover_id FROM transit_handover_events WHERE handover_id = ?
+      `).get(handover.handover_id);
+      if (existingHandover) {
+        throw new Error(`HANDOVER_ALREADY_RECORDED: Handover ${handover.handover_id} has already been recorded.`);
+      }
+
+      // Consuming the pass and recording the handover happen together or not at all.
+      db.exec("BEGIN IMMEDIATE");
+      try {
       if (releaseAuthorized && presentedPassId) {
-        db.prepare(`
+        const consumed = db.prepare(`
           UPDATE safeguarding_pickup_passes
           SET status = 'CONSUMED', consumed_by = ?, consumed_at = ?
-          WHERE tenant_id = ? AND institution_id = ? AND pass_id = ?
+          WHERE tenant_id = ? AND institution_id = ? AND pass_id = ? AND status = 'ISSUED'
         `).run(context.actor_ref, recordedAt, context.tenant_id, context.institution_id, presentedPassId);
+        if (consumed.changes !== 1) {
+          throw new Error(`PICKUP_PASS_ALREADY_CONSUMED: Single-use pass ${presentedPassId} was consumed by another handover.`);
+        }
         passConsumed = true;
       }
 
@@ -986,6 +1055,11 @@ export function createSafeguardingAndTransportationSlice({
         context.actor_ref,
         recordedAt
       );
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
 
       emitGuardianNotificationsForLearner({
         tenantId: context.tenant_id,
