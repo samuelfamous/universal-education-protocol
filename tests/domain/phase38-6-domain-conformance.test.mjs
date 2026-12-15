@@ -37,67 +37,67 @@ const RUNTIME_SAMPLE_COMMANDS = Object.freeze({
   child_safeguarding: {
     command_name: "record_pickup_handoff",
     namespace: "safeguarding.custody",
-    payload: { tenant_id: "tenant-ng-01", learner_ref: "learner-001", guardian_ref: "guardian-001", pickup_code: "SAFE-902" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", learner_ref: "learner-001", guardian_ref: "guardian-001", pickup_code: "SAFE-902" }
   },
   teaching_and_curriculum: {
     command_name: "record_lesson_plan",
     namespace: "teaching.lesson_plans",
-    payload: { tenant_id: "tenant-ng-01", educator_ref: "actor:teacher-01", lesson_id: "les-01", plan_revision: "r1", title: "Algebra Basics" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", educator_ref: "actor:teacher-01", lesson_id: "les-01", plan_revision: "r1", title: "Algebra Basics" }
   },
   classroom_attendance: {
     command_name: "record_attendance_mark",
     namespace: "attendance.roll_calls",
-    payload: { tenant_id: "tenant-ng-01", session_id: "sess-01", learner_ref: "learner-001", status: "PRESENT" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", session_id: "sess-01", learner_ref: "learner-001", status: "PRESENT" }
   },
   learning_progress: {
     command_name: "record_learning_progress",
     namespace: "learning.mastery",
-    payload: { tenant_id: "tenant-ng-01", learner_ref: "learner-001", module_id: "mod-01", completion_pct: 100 }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", learner_ref: "learner-001", module_id: "mod-01", completion_pct: 100 }
   },
   assessment: {
     command_name: "record_score",
     namespace: "assessment.scores",
-    payload: { tenant_id: "tenant-ng-01", assessment_id: "exam-01", learner_ref: "learner-001", attempt_number: 1, score: 92 }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", assessment_id: "exam-01", learner_ref: "learner-001", attempt_number: 1, score: 92 }
   },
   credentials_and_certification: {
     command_name: "issue_credential",
     namespace: "credentials.awards",
-    payload: { tenant_id: "tenant-ng-01", learner_ref: "learner-001", credential_code: "CERT-JSS1", issued_at: "2026-12-13T12:00:00Z" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", learner_ref: "learner-001", credential_code: "CERT-JSS1", issued_at: "2026-12-13T12:00:00Z" }
   },
   laboratories_and_practical_learning: {
     command_name: "record_lab_observation",
     namespace: "labs.observations",
-    payload: { tenant_id: "tenant-ng-01", lab_session_id: "lab-chem-01", learner_ref: "learner-001", safety_cleared: true }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", lab_session_id: "lab-chem-01", learner_ref: "learner-001", safety_cleared: true }
   },
   resources_and_content: {
     command_name: "register_content_bundle",
     namespace: "resources.bundles",
-    payload: { tenant_id: "tenant-ng-01", bundle_id: "oer-math-jss1", content_digest: "sha256:oer-01", subject_code: "MATH" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", bundle_id: "oer-math-jss1", content_digest: "sha256:oer-01", subject_code: "MATH" }
   },
   collaboration: {
     command_name: "post_collaboration_note",
     namespace: "collaboration.notes",
-    payload: { tenant_id: "tenant-ng-01", thread_id: "thr-01", contributor_ref: "actor:teacher-01", note_seq: 1, summary: "Lab prep notes" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", thread_id: "thr-01", contributor_ref: "actor:teacher-01", note_seq: 1, summary: "Lab prep notes" }
   },
   family_communication: {
     command_name: "record_family_notice",
     namespace: "family.notices",
-    payload: { tenant_id: "tenant-ng-01", guardian_ref: "guardian-001", learner_ref: "learner-001", notice_ref: "ntc-01", topic: "Term Report" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", guardian_ref: "guardian-001", learner_ref: "learner-001", notice_ref: "ntc-01", topic: "Term Report" }
   },
   ai_learning_companion: {
     command_name: "record_ai_interaction",
     namespace: "ai.sessions",
-    payload: { tenant_id: "tenant-ng-01", actor_ref: "learner-001", session_id: "ai-sess-01", prompt_digest: "sha256:abc123" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", actor_ref: "learner-001", session_id: "ai-sess-01", prompt_digest: "sha256:abc123" }
   },
   institutional_operations: {
     command_name: "record_operations_task",
     namespace: "operations.tasks",
-    payload: { tenant_id: "tenant-ng-01", facility_ref: "campus-main", task_code: "SOLAR-CHECK", cycle_ref: "2026-W50", status_label: "OK" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", facility_ref: "campus-main", task_code: "SOLAR-CHECK", cycle_ref: "2026-W50", status_label: "OK" }
   },
   finance_and_bursary: {
     command_name: "record_fee_receipt",
     namespace: "finance.receipts",
-    payload: { tenant_id: "tenant-ng-01", learner_ref: "learner-001", receipt_ref: "rcpt-01", amount_minor: 5000000, currency: "NGN" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", learner_ref: "learner-001", receipt_ref: "rcpt-01", amount_minor: 5000000, currency: "NGN" }
   },
   analytics_and_reporting: {
     command_name: "generate_compliance_report",
@@ -107,7 +107,7 @@ const RUNTIME_SAMPLE_COMMANDS = Object.freeze({
   integration_and_marketplace: {
     command_name: "register_external_connector",
     namespace: "integrations.connectors",
-    payload: { tenant_id: "tenant-ng-01", connector_id: "conn-emis-01", vendor_ref: "vendor:state-emis", scope_digest: "sha256:scope-01" }
+    payload: { tenant_id: "tenant-ng-01", institution_id: "inst-lagos-01", connector_id: "conn-emis-01", vendor_ref: "vendor:state-emis", scope_digest: "sha256:scope-01" }
   }
 });
 

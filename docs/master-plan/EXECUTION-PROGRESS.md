@@ -183,6 +183,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 12: Institution-scoped commands across OM-D02 to OM-D13 (Part IV, Limits 3.1)
+
+Branch: `feat/institution-scoped-commands`, based on `feat/dispatcher-scope-binding`
+
+Closes the main gap from the item 10 baseline: 18 commands of institution-owned domains did not require `institution_id`, so a record could be written without saying which institution owns it.
+
+Acceptance criteria:
+1. Every command of a domain whose `decision_owner` is `institution` requires `tenant_id` and `institution_id`. Together with item 11, the institution must match the actor's.
+2. Platform-owned commands (device trust attestation) stay tenant-scoped only.
+3. Commands that gained the field move to capability version `2.0.0`, since callers sending the old payload are now rejected. This is the compatibility treatment the plan asks for on breaking changes (§0.5 Change control). Offline actions captured before this change keep their journaled payload; this change does not re-validate them at sync.
+4. The conformance report no longer lists any missing `institution_id` gap. It still lists OM-D09 (no runtime module) and OM-D13 (no OFFLINE mode).
+5. Regression tests fail on the old catalogue (2 of 3) and pass on the new one. The Phase 38.6 conformance fixture was updated to send `institution_id`. Existing tests pass, and the release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.

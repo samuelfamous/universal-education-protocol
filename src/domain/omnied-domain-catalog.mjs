@@ -446,7 +446,7 @@ dependencies: { domains: ["identity_and_access", "institution_governance"], plat
 capabilities: {
 commands: {
 enroll_learner: { version: "1.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "cohort_id"] },
-record_transcript_entry: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "term_id", "entry_ref"] }
+record_transcript_entry: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "term_id", "entry_ref"] }
 },
 queries: {
 get_learner_profile: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref"] }
@@ -469,9 +469,9 @@ responsibility: "Enforces verified guardian pickup custody, transit boarding/dro
 dependencies: { domains: ["identity_and_access", "learner_records"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_pickup_handoff: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "guardian_ref", "pickup_code"] },
-record_transit_checkpoint: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "route_id", "checkpoint_type"] },
-log_safeguarding_incident: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "incident_id", "severity"] }
+record_pickup_handoff: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "guardian_ref", "pickup_code"] },
+record_transit_checkpoint: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "route_id", "checkpoint_type"] },
+log_safeguarding_incident: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "incident_id", "severity"] }
 },
 queries: {
 verify_custody_clearance: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "guardian_ref"] }
@@ -494,8 +494,8 @@ responsibility: "Manages syllabi, lesson plans, and instructional units across t
 dependencies: { domains: ["identity_and_access", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_lesson_plan: { version: "1.0.0", required_fields: ["tenant_id", "educator_ref", "lesson_id", "plan_revision", "title"] },
-publish_curriculum_unit: { version: "1.0.0", required_fields: ["tenant_id", "unit_id", "subject_code", "grade_band"] }
+record_lesson_plan: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "educator_ref", "lesson_id", "plan_revision", "title"] },
+publish_curriculum_unit: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "unit_id", "subject_code", "grade_band"] }
 },
 queries: {
 get_lesson_plan: { version: "1.0.0", required_fields: ["tenant_id", "lesson_id"] }
@@ -518,7 +518,7 @@ responsibility: "Captures session roll calls, excused absences, and punctuality 
 dependencies: { domains: ["identity_and_access", "learner_records"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_attendance_mark: { version: "1.0.0", required_fields: ["tenant_id", "session_id", "learner_ref", "status"] }
+record_attendance_mark: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "session_id", "learner_ref", "status"] }
 },
 queries: {
 get_session_attendance: { version: "1.0.0", required_fields: ["tenant_id", "session_id"] }
@@ -541,7 +541,7 @@ responsibility: "Tracks learner module completion, formative skill mastery, and 
 dependencies: { domains: ["learner_records", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_learning_progress: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "module_id", "completion_pct"] }
+record_learning_progress: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "module_id", "completion_pct"] }
 },
 queries: {
 get_learner_mastery: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref"] }
@@ -564,7 +564,7 @@ responsibility: "Administers evaluations, rubric grading, attempt scoring, and m
 dependencies: { domains: ["learner_records", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_score: { version: "1.0.0", required_fields: ["tenant_id", "assessment_id", "learner_ref", "attempt_number", "score"] }
+record_score: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "assessment_id", "learner_ref", "attempt_number", "score"] }
 },
 queries: {
 get_assessment_scores: { version: "1.0.0", required_fields: ["tenant_id", "assessment_id"] }
@@ -587,7 +587,7 @@ responsibility: "Issues institutional certificates, competency badges, and compl
 dependencies: { domains: ["learner_records", "assessment", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-issue_credential: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "credential_code", "issued_at"] }
+issue_credential: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "credential_code", "issued_at"] }
 },
 queries: {
 verify_credential: { version: "1.0.0", required_fields: ["tenant_id", "credential_id"] }
@@ -610,7 +610,7 @@ responsibility: "Manages practical lab sessions, safety clearance checks, and be
 dependencies: { domains: ["learner_records", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_lab_observation: { version: "1.0.0", required_fields: ["tenant_id", "lab_session_id", "learner_ref", "safety_cleared"] }
+record_lab_observation: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "lab_session_id", "learner_ref", "safety_cleared"] }
 },
 queries: {
 get_lab_session: { version: "1.0.0", required_fields: ["tenant_id", "lab_session_id"] }
@@ -633,7 +633,7 @@ responsibility: "Manages OER packages, offline syllabus bundles, and verified ed
 dependencies: { domains: ["institution_governance", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-register_content_bundle: { version: "1.0.0", required_fields: ["tenant_id", "bundle_id", "content_digest", "subject_code"] }
+register_content_bundle: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "bundle_id", "content_digest", "subject_code"] }
 },
 queries: {
 get_content_bundle: { version: "1.0.0", required_fields: ["tenant_id", "bundle_id"] }
@@ -656,7 +656,7 @@ responsibility: "Supports moderated study groups, peer review notes, and educato
 dependencies: { domains: ["identity_and_access", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-post_collaboration_note: { version: "1.0.0", required_fields: ["tenant_id", "thread_id", "contributor_ref", "note_seq", "summary"] }
+post_collaboration_note: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "thread_id", "contributor_ref", "note_seq", "summary"] }
 },
 queries: {
 list_thread_notes: { version: "1.0.0", required_fields: ["tenant_id", "thread_id"] }
@@ -679,7 +679,7 @@ responsibility: "Delivers guardian notices, consent acknowledgments, and caregiv
 dependencies: { domains: ["identity_and_access", "learner_records", "child_safeguarding"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_family_notice: { version: "1.0.0", required_fields: ["tenant_id", "guardian_ref", "learner_ref", "notice_ref", "topic"] }
+record_family_notice: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "guardian_ref", "learner_ref", "notice_ref", "topic"] }
 },
 queries: {
 list_family_notices: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref"] }
@@ -702,7 +702,7 @@ responsibility: "Provides policy-bounded tutoring hints, rubric drafts, and stud
 dependencies: { domains: ["identity_and_access", "teaching_and_curriculum", "learning_progress", "child_safeguarding"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_ai_interaction: { version: "1.0.0", required_fields: ["tenant_id", "actor_ref", "session_id", "prompt_digest"] }
+record_ai_interaction: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "actor_ref", "session_id", "prompt_digest"] }
 },
 queries: {
 get_ai_session_summary: { version: "1.0.0", required_fields: ["tenant_id", "session_id"] }
@@ -725,7 +725,7 @@ responsibility: "Tracks campus facilities, textbook/device inventory, maintenanc
 dependencies: { domains: ["identity_and_access", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_operations_task: { version: "1.0.0", required_fields: ["tenant_id", "facility_ref", "task_code", "cycle_ref", "status_label"] }
+record_operations_task: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "facility_ref", "task_code", "cycle_ref", "status_label"] }
 },
 queries: {
 list_operations_tasks: { version: "1.0.0", required_fields: ["tenant_id", "facility_ref"] }
@@ -748,7 +748,7 @@ responsibility: "Records fee assessments, bursary awards, and offline/online pay
 dependencies: { domains: ["identity_and_access", "learner_records", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_fee_receipt: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "receipt_ref", "amount_minor", "currency"] }
+record_fee_receipt: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "receipt_ref", "amount_minor", "currency"] }
 },
 queries: {
 get_learner_fee_balance: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref"] }
@@ -794,7 +794,7 @@ responsibility: "Governs external SIS/LMS connectors and vetted third-party educ
 dependencies: { domains: ["security_and_trust", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-register_external_connector: { version: "1.0.0", required_fields: ["tenant_id", "connector_id", "vendor_ref", "scope_digest"] }
+register_external_connector: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "connector_id", "vendor_ref", "scope_digest"] }
 },
 queries: {
 get_external_connector: { version: "1.0.0", required_fields: ["tenant_id", "connector_id"] }
