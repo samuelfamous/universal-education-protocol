@@ -123,7 +123,9 @@ function initSchema(db) {
   `);
 }
 
-export function createAiDataGovernance({ dbPath = ":memory:", sharedServices = null, now = () => Date.now() } = {}) {
+// processorRegister (optional): when given, an AI provider receives a data
+// category only while it is an approved processor for that category.
+export function createAiDataGovernance({ dbPath = ":memory:", sharedServices = null, processorRegister = null, now = () => Date.now() } = {}) {
   const db = new DatabaseSync(dbPath);
   initSchema(db);
   const iso = () => new Date(now()).toISOString();
@@ -368,7 +370,14 @@ export function createAiDataGovernance({ dbPath = ":memory:", sharedServices = n
       if (use !== "INFERENCE" && use !== "TRAINING") throw new Error("INVALID_FIELD: use must be INFERENCE or TRAINING.");
       if (use === "TRAINING" && !p.training_basis_ref) throw new Error(`AI_TRAINING_USE_FORBIDDEN: purpose ${purposeId} names no documented training basis.`);
       const version = activeVersion(context, aiSystem);
+      if (processorRegister) {
+        const pc = processorRegister.checkProcessor({ tenantId, institutionId, processorRef: version.provider_ref, dataCategory });
+        if (!pc.permitted) throw new Error(`${pc.reason}: ${version.provider_ref} may not receive ${dataCategory}.`);
+      }
       const decision = await authorize(context, "ai.access_data", `ai_purpose:${purposeId}`, { purpose_id: purposeId, data_category: dataCategory });
+      if (processorRegister && !processorRegister.checkProcessor({ tenantId, institutionId, processorRef: version.provider_ref, dataCategory }).permitted) {
+        throw new Error(`PROCESSOR_NOT_APPROVED: ${version.provider_ref} lost approval while this access was authorized.`);
+      }
       if (db.prepare("SELECT 1 FROM ai_data_accesses WHERE tenant_id = ? AND institution_id = ? AND access_id = ?").get(tenantId, institutionId, id)) {
         throw new Error(`AI_ACCESS_ID_EXISTS: ${id}`);
       }

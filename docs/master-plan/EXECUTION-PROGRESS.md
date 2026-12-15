@@ -1285,6 +1285,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 54: Processor accountability for outside parties handling personal data (Stage 10.3)
+
+Branch: `feat/processor-accountability`, based on `feat/search-leakage`
+
+AI providers, connector vendors and other outside processors receive personal data, but nothing recorded which processors were approved, for what data, under which agreement, or when they were last reviewed.
+
+Acceptance criteria:
+1. A processor is recorded with its services, the data categories it may receive, where it processes them, its agreement, its sub-processors, a security assessment and a future review date. Wildcard categories are refused.
+2. One person proposes a revision and another approves it. Automated actors can do neither. An approval replaces the earlier approved revision.
+3. A processor may receive a category only while it is approved, its review date has not passed and the category is approved. A suspension takes effect at once and lasts until a newer revision is approved. The register lists overdue reviews.
+4. When AI data governance is given the register, an AI provider receives a data category only while it is an approved processor for it. This is checked before and after authorization.
+5. Two concurrent decisions on one revision cannot both be recorded.
+6. The new tests fail on the previous code and pass on the new code. The release gate passes. Connector vendors are not yet checked against the register.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
@@ -1303,3 +1319,4 @@ Status: closed. Release gate PASS.
 - An offline classification for each catalogue workflow, proposed and approved by its responsible domain (UEP-OFFLINE-001 section 3). Until then every workflow is treated as online-required.
 - Which data subject rights apply in each institution's jurisdiction, and any response deadline policy (UEP-PRIVACY-001 section 11).
 - Each institution's jurisdiction, any residency rules, and the transfer authorities (agreements or other mechanisms) for moving data between jurisdictions (UEP-PRIVACY-001 section 12).
+- Which outside processors (AI providers, connector vendors, hosting) are approved, for which data, and how often they are reviewed (Stage 10.3).
