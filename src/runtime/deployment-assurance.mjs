@@ -34,6 +34,38 @@ function parseNodeVersion(versionString) {
   };
 }
 
+// Supply-chain checks over every package in the lockfile, not only direct
+// dependencies: each must be pinned by a sha512 integrity hash and fetched over
+// https, and none may run install scripts unless explicitly allowed. A package
+// already installed under node_modules must be the version the lockfile pins.
+export function verifyLockfileSupplyChain(lock, { rootDir = null, allowedInstallScripts = [] } = {}) {
+  const findings = [];
+  const allowed = new Set(allowedInstallScripts);
+  for (const [path, entry] of Object.entries(lock?.packages ?? {})) {
+    if (path === "" || entry?.link === true) continue;
+    const name = path.replace(/^.*node_modules\//, "");
+    if (typeof entry.integrity !== "string" || !entry.integrity.startsWith("sha512-")) {
+      findings.push({ package: name, issue: "INTEGRITY_NOT_SHA512" });
+    }
+    if (typeof entry.resolved !== "string" || !entry.resolved.startsWith("https://")) {
+      findings.push({ package: name, issue: "SOURCE_NOT_HTTPS_REGISTRY" });
+    }
+    if (entry.hasInstallScript === true && !allowed.has(name)) {
+      findings.push({ package: name, issue: "INSTALL_SCRIPT_NOT_ALLOWED" });
+    }
+    if (rootDir !== null) {
+      const installedManifest = resolve(rootDir, path, "package.json");
+      if (existsSync(installedManifest)) {
+        const installed = JSON.parse(readFileSync(installedManifest, "utf8"));
+        if (installed.version !== entry.version) {
+          findings.push({ package: name, issue: "INSTALLED_VERSION_MISMATCH", locked: entry.version, installed: installed.version });
+        }
+      }
+    }
+  }
+  return Object.freeze(findings.map((f) => Object.freeze(f)));
+}
+
 export function verifyDeploymentReproducibility({
   rootDir = process.cwd(),
   nodeVersion = process.versions.node
@@ -104,6 +136,14 @@ export function verifyDeploymentReproducibility({
     }
   }
 
+  const supplyChainFindings = verifyLockfileSupplyChain(lock, { rootDir: resolvedRoot });
+  if (supplyChainFindings.length > 0) {
+    const first = supplyChainFindings[0];
+    throw new Error(
+      `Supply-chain check failed for ${supplyChainFindings.length} lockfile entr${supplyChainFindings.length === 1 ? "y" : "ies"}; first: ${first.package} ${first.issue}`
+    );
+  }
+
   for (const forbiddenFile of FORBIDDEN_REPO_FILES) {
     if (existsSync(resolve(resolvedRoot, forbiddenFile))) {
       throw new Error(`Forbidden unignored runtime/secret artifact present in repository root: ${forbiddenFile}`);
@@ -128,6 +168,7 @@ export function verifyDeploymentReproducibility({
     startupCommand: pkg.scripts.start,
     packagedFiles: Object.freeze([...pkg.files]),
     lockfileVersion: lock.lockfileVersion,
+    lockedPackagesChecked: Object.keys(lock.packages ?? {}).filter((p) => p !== "").length,
     productionDependencies: Object.freeze(Object.keys(declaredDeps).sort())
   });
 }

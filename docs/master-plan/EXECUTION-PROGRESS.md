@@ -1573,6 +1573,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 73: Supply-chain checks cover every locked package (Stage 10, DoD row D1)
+
+Branch: `feat/supply-chain-lockfile`, based on `feat/cross-domain-read-obligations`
+
+Item 73 was first meant to check the workflow orchestrator and the integration bus for the gaps closed in items 59 and 70 to 72. Both route every call through the dispatcher, so item 71 already covers them. Definition-of-done row D1 lists supply-chain scanning as open. The deployment check verified integrity for direct dependencies only. It never checked transitive packages, where packages are fetched from, or install scripts, and nothing confirmed that the installed packages match the lockfile.
+
+Acceptance criteria:
+1. Every lockfile package, transitive ones included, must have a sha512 integrity hash and an https source. Anything else is reported.
+2. A package with an install script is reported unless it is explicitly allowed. The allow-list is empty because no current package has one.
+3. A package already installed under node_modules at a version different from the lockfile's is reported.
+4. The deployment reproducibility check, which the release gate runs, fails on any finding. It reports how many locked packages it checked.
+5. This is not vulnerability scanning: checking against an advisory database needs network access and a chosen source, and remains open under D1.
+6. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
