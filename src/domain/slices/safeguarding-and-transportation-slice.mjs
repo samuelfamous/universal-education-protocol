@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { authorizeSliceRead } from "./slice-read-authorization.mjs";
+import { createSafeguardingCaseManagement } from "./safeguarding-case-management.mjs";
 
 export const SLICE_LOW_DATA_MAX_BYTES = 4096;
 
@@ -344,7 +345,20 @@ export function createSafeguardingAndTransportationSlice({
     return Object.freeze(created);
   }
 
+  // Stage 7.7: concerns, case ownership, restricted access, referral, escalation,
+  // independent closure review and hash-chained case evidence.
+  const caseManagement = createSafeguardingCaseManagement({
+    db,
+    sharedServices,
+    dataBoundary,
+    offlineBridge,
+    guardWrite: (args) => authorizeAndGuardWrite({ sharedServices, dataBoundary, ...args }),
+    assertHuman: assertHumanAccountableActor,
+  });
+
   return Object.freeze({
+    ...caseManagement,
+
     // 39.5.1 — Guardian Authority, Approved Collectors & Custody Restrictions
     async registerAuthorizedGuardian({ context, custody, mode = "ONLINE" }) {
       if (mode !== "ONLINE") {

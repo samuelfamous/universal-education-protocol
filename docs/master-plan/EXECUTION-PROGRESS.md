@@ -422,6 +422,57 @@ Not built here: timetable generation, recurring bookings, room capacity, and boo
 
 Status: closed. Release gate PASS.
 
+## Item 24: Safeguarding concerns and case lifecycle (Stage 7.7, OM-D10 safeguarding unit)
+
+Branch: `feat/safeguarding-cases`, based on `feat/resource-bookings`
+
+Builds on decision DOMAIN-OWN-01: safeguarding is its own accountability unit inside OM-D10, and the institution's designated safeguarding lead owns it. The code lives in `src/domain/slices/safeguarding-case-management.mjs` and is part of the safeguarding slice. It writes to the `safeguarding.incidents` namespace.
+
+Acceptance criteria:
+1. Concerns and reports:
+   - Any authorized person can report a concern (`reportConcern`).
+   - Reporting also works offline, so a concern is never lost. An offline report is queued for sync.
+   - The reporter gets no further access to the case.
+   - A case id cannot be reused.
+2. Case ownership and lifecycle. Statuses are REPORTED, ASSIGNED, INVESTIGATING, REFERRED, CLOSURE_REQUESTED and CLOSED.
+   - Assigning an owner moves a case from REPORTED to ASSIGNED.
+   - Handing a case over to a new owner requires a reason and is recorded.
+   - Only the owner can start an investigation, record a risk assessment, record a referral, add a member, or request closure.
+   - Any other move is refused (`SAFEGUARDING_CASE_TRANSITION_FORBIDDEN`).
+   - Every decision is online only (`OFFLINE_SAFEGUARDING_DECISION_FORBIDDEN`).
+3. Risk assessment records the institution's own risk label and a written rationale. No risk scale is assumed, because the plan does not give one.
+4. Restricted records:
+   - A case can be read only with `safeguarding.read_case` authorization and by one of these people:
+     - the owner;
+     - a member the owner added for a stated purpose;
+     - the person an escalation went to;
+     - while closure is pending, someone authorized to review closures who is not the reporter.
+   - Anyone else is refused (`SAFEGUARDING_CASE_ACCESS_RESTRICTED`).
+   - Every read is recorded on the case.
+5. Non-retaliation and conflict of interest:
+   - Someone named in the concern can never assign, own, join, receive, review, reopen or read the case (`SAFEGUARDING_CONFLICT_OF_INTEREST`).
+   - Only the owner sees who reported the concern. Everyone else sees `WITHHELD`.
+6. Escalation: the owner or a case member can escalate. A reason is required, and the person the case is escalated to gains access.
+7. Independent review:
+   - Closure is two steps. The owner requests closure with an outcome. Then someone who is not the owner and is not named in the concern approves it or sends it back (`SAFEGUARDING_INDEPENDENT_REVIEW_REQUIRED`).
+   - A closed case can be reopened, with a reason, for follow-up.
+8. Accountable human authority: AI and automated actors cannot make any case decision (`AI_SAFEGUARDING_DECISION_FORBIDDEN`).
+9. Evidence integrity:
+   - Every step is an append-only case event, chained by SHA-256 hashes.
+   - Cases, events and access grants cannot be deleted, and events cannot be edited.
+   - `verifySafeguardingCaseEvidence` recomputes the chain. It reports the first broken event, even if someone bypassed the database triggers.
+10. Regression tests (`tests/domain/safeguarding-cases.test.mjs`, 10 tests):
+    - The test file fails to load on the old code, because the case module and its statuses do not exist there. All 10 tests pass on the new code.
+    - Existing tests pass, and the release gate passes.
+
+Not built here:
+- Emergency authority.
+- Safeguarding policy configuration.
+- Classroom Safeguarding Terminal outage and recovery rules.
+- Data classification and retention for safeguarding records. These are still open governance decisions.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
