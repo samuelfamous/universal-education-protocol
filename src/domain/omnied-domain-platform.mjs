@@ -20,7 +20,9 @@ export function createOmniEdDomainPlatform({
   authorizeUepAction,
   publishDomainEvent = null,
   authorizeDataAccess = null,
-  nowFn = () => new Date().toISOString()
+  nowFn = () => new Date().toISOString(),
+  verifyObligations = null,
+  requireDecisionEvidence = process.env.NODE_ENV === "production"
 } = {}) {
   if (typeof authorizeUepAction !== "function") {
     throw new TypeError("authorizeUepAction is required to bridge the OmniEd domain runtime to the UEP trust foundation.");
@@ -45,7 +47,9 @@ export function createOmniEdDomainPlatform({
     lifecycleManager,
     authorizeDispatch: authorizeUepAction,
     publishDomainEvent,
-    nowFn
+    nowFn,
+    verifyObligations,
+    requireDecisionEvidence
   });
   const workflowOrchestrator = createCrossDomainWorkflowOrchestrator({
     registry,

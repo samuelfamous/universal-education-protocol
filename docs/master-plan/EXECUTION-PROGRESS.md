@@ -1544,6 +1544,20 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 71: The domain dispatcher enforces obligations and decision evidence (Stage 2.7)
+
+Branch: `feat/dispatcher-obligations-evidence`, based on `feat/decision-evidence-required`
+
+The domain dispatcher had the same two gaps that items 59 and 70 closed in the shared authorization service. It dropped obligations attached to a PERMIT, and it accepted a PERMIT with no decision evidence.
+
+Acceptance criteria:
+1. A PERMIT with obligations runs the handler only when a configured verifier confirms they are satisfied and verified. With no verifier, a failing verifier or a "no", the command is refused and the handler never runs. Obligations that are not a list are refused.
+2. When decision evidence is required (the default in production), a PERMIT without it is refused with DECISION_EVIDENCE_MISSING and the handler never runs.
+3. The domain platform passes `verifyObligations` and `requireDecisionEvidence` through to the dispatcher.
+4. The new test fails on the previous code and passes on the new code, except the satisfied-obligations case, which ran before too. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
