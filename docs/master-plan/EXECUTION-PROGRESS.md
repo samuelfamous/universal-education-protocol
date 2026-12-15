@@ -106,6 +106,28 @@ Status: closed. Release gate PASS.
 
 - 15 December 2026: Samuel selected **OM-D01 to OM-D13** as the official domain catalogue. The 15 canonical product domains are to be treated as accountability units mapped onto it. The ownership questions (safeguarding within OM-D10, the D02/D03 and D08/D09 pairs, and Security and Trust as cross-cutting) remain open for governance.
 
+## Item 7: Domain registry reconciliation on OM-D01 to OM-D13 (Stage 4.1)
+
+Branch: `feat/domain-catalogue-reconciliation`, based on `feat/workflow-orchestration-safety`
+
+Acceptance criteria:
+1. The code records OM-D01 to OM-D13 as the authoritative catalogue and the 15 canonical product domains as accountability units, citing the governance decision.
+2. Existing identifiers are preserved. No OM-D identifier, runtime module or ownership assignment is changed.
+3. Each accountability unit's OM-D mapping is derived from its runtime modules, so the layers cannot drift apart.
+4. A unit that spans several OM-D domains, or that is cross-cutting, is never marked as settled.
+5. The open ownership questions are recorded as `OPEN` in code (`OPEN_DOMAIN_OWNERSHIP_QUESTIONS`): DOMAIN-OWN-01 safeguarding within OM-D10, DOMAIN-OWN-02 the D02/D03 split, DOMAIN-OWN-03 the D08/D09 split with no runtime module for D09, and DOMAIN-OWN-04 Security and Trust as cross-cutting.
+6. Every OM-D domain is covered by a unit or by an open question.
+7. Regression tests pass, existing tests pass, and the release gate passes.
+
+Not changed, by design: `docs/acceptance/MATURITY_CLASSIFICATION_LEDGER.md` and `src/domain/omnied-implementation-maturity.mjs`. The maturity module has uncommitted local changes, and acceptance documents are being edited in parallel for Phase 42. Restating the ledger and release evidence against OM-D01 to OM-D13 is a follow-up item.
+
+Status: closed. Release gate PASS.
+
+## Decisions waiting on Samuel
+
+- DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
+- Merging `integration/master-plan` and the stacked feature branches into `main`. Not done: `main` has uncommitted local work.
+
 ## Open governance decisions (not decided here)
 
 - Domain catalogue: whether OM-D01 to OM-D13 or the 15 canonical product domains are authoritative, and the ownership questions for safeguarding, D02/D03, D08/D09 and Security and Trust. See `DOMAIN-CATALOGUE-13-VS-15-COMPARISON.md` in the project files.

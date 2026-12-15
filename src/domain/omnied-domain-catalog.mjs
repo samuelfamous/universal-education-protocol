@@ -10,9 +10,11 @@ export const DOMAIN_IMPLEMENTATION_STATUS = Object.freeze({
 });
 
 /**
- * Layer 1: The 15 Canonical Product Domains defining OmniEd's complete architectural scope.
-* Distinguishes product boundaries from executable runtime registrations and granular capabilities.
-*/
+ * Layer 1: The authoritative OmniEd domain catalogue, OM-D01 to OM-D13.
+ * Governance decision (15 December 2026, recorded in docs/master-plan/EXECUTION-PROGRESS.md):
+ * OM-D01..OM-D13 is the official catalogue. The 15 "canonical product domains"
+ * below are accountability units mapped onto it; they do not define new domains.
+ */
 export const OMNIED_RECONCILED_LOGICAL_DOMAIN_IDS = Object.freeze([
   "OM-D01",
   "OM-D02",
@@ -207,6 +209,96 @@ assigned_runtime_domain_ids: Object.freeze(["security_and_trust"]),
 assigned_capabilities: Object.freeze(["cryptographic_authority_enforcement", "device_trust_attestation", "tamper_evident_audit_verification"])
 })
 ]);
+
+export const OMNIED_AUTHORITATIVE_DOMAIN_CATALOGUE = Object.freeze({
+  catalogue: "OM-D01..OM-D13",
+  decided_on: "2026-12-15",
+  decision_record: "docs/master-plan/EXECUTION-PROGRESS.md",
+  canonical_product_domains_role: "ACCOUNTABILITY_UNITS"
+});
+
+export const DOMAIN_MAPPING_STATUS = Object.freeze({
+  MAPPED: "MAPPED",
+  SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE: "SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE",
+  CROSS_CUTTING_PENDING_GOVERNANCE: "CROSS_CUTTING_PENDING_GOVERNANCE",
+  OWNERSHIP_PENDING_GOVERNANCE: "OWNERSHIP_PENDING_GOVERNANCE"
+});
+
+/**
+ * Ownership questions that the catalogue decision did not settle. They are
+ * recorded as open and must not be treated as decided by code or evidence.
+ */
+export const OPEN_DOMAIN_OWNERSHIP_QUESTIONS = Object.freeze([
+  Object.freeze({
+    question_id: "DOMAIN-OWN-01",
+    summary: "Whether child safeguarding stays within OM-D10 or becomes a separately accountable domain.",
+    logical_domain_ids: Object.freeze(["OM-D10"]),
+    accountability_unit_ids: Object.freeze(["child_safeguarding_and_transportation", "institutional_operations"]),
+    status: "OPEN"
+  }),
+  Object.freeze({
+    question_id: "DOMAIN-OWN-02",
+    summary: "How teaching_learning_and_curriculum maps to OM-D02 (Learning and Curriculum) and OM-D03 (Teaching and Delivery).",
+    logical_domain_ids: Object.freeze(["OM-D02", "OM-D03"]),
+    accountability_unit_ids: Object.freeze(["teaching_learning_and_curriculum"]),
+    status: "OPEN"
+  }),
+  Object.freeze({
+    question_id: "DOMAIN-OWN-03",
+    summary: "How family_engagement_and_communication maps to OM-D08 (Family Experience) and OM-D09 (Communication and Community); OM-D09 has no runtime module of its own.",
+    logical_domain_ids: Object.freeze(["OM-D08", "OM-D09"]),
+    accountability_unit_ids: Object.freeze(["family_engagement_and_communication"]),
+    status: "OPEN"
+  }),
+  Object.freeze({
+    question_id: "DOMAIN-OWN-04",
+    summary: "Whether Security and Trust is confirmed as a cross-cutting shared capability rather than a domain in release evidence.",
+    logical_domain_ids: Object.freeze([]),
+    accountability_unit_ids: Object.freeze(["security_and_trust"]),
+    status: "OPEN"
+  })
+]);
+
+function deriveAccountabilityUnitMappings() {
+  const openByUnit = new Map();
+  for (const q of OPEN_DOMAIN_OWNERSHIP_QUESTIONS) {
+    for (const unitId of q.accountability_unit_ids) {
+      if (!openByUnit.has(unitId)) openByUnit.set(unitId, []);
+      openByUnit.get(unitId).push(q.question_id);
+    }
+  }
+  return Object.freeze(
+    OMNIED_CANONICAL_PRODUCT_DOMAINS.map((unit) => {
+      const logical = [];
+      let crossCutting = false;
+      for (const runtimeId of unit.assigned_runtime_domain_ids) {
+        const mapped = RUNTIME_TO_LOGICAL_DOMAIN_MAP[runtimeId];
+        if (mapped === "CROSS_CUTTING_SECURITY_AND_TRUST") {
+          crossCutting = true;
+        } else if (mapped && !logical.includes(mapped)) {
+          logical.push(mapped);
+        }
+      }
+      const openQuestions = openByUnit.get(unit.canonical_domain_id) ?? [];
+      let status = DOMAIN_MAPPING_STATUS.MAPPED;
+      if (crossCutting) status = DOMAIN_MAPPING_STATUS.CROSS_CUTTING_PENDING_GOVERNANCE;
+      else if (logical.length > 1) status = DOMAIN_MAPPING_STATUS.SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE;
+      else if (openQuestions.length > 0) status = DOMAIN_MAPPING_STATUS.OWNERSHIP_PENDING_GOVERNANCE;
+      return Object.freeze({
+        accountability_unit_id: unit.canonical_domain_id,
+        logical_domain_ids: Object.freeze(logical.sort()),
+        mapping_status: status,
+        open_question_ids: Object.freeze(openQuestions.slice())
+      });
+    })
+  );
+}
+
+/**
+ * The 15 canonical product domains as accountability units under OM-D01..OM-D13.
+ * Derived from runtime module assignments so the two layers cannot drift apart.
+ */
+export const ACCOUNTABILITY_UNIT_TO_LOGICAL_DOMAIN_MAP = deriveAccountabilityUnitMappings();
 
 /**
 * Layer 2: Stable executable runtime domain module IDs registered on OmniEdDomainPlatform.
