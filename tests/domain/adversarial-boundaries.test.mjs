@@ -36,11 +36,14 @@ async function rejectsCoded(promise, re) {
 }
 
 // ---- AI data governance -------------------------------------------------------
-const aiPurpose = { purpose_id: "p1", description: "d", use_case: "u", lawful_basis: "l", data_category: "C", allowed_fields: ["f"], ai_systems: ["ai:tutor"] };
+const aiPurpose = { purpose_id: "p1", description: "d", use_case: "u", lawful_basis: "l", risk_tier: "t", data_category: "C", allowed_fields: ["f"], ai_systems: ["ai:tutor"] };
 async function aiWorld(sharedServices = permitAll) {
   const gov = createAiDataGovernance({ sharedServices });
   await gov.proposeAiPurpose({ context: A("staff:a"), purpose: aiPurpose });
   await gov.decideAiPurpose({ context: A("staff:b"), purposeId: "p1", approve: true, note: "ok" });
+  await gov.registerAiSystem({ context: A("staff:a"), system: { system_ref: "ai:tutor", provider_ref: "prov", description: "d" } });
+  await gov.proposeAiSystemVersion({ context: A("staff:a"), systemRef: "ai:tutor", version: { model_id: "m", model_version: "1", configuration_profile_ref: "c", risk_tier: "t", change_summary: "s" } });
+  await gov.recordAiSystemEvaluation({ context: A("staff:b"), systemRef: "ai:tutor", versionNo: 1, evaluationRef: "e", outcome: "PASSED", note: "n" });
   const ai = { ...A("ai:tutor"), actor_type: "AI" };
   await gov.prepareAiInput({ context: ai, accessId: "acc1", purposeId: "p1", dataCategory: "C", records: [{ record_ref: "r1", fields: { f: 1, secret: 2 } }] });
   await gov.recordAiOutput({ context: ai, outputId: "o1", accessIds: ["acc1"], outputKind: "SUMMARY", outputDigest: digest("x"), uncertaintyStatement: "u" });

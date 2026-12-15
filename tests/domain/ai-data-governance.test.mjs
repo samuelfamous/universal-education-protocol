@@ -35,13 +35,25 @@ const purpose = {
   description: "Suggest reading practice from recent reading assessments.",
   use_case: "LEARNER_PRACTICE_RECOMMENDATION",
   lawful_basis: "PUBLIC_TASK",
+  risk_tier: "TEST_TIER",
   data_category: "ASSESSMENT_RESULTS",
   allowed_fields: ["reading_level", "recent_scores"],
   ai_systems: ["ai:reading-tutor"],
 };
 const digest = (s) => `sha256:${createHash("sha256").update(s).digest("hex")}`;
 
+// Registers the tutor with one evaluated model version (item 39), once per service.
+const registered = new WeakSet();
+async function registerTutor(gov) {
+  if (registered.has(gov)) return;
+  registered.add(gov);
+  await gov.registerAiSystem({ context: lead, system: { system_ref: "ai:reading-tutor", provider_ref: "provider:test", description: "Reading tutor" } });
+  await gov.proposeAiSystemVersion({ context: lead, systemRef: "ai:reading-tutor", version: { model_id: "tutor-model", model_version: "1.0.0", configuration_profile_ref: "profile:default", risk_tier: "TEST_TIER", change_summary: "Initial version." } });
+  await gov.recordAiSystemEvaluation({ context: dpo, systemRef: "ai:reading-tutor", versionNo: 1, evaluationRef: "eval:tutor-1", outcome: "PASSED", note: "Evaluation report reviewed." });
+}
+
 async function approved(gov, p = purpose) {
+  await registerTutor(gov);
   await gov.proposeAiPurpose({ context: lead, purpose: p });
   await gov.decideAiPurpose({ context: dpo, purposeId: p.purpose_id, approve: true, note: "Reviewed against data protection impact assessment." });
 }

@@ -970,6 +970,38 @@ Not built here: ADR-016 5.8 secure delivery (encryption, recipient authenticatio
 
 Status: closed. Release gate PASS.
 
+## Item 39: AI model governance aligned with UEP-ADR-017 (Stage 8.1 / 8.3)
+
+Branch: `feat/ai-model-governance`, based on `feat/portability-adr016`
+
+UEP-ADR-017 (AI model governance and evaluation) is PROPOSED and not approved. No conformance is claimed. This item adds to item 33 what can be built without the governance values ADR-017 leaves open.
+
+Acceptance criteria:
+1. Model identity (5.4):
+   - AI systems are registered with their provider.
+   - Each model version records its model id, version, configuration profile, risk tier and change summary.
+   - Every data access and output records the exact version used. `getAiOutput` returns it.
+2. Evaluation before use (5.9, 5.14, scenario 4):
+   - A new version is unusable until someone other than its proposer records an evaluation reference and outcome.
+   - PASSED makes it the version in use. FAILED blocks it, and the previous evaluated version stays in use.
+   - Data read by an older version cannot back an output from a newer one (`AI_SYSTEM_VERSION_CHANGED`).
+   - Unregistered systems and systems with no evaluated version get no data.
+3. Containment (5.13):
+   - Anyone authorized can report an AI incident.
+   - A person can suspend a system, which stops its data access and outputs at once. Someone other than the person who suspended it must reinstate it.
+4. Training (5.6):
+   - Data is read for training only under a purpose that names a documented training basis.
+   - Training reads can never back an output.
+5. Risk tiering (5.10): purposes and model versions must carry the risk tier governance gave them. The tiers themselves are not defined here.
+6. Scenario 3 (prompt injection): an AI cannot request an export, propose a purpose or propose a model version, and fields outside the purpose never reach it.
+7. Model versions and incidents are append-only in storage.
+8. Updated fixtures: item 33 tests and the item 37 adversarial suite now register an evaluated model version and give purposes a risk tier. No assertion was weakened.
+9. New tests (`tests/domain/ai-model-governance.test.mjs`, 7 tests): all 7 fail on the old code. Domain, offline and pilot suites: 433 pass.
+
+Still needs an AI governance owner (ADR-017 open questions): the risk tiers, evaluation criteria and regression thresholds, monitoring, provider due diligence and incident severity.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
