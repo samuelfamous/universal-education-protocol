@@ -194,15 +194,72 @@ function initSchema(db) {
     const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
     if (!cols.includes("revision")) db.exec(`ALTER TABLE ${table} ADD COLUMN revision INTEGER NOT NULL DEFAULT 1`);
   }
+  // Stage 7.8 family communication: guardian verification and acknowledgement.
+  // Records made before verification existed are labelled UNVERIFIED.
+  const addColumn = (table, column, ddl) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+  };
+  addColumn("family_notices", "guardian_verification", "TEXT NOT NULL DEFAULT 'UNVERIFIED'");
+  addColumn("family_notices", "acknowledged_by", "TEXT");
+  addColumn("family_notices", "acknowledged_at", "TEXT");
+  addColumn("parental_consents", "guardian_verification", "TEXT NOT NULL DEFAULT 'UNVERIFIED'");
+  // One successor per consent record. Older data that already forked keeps
+  // working: the index is skipped and those chains read as ambiguous (not consent).
+  try {
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_parental_consents_single_successor
+      ON parental_consents (tenant_id, institution_id, supersedes_consent_id) WHERE supersedes_consent_id IS NOT NULL`);
+  } catch {
+    // Left to the ambiguity checks in findConsentHeads.
+  }
 }
 
 export function createWave1SchoolOperationsSlice({
   dbPath = ":memory:",
   sharedServices = null,
   offlineBridge = null,
+  resolveGuardianAuthority = null,
 } = {}) {
   const db = new DatabaseSync(dbPath);
   initSchema(db);
+
+  // Audience authorization for family communication. With a resolver configured,
+  // a guardian without current authority for the learner is refused, and so is a
+  // resolver failure. Without one, the record is labelled UNVERIFIED rather than
+  // presented as verified.
+  async function verifyGuardian(context, learnerRef, guardianRef) {
+    if (typeof resolveGuardianAuthority !== "function") return "UNVERIFIED";
+    let result;
+    try {
+      result = await resolveGuardianAuthority({
+        tenant_id: context.tenant_id,
+        institution_id: context.institution_id,
+        learner_ref: learnerRef,
+        guardian_ref: guardianRef,
+      });
+    } catch {
+      result = null;
+    }
+    if (result?.authorized !== true) {
+      throw new Error(`GUARDIAN_AUTHORITY_REFUSED: ${guardianRef} has no verified authority for ${learnerRef}.`);
+    }
+    return "VERIFIED";
+  }
+
+  // The current consent records for a learner, guardian and scope: those no
+  // other record supersedes. More than one means the chain is ambiguous.
+  function findConsentHeads(context, learnerRef, guardianRef, scope) {
+    const rows = db.prepare(`
+      SELECT c.* FROM parental_consents c
+      WHERE c.tenant_id = ? AND c.institution_id = ? AND c.learner_ref = ? AND c.guardian_ref = ? AND c.consent_scope = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM parental_consents n
+          WHERE n.tenant_id = c.tenant_id AND n.institution_id = c.institution_id AND n.supersedes_consent_id = c.consent_id
+        )
+      ORDER BY c.recorded_at DESC, c.consent_id DESC
+    `).all(context.tenant_id, context.institution_id, learnerRef, guardianRef, scope);
+    return rows;
+  }
 
   async function authorize({ domainId, action, resourceRef, context, mode }) {
     // Fail closed: no authorization service, an explicitly unauthenticated
@@ -779,6 +836,7 @@ export function createWave1SchoolOperationsSlice({
         context,
         mode,
       });
+      const guardianVerification = await verifyGuardian(context, notice.learner_ref, notice.guardian_ref);
 
       const existing = db.prepare(`
         SELECT notice_ref FROM family_notices
@@ -800,8 +858,8 @@ export function createWave1SchoolOperationsSlice({
         INSERT INTO family_notices (
           tenant_id, institution_id, notice_ref, learner_ref, guardian_ref,
           topic, message_summary, delivery_recorded, underlying_action_completed,
-          authoritative_acceptance, recorded_by, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)
+          authoritative_acceptance, recorded_by, recorded_at, guardian_verification
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)
       `).run(
         context.tenant_id,
         context.institution_id,
@@ -812,7 +870,8 @@ export function createWave1SchoolOperationsSlice({
         summary,
         offlineMeta.authoritative_acceptance ? 1 : 0,
         context.actor_ref,
-        now
+        now,
+        guardianVerification
       );
 
       return Object.freeze({
@@ -823,9 +882,46 @@ export function createWave1SchoolOperationsSlice({
         summary,
         delivery_recorded: true,
         underlying_action_completed: false,
+        guardian_verification: guardianVerification,
+        acknowledged: false,
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
+      });
+    },
+
+    // Only the guardian the notice was addressed to can acknowledge it.
+    // Acknowledgement is not completion of whatever the notice asked for.
+    async acknowledgeFamilyNotice({ context, noticeRef, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(noticeRef, "noticeRef");
+      if (String(mode).toUpperCase() !== "ONLINE") {
+        throw new Error("OFFLINE_ACKNOWLEDGEMENT_FORBIDDEN: a notice acknowledgement must be recorded online.");
+      }
+      await authorize({ domainId: "family_communication", action: "family.acknowledge_family_notice", resourceRef: `notice:${noticeRef}`, context, mode: "ONLINE" });
+      const notice = db.prepare(`
+        SELECT * FROM family_notices WHERE tenant_id = ? AND institution_id = ? AND notice_ref = ?
+      `).get(context.tenant_id, context.institution_id, noticeRef);
+      if (!notice) throw new Error(`FAMILY_NOTICE_NOT_FOUND: ${noticeRef}`);
+      if (notice.guardian_ref !== context.actor_ref) {
+        throw new Error(`FAMILY_NOTICE_ACK_NOT_RECIPIENT: only ${noticeRef}'s recipient can acknowledge it.`);
+      }
+      let acknowledgedAt = notice.acknowledged_at;
+      const replayed = Boolean(acknowledgedAt);
+      if (!replayed) {
+        acknowledgedAt = new Date().toISOString();
+        db.prepare(`
+          UPDATE family_notices SET acknowledged_by = ?, acknowledged_at = ?
+          WHERE tenant_id = ? AND institution_id = ? AND notice_ref = ? AND acknowledged_at IS NULL
+        `).run(context.actor_ref, acknowledgedAt, context.tenant_id, context.institution_id, noticeRef);
+      }
+      return Object.freeze({
+        notice_ref: noticeRef,
+        acknowledged: true,
+        acknowledged_by: notice.acknowledged_by ?? context.actor_ref,
+        acknowledged_at: acknowledgedAt,
+        replayed,
+        underlying_action_completed: Boolean(notice.underlying_action_completed),
       });
     },
 
@@ -872,6 +968,7 @@ export function createWave1SchoolOperationsSlice({
         context,
         mode,
       });
+      const guardianVerification = await verifyGuardian(context, consent.learner_ref, consent.guardian_ref);
 
       const existing = db.prepare(`
         SELECT consent_id FROM parental_consents
@@ -879,6 +976,33 @@ export function createWave1SchoolOperationsSlice({
       `).get(context.tenant_id, context.institution_id, consent.consent_id);
       if (existing) {
         throw new Error(`CONFLICT_ALREADY_EXISTS: Parental consent ${consent.consent_id} already exists; create a new record with supersedes_consent_id.`);
+      }
+      // A consent decision changes only by a new record that names the one it
+      // replaces, for the same learner, guardian and scope. There is one chain per
+      // learner, guardian and scope, so the current decision is never ambiguous.
+      const namedPrior = typeof consent.supersedes_consent_id === "string" && consent.supersedes_consent_id.trim()
+        ? consent.supersedes_consent_id.trim()
+        : null;
+      const heads = findConsentHeads(context, consent.learner_ref, consent.guardian_ref, consent.consent_scope);
+      if (heads.length > 1) {
+        throw new Error(`CONSENT_CHAIN_AMBIGUOUS: ${heads.map((h) => h.consent_id).join(", ")} are all current for this scope; resolve before recording more.`);
+      }
+      const head = heads[0] ?? null;
+      if (namedPrior) {
+        if (String(mode).toUpperCase() === "OFFLINE") {
+          throw new Error("OFFLINE_CONSENT_CHANGE_FORBIDDEN: changing an existing consent decision must be recorded online.");
+        }
+        const prior = db.prepare(`
+          SELECT * FROM parental_consents WHERE tenant_id = ? AND institution_id = ? AND consent_id = ?
+        `).get(context.tenant_id, context.institution_id, namedPrior);
+        if (!prior || prior.learner_ref !== consent.learner_ref || prior.guardian_ref !== consent.guardian_ref || prior.consent_scope !== consent.consent_scope) {
+          throw new Error(`CONSENT_SUPERSESSION_INVALID: ${namedPrior} is not a consent for the same learner, guardian and scope.`);
+        }
+        if (!head || head.consent_id !== namedPrior) {
+          throw new Error(`CONSENT_ALREADY_SUPERSEDED: ${namedPrior} is not the current decision; the current one is ${head?.consent_id ?? "none"}.`);
+        }
+      } else if (head) {
+        throw new Error(`CONSENT_SUPERSESSION_REQUIRED: ${head.consent_id} is the current decision for this scope; name it in supersedes_consent_id.`);
       }
 
       const offlineMeta = await maybeQueueOffline({
@@ -897,8 +1021,8 @@ export function createWave1SchoolOperationsSlice({
         INSERT INTO parental_consents (
           tenant_id, institution_id, consent_id, learner_ref, guardian_ref,
           consent_scope, consent_status, supersedes_consent_id, authoritative_acceptance,
-          recorded_by, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          recorded_by, recorded_at, guardian_verification
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         context.tenant_id,
         context.institution_id,
@@ -910,7 +1034,8 @@ export function createWave1SchoolOperationsSlice({
         supersedesId,
         offlineMeta.authoritative_acceptance ? 1 : 0,
         context.actor_ref,
-        now
+        now,
+        guardianVerification
       );
 
       return Object.freeze({
@@ -920,9 +1045,35 @@ export function createWave1SchoolOperationsSlice({
         consent_scope: consent.consent_scope,
         consent_status: status,
         supersedes_consent_id: supersedesId,
+        guardian_verification: guardianVerification,
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
+      });
+    },
+
+    // Whether consent is in effect. Only a current, online-accepted GRANTED record
+    // counts; pending, revoked, provisional or missing consent is not consent.
+    async getEffectiveConsent({ context, learnerRef, guardianRef, consentScope }) {
+      assertScope(context);
+      assertNonEmptyString(learnerRef, "learnerRef");
+      assertNonEmptyString(guardianRef, "guardianRef");
+      assertNonEmptyString(consentScope, "consentScope");
+      await authorize({ domainId: "family_communication", action: "family.read_effective_consent", resourceRef: `learner:${learnerRef}`, context, mode: "ONLINE" });
+      const heads = findConsentHeads(context, learnerRef, guardianRef, consentScope);
+      const ambiguous = heads.length > 1;
+      const head = ambiguous ? null : heads[0] ?? null;
+      const effective = Boolean(head && head.consent_status === "GRANTED" && head.authoritative_acceptance);
+      return Object.freeze({
+        learner_ref: learnerRef,
+        guardian_ref: guardianRef,
+        consent_scope: consentScope,
+        consent_effective: effective,
+        current_consent_id: head?.consent_id ?? null,
+        current_status: ambiguous ? "AMBIGUOUS" : head?.consent_status ?? "NONE",
+        ambiguous_consent_ids: Object.freeze(ambiguous ? heads.map((h) => h.consent_id) : []),
+        provisional: Boolean(head && !head.authoritative_acceptance),
+        guardian_verification: head?.guardian_verification ?? null,
       });
     },
 

@@ -529,6 +529,36 @@ The first two need the ADR's open profiles.
 
 Status: closed. Release gate PASS.
 
+## Item 26: Parent and guardian communication integrity (Stage 7.8, OM-D08)
+
+Branch: `feat/family-communication-integrity`, based on `feat/safeguarding-terminals`
+
+Scope note: Stage 7.8 also lists announcements, group and community messaging, and moderation. Those belong to OM-D09. Samuel's ownership decision DOMAIN-OWN-03 keeps OM-D09 unbuilt until a pilot needs it, so this item covers only the parent and guardian part, which OM-D08 owns.
+
+Acceptance criteria:
+1. Audience authorization:
+   - The slice accepts an optional `resolveGuardianAuthority`. When it is configured, a notice or consent for a guardian without verified authority over the learner is refused (`GUARDIAN_AUTHORITY_REFUSED`). A resolver failure is also refused.
+   - Without a resolver, records are labelled `UNVERIFIED` and are never presented as verified. Existing records are migrated as `UNVERIFIED`.
+2. Acknowledgement:
+   - `acknowledgeFamilyNotice` can only be done by the guardian the notice was addressed to (`FAMILY_NOTICE_ACK_NOT_RECIPIENT`).
+   - It is online only and authorized, and replaying it is idempotent.
+   - Acknowledging a notice does not complete whatever the notice asked for.
+3. One consent decision per learner, guardian and scope:
+   - Recording a new decision when one already exists requires naming that record in `supersedes_consent_id` (`CONSENT_SUPERSESSION_REQUIRED`).
+   - The named record must be for the same learner, guardian and scope (`CONSENT_SUPERSESSION_INVALID`), and it must be the current decision (`CONSENT_ALREADY_SUPERSEDED`).
+   - Changing a decision is online only (`OFFLINE_CONSENT_CHANGE_FORBIDDEN`).
+   - A unique index allows only one successor per record.
+4. `getEffectiveConsent` is authorized. It reports consent as in effect only when the current record is an online-accepted GRANTED. Pending, revoked, provisional, missing or ambiguous consent is not consent.
+5. Older data whose consent chains already fork still loads. Those chains read as `AMBIGUOUS`, which is not consent, and further changes are refused (`CONSENT_CHAIN_AMBIGUOUS`) until someone resolves them.
+6. Regression tests (`tests/domain/family-communication-integrity.test.mjs`): all 6 fail on the old code and pass on the new one. Existing tests pass, and the release gate passes.
+
+Not built here:
+- OM-D09 announcements, community and moderation (deferred by DOMAIN-OWN-03).
+- Delivery channels for family notices.
+- Safeguarding-specific communication rules (open governance, see item 8).
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
