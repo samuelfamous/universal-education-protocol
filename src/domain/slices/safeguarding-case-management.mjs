@@ -639,5 +639,47 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
       }
       return Object.freeze({ case_id: caseId, intact: true, events_checked: events.length, head_hash: prev });
     },
+
+    // Chain heads for evidence checkpoints (threat model G-03). Returns only
+    // hashes, lengths and integrity, never case content, reporters or names.
+    async listEvidenceChainHeads({ context }) {
+      await authorizeSliceRead({
+        sharedServices, dataBoundary, context,
+        action: "safeguarding.checkpoint_evidence",
+        resourceRef: "safeguarding_case:*",
+        targets: [{ domainId: DOMAIN, namespace: NAMESPACE }],
+      });
+      const ids = db.prepare(`
+        SELECT DISTINCT case_id FROM safeguarding_case_events WHERE tenant_id = ? AND institution_id = ? ORDER BY case_id
+      `).all(context.tenant_id, context.institution_id).map((r) => r.case_id);
+      return Object.freeze(ids.map((caseId) => {
+        const events = db.prepare(`
+          SELECT * FROM safeguarding_case_events WHERE tenant_id = ? AND institution_id = ? AND case_id = ? ORDER BY sequence
+        `).all(context.tenant_id, context.institution_id, caseId);
+        let prev = GENESIS_HASH;
+        let broken = null;
+        for (let i = 0; i < events.length; i++) {
+          const e = events[i];
+          const body = { case_id: e.case_id, sequence: e.sequence, event_type: e.event_type, actor_ref: e.actor_ref, recorded_at: e.recorded_at, detail: JSON.parse(e.detail_json), evidence_ref: e.evidence_ref };
+          if (broken === null && (e.sequence !== i + 1 || e.prev_hash !== prev || e.event_hash !== eventHash(prev, body))) broken = e.sequence;
+          prev = e.event_hash;
+        }
+        return Object.freeze({ chain_id: caseId, length: events.length, head_hash: prev, intact: broken === null, broken_at_sequence: broken });
+      }));
+    },
+
+    async evidenceHashAt({ context, chainId, sequence }) {
+      requireText(chainId, "chainId");
+      await authorizeSliceRead({
+        sharedServices, dataBoundary, context,
+        action: "safeguarding.checkpoint_evidence",
+        resourceRef: "safeguarding_case:*",
+        targets: [{ domainId: DOMAIN, namespace: NAMESPACE }],
+      });
+      const row = db.prepare(`
+        SELECT event_hash FROM safeguarding_case_events WHERE tenant_id = ? AND institution_id = ? AND case_id = ? AND sequence = ?
+      `).get(context.tenant_id, context.institution_id, chainId, sequence);
+      return row ? row.event_hash : null;
+    },
   };
 }

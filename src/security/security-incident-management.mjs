@@ -398,7 +398,36 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
         if (e.sequence !== i + 1 || e.prev_hash !== prev || e.entry_hash !== hash) return Object.freeze({ intact: false, broken_at_sequence: e.sequence });
         prev = e.entry_hash;
       }
-      return Object.freeze({ intact: true, entries_checked: list.length });
+      return Object.freeze({ intact: true, entries_checked: list.length, head_hash: prev });
+    },
+
+    // Chain heads for evidence checkpoints (threat model G-03). Returns only
+    // hashes, lengths and integrity, never incident content, so the
+    // checkpointing role does not need to be on each restricted incident.
+    async listEvidenceChainHeads({ context }) {
+      const tenantId = tenantOf(context);
+      await authorize(context, "security.checkpoint_evidence", "*");
+      const ids = db.prepare("SELECT incident_id FROM sec_incidents WHERE tenant_id = ? ORDER BY incident_id").all(tenantId).map((r) => r.incident_id);
+      return Object.freeze(ids.map((incidentId) => {
+        let prev = GENESIS;
+        let broken = null;
+        const list = entries(tenantId, incidentId);
+        for (let i = 0; i < list.length; i++) {
+          const e = list[i];
+          const body = { incident_id: e.incident_id, sequence: e.sequence, entry_type: e.entry_type, actor_ref: e.actor_ref, recorded_at: e.recorded_at, detail: JSON.parse(e.detail_json) };
+          const hash = createHash("sha256").update(prev).update(canonical(body)).digest("hex");
+          if (broken === null && (e.sequence !== i + 1 || e.prev_hash !== prev || e.entry_hash !== hash)) broken = e.sequence;
+          prev = e.entry_hash;
+        }
+        return Object.freeze({ chain_id: incidentId, length: list.length, head_hash: prev, intact: broken === null, broken_at_sequence: broken });
+      }));
+    },
+
+    async evidenceHashAt({ context, chainId, sequence }) {
+      const tenantId = tenantOf(context);
+      await authorize(context, "security.checkpoint_evidence", "*");
+      const row = db.prepare("SELECT entry_hash FROM sec_incident_entries WHERE tenant_id = ? AND incident_id = ? AND sequence = ?").get(tenantId, requireText(chainId, "chainId"), sequence);
+      return row ? row.entry_hash : null;
     },
 
     close() {

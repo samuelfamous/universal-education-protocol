@@ -1190,6 +1190,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 48: Evidence checkpoints that catch a rewritten hash chain (threat model G-03)
+
+Branch: `feat/evidence-checkpoints`, based on `feat/conformance-evidence`
+
+Safeguarding case events and security incident entries are hash chains. Someone with database access could drop the append-only triggers, rewrite a whole chain and recompute every hash, and the chain would still verify. Checkpoints close that gap once they are held somewhere the database owner cannot change.
+
+Acceptance criteria:
+1. Both services list each chain's length, head hash and integrity through an authorized operation (`safeguarding.checkpoint_evidence`, `security.checkpoint_evidence`). The listing carries no case or incident content, reporters or names.
+2. A checkpoint records every chain head with a digest over the whole checkpoint. A broken chain is never checkpointed (`EVIDENCE_CHAIN_BROKEN`).
+3. Verifying against a checkpoint reports CHAIN_REWRITTEN, CHAIN_TRUNCATED, CHAIN_MISSING or CHAIN_BROKEN, lists chains created later as not covered, and reports an edited or malformed checkpoint as CHECKPOINT_TAMPERED. A test rewrites a chain with recomputed hashes and truncates another, and both are caught.
+4. Publishing is refused with `ANCHOR_AUTHORITY_NOT_CONFIGURED` until an anchoring authority is configured. A failed or mismatched publish is INDETERMINATE and not anchored, and it is not retried.
+5. Threat model 0.1.2 and definition-of-done D5 say what is built and that G-03 stays open. D5 stays PARTIAL.
+6. The new tests fail on the previous code and pass on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
@@ -1204,3 +1220,4 @@ Status: closed. Release gate PASS.
 - Reliability values left open by UEP-ADR-015: criticality tiers, SLO/RPO/RTO numbers, measurement windows and drill frequency.
 - Security incident severity classes, categories, notification authorities and pre-approved emergency containment authority (OMNIED-ARCH-SECOPS-001).
 - Export delivery channel and expiry (UEP-ADR-016 5.8) and a break-glass policy (longest allowed duration) for each institution.
+- Who holds evidence checkpoints outside the data store (the anchoring authority), and how often checkpoints are taken (threat model G-03).

@@ -58,7 +58,7 @@ No line in this document may be classified as accepted, approved or complete for
 | D2 | Privacy controls are implemented | PARTIAL | `tests/domain/data-governance.test.mjs`, `tests/domain/ai-data-governance.test.mjs`, `tests/domain/data-portability.test.mjs` | Classification and retention values are governance decisions |
 | D3 | Safeguarding requirements are met | PARTIAL | `tests/domain/safeguarding-cases.test.mjs`, `tests/domain/safeguarding-terminals.test.mjs` | Needs real terminals and an institutional pilot |
 | D4 | Restricted information remains protected | ENGINEERING_VALIDATED | `tests/domain/safeguarding-cases.test.mjs`, `tests/security/security-incident-management.test.mjs` | |
-| D5 | Audit and provenance are preserved | PARTIAL | `tests/domain/safeguarding-cases.test.mjs`, `tests/events/event-provenance.test.mjs` | No external anchoring of hash-chain heads (threat model G-03) |
+| D5 | Audit and provenance are preserved | PARTIAL | `tests/domain/safeguarding-cases.test.mjs`, `tests/events/event-provenance.test.mjs`, `tests/security/evidence-checkpoints.test.mjs` | Checkpoints of hash-chain heads are built, but no anchoring authority is decided, so none is held outside the data store (threat model G-03) |
 | D6 | Emergency access is controlled | ENGINEERING_VALIDATED | `tests/domain/safeguarding-break-glass.test.mjs` | Each institution's break-glass policy is a governance input |
 
 ## E. Offline and reliability
