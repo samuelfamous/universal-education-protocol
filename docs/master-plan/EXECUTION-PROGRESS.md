@@ -1485,6 +1485,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 67: Versioned academic and teaching writes cannot both win (Stage 11.3)
+
+Branch: `feat/versioned-write-races`, based on `feat/experience-shell-escaping`
+
+Grades, assessment definitions, learner submissions, curriculum units and mastery checkpoints checked their revision before the authorization await, then wrote after it. Two concurrent writes at the same revision both passed the check, and the second silently replaced the first. Item 50 fixed this pattern in other services; these five were missed.
+
+Acceptance criteria:
+1. Each of the five writes lands only if the row is still at the revision that was checked. Otherwise it is refused with the existing conflict code for that record.
+2. A grade update also lands only if the result still belongs to the same tenant and institution and has not been approved in the meantime.
+3. Of two concurrent writes at the same revision, exactly one lands and the other is told. This includes two first writes of a new record.
+4. Lesson plans have no revision at all, so they are not covered here. Adding one changes their interface and is left for a later item.
+5. The new test fails on the previous code and passes on the new code, except the grade-versus-approval case, which passed before too and is kept as a guard. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

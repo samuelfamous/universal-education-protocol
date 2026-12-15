@@ -411,7 +411,7 @@ export function createLearningAndTeachingSlice({
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
       const now = writeTime(unit, "updated_at", mode, "unit");
 
-      db.prepare(`
+      const unitWrite = db.prepare(`
         INSERT INTO curriculum_units (
           unit_id, tenant_id, institution_id, subject_code, grade_band, title, outcomes_json, revision, sync_status, created_by, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -423,6 +423,7 @@ export function createLearningAndTeachingSlice({
           revision = excluded.revision,
           sync_status = excluded.sync_status,
           updated_at = excluded.updated_at
+        WHERE curriculum_units.revision = excluded.revision - 1
       `).run(
         unit.unit_id,
         context.tenant_id,
@@ -436,6 +437,11 @@ export function createLearningAndTeachingSlice({
         context.actor_ref,
         now
       );
+      // The revision check above ran before the authorization await; the
+      // write only lands if the row is still at the revision that was checked.
+      if (unitWrite.changes !== 1) {
+        throw new Error(`CURRICULUM_REVISION_CONFLICT: ${unit.unit_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       insertAudit.run(
         context.tenant_id,
@@ -1009,7 +1015,7 @@ export function createLearningAndTeachingSlice({
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
       const now = writeTime(submission, "submitted_at", mode, "submission");
 
-      db.prepare(`
+      const submissionWrite = db.prepare(`
         INSERT INTO learner_activity_submissions (
           submission_id, tenant_id, institution_id, assignment_id, learner_ref, submission_state, artifact_digest, summary_notes, version, sync_status, submitted_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1020,6 +1026,7 @@ export function createLearningAndTeachingSlice({
           version = excluded.version,
           sync_status = excluded.sync_status,
           submitted_at = excluded.submitted_at
+        WHERE learner_activity_submissions.version = excluded.version - 1
       `).run(
         submission.submission_id,
         context.tenant_id,
@@ -1033,6 +1040,9 @@ export function createLearningAndTeachingSlice({
         syncStatus,
         now
       );
+      if (submissionWrite.changes !== 1) {
+        throw new Error(`SUBMISSION_VERSION_CONFLICT: ${submission.submission_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       insertAudit.run(
         context.tenant_id,
@@ -1187,7 +1197,7 @@ export function createLearningAndTeachingSlice({
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
       const now = writeTime(checkpoint, "recorded_at", mode, "checkpoint");
 
-      db.prepare(`
+      const checkpointWrite = db.prepare(`
         INSERT INTO learner_progress_checkpoints (
           checkpoint_id, tenant_id, institution_id, learner_ref, lesson_id, mastery_score, revision, sync_status, recorded_by, recorded_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1196,6 +1206,7 @@ export function createLearningAndTeachingSlice({
           revision = excluded.revision,
           sync_status = excluded.sync_status,
           recorded_at = excluded.recorded_at
+        WHERE learner_progress_checkpoints.revision = excluded.revision - 1
       `).run(
         checkpoint.checkpoint_id,
         context.tenant_id,
@@ -1208,6 +1219,9 @@ export function createLearningAndTeachingSlice({
         context.actor_ref,
         now
       );
+      if (checkpointWrite.changes !== 1) {
+        throw new Error(`MASTERY_REVISION_CONFLICT: ${checkpoint.checkpoint_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       insertAudit.run(
         context.tenant_id,

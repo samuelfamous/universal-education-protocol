@@ -421,7 +421,7 @@ export function createAssessmentAndRecordsSlice({
       const status = mode === "ONLINE" ? "PUBLISHED" : "PROVISIONAL_OFFLINE";
       const now = writeTime(assessment, "updated_at", mode, "assessment");
 
-      db.prepare(`
+      const definitionWrite = db.prepare(`
         INSERT INTO assessment_definitions (
           assessment_id, tenant_id, institution_id, course_code, unit_id, pathway_id, title,
           assessment_type, max_score, rubric_json, grading_scale_id, version, status, created_by, updated_at
@@ -438,6 +438,7 @@ export function createAssessmentAndRecordsSlice({
           version = excluded.version,
           status = excluded.status,
           updated_at = excluded.updated_at
+        WHERE assessment_definitions.version = excluded.version - 1
       `).run(
         assessment.assessment_id,
         context.tenant_id,
@@ -455,6 +456,11 @@ export function createAssessmentAndRecordsSlice({
         context.actor_ref,
         now
       );
+      // The version check above ran before the authorization await; the write
+      // only lands if the definition is still at the version that was checked.
+      if (definitionWrite.changes !== 1) {
+        throw new Error(`ASSESSMENT_DEFINITION_CONFLICT: ${assessment.assessment_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       await captureOfflineIfNeeded({
         mode,
@@ -621,7 +627,7 @@ export function createAssessmentAndRecordsSlice({
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
       const gradedAt = writeTime(evaluation, "graded_at", mode, "evaluation");
 
-      db.prepare(`
+      const evaluationWrite = db.prepare(`
         INSERT INTO assessment_evaluations (
           evaluation_id, tenant_id, institution_id, assessment_id, attempt_id, learner_ref, course_code,
           score, max_score, rubric_breakdown_json, feedback_summary, revision, approval_status, approved_by, approved_at, graded_by, graded_at, sync_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
@@ -634,6 +640,10 @@ export function createAssessmentAndRecordsSlice({
           graded_by = excluded.graded_by,
           graded_at = excluded.graded_at,
           sync_status = excluded.sync_status
+        WHERE assessment_evaluations.revision = excluded.revision - 1
+          AND assessment_evaluations.tenant_id = excluded.tenant_id
+          AND assessment_evaluations.institution_id = excluded.institution_id
+          AND assessment_evaluations.approval_status <> 'APPROVED_OFFICIAL_RESULT'
       `).run(
         evaluation.evaluation_id,
         context.tenant_id,
@@ -650,6 +660,12 @@ export function createAssessmentAndRecordsSlice({
         gradedAt,
         syncStatus
       );
+      // Checks above ran before the authorization await. The update lands only
+      // if the result is still the same tenant's, unapproved, and at the
+      // revision that was checked.
+      if (evaluationWrite.changes !== 1) {
+        throw new Error(`ASSESSMENT_REVISION_CONFLICT: ${evaluation.evaluation_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       await captureOfflineIfNeeded({
         mode,
