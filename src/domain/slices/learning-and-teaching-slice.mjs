@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { ALLOWED_ATTENDANCE_STATUSES } from "../../offline/classroom-attendance-workflow.mjs";
 
 export const LEARNING_AND_TEACHING_SLICE_VERSION = "v2";
 export const MAX_LOW_DATA_PAYLOAD_BYTES = 4096;
@@ -7,6 +8,21 @@ function assertNonEmptyString(value, field) {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new Error(`INVALID_FIELD: ${field} must be a non-empty string.`);
   }
+}
+
+// Uses the attendance vocabulary the offline attendance workflow already enforces,
+// so online and offline capture accept the same statuses. Case-insensitive.
+function assertAttendanceStatus(status, field) {
+  assertNonEmptyString(status, field);
+  if (!ALLOWED_ATTENDANCE_STATUSES.includes(status.trim().toLowerCase())) {
+    throw new Error(
+      `INVALID_ATTENDANCE_STATUS: ${field} must be one of ${ALLOWED_ATTENDANCE_STATUSES.join(", ")} (case-insensitive).`
+    );
+  }
+}
+
+function sameAttendanceStatus(a, b) {
+  return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
 }
 
 function assertContext(context) {
@@ -182,6 +198,20 @@ export function createLearningAndTeachingSlice({
       recorded_by TEXT NOT NULL,
       recorded_at TEXT NOT NULL,
       PRIMARY KEY (tenant_id, institution_id, mark_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS classroom_attendance_corrections (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      mark_id TEXT NOT NULL,
+      correction_seq INTEGER NOT NULL,
+      previous_status TEXT NOT NULL,
+      corrected_status TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      corrected_by TEXT NOT NULL,
+      corrected_at TEXT NOT NULL,
+      evidence_ref TEXT,
+      PRIMARY KEY (tenant_id, institution_id, mark_id, correction_seq)
     );
 
     CREATE TABLE IF NOT EXISTS learner_activity_submissions (
@@ -628,7 +658,7 @@ export function createLearningAndTeachingSlice({
       assertNonEmptyString(mark?.mark_id, "mark.mark_id");
       assertNonEmptyString(mark?.session_id, "mark.session_id");
       assertNonEmptyString(mark?.learner_ref, "mark.learner_ref");
-      assertNonEmptyString(mark?.status, "mark.status");
+      assertAttendanceStatus(mark?.status, "mark.status");
 
       const now = mark.recorded_at ?? new Date().toISOString();
       const payload = {
@@ -650,6 +680,41 @@ export function createLearningAndTeachingSlice({
         mode,
         payload,
       });
+
+      // A re-sent mark (same id, same content) is returned as-is instead of failing
+      // on the primary key. Anything else that would create a second or conflicting
+      // record for the learner in this session is refused; changes go through
+      // correctAttendanceMark, which keeps history.
+      const existingById = db.prepare(`
+        SELECT session_id, learner_ref, status, sync_status FROM classroom_attendance_marks
+        WHERE tenant_id = ? AND institution_id = ? AND mark_id = ?
+      `).get(context.tenant_id, context.institution_id, mark.mark_id);
+      if (existingById) {
+        if (
+          existingById.session_id === mark.session_id &&
+          existingById.learner_ref === mark.learner_ref &&
+          sameAttendanceStatus(existingById.status, mark.status)
+        ) {
+          return Object.freeze({
+            mark_id: mark.mark_id,
+            sync_status: existingById.sync_status,
+            authoritative_acceptance: existingById.sync_status === "ACCEPTED",
+            replayed: true,
+          });
+        }
+        throw new Error(
+          `ATTENDANCE_MARK_ID_CONFLICT: Mark ${mark.mark_id} already exists with different content. Use correctAttendanceMark to change it.`
+        );
+      }
+      const existingForLearner = db.prepare(`
+        SELECT mark_id FROM classroom_attendance_marks
+        WHERE tenant_id = ? AND institution_id = ? AND session_id = ? AND learner_ref = ?
+      `).get(context.tenant_id, context.institution_id, mark.session_id, mark.learner_ref);
+      if (existingForLearner) {
+        throw new Error(
+          `ATTENDANCE_ALREADY_RECORDED: Learner already has mark ${existingForLearner.mark_id} for session ${mark.session_id}. Use correctAttendanceMark to change it.`
+        );
+      }
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
 
@@ -695,6 +760,150 @@ export function createLearningAndTeachingSlice({
         sync_status: syncStatus,
         authoritative_acceptance: mode === "ONLINE",
       });
+    },
+
+    // Stage 7.2 — Attendance correction with provenance. Online and authoritative
+    // only. The caller states the status it expects to replace, so a concurrent
+    // change is refused rather than overwritten.
+    async correctAttendanceMark({ context, correction }) {
+      assertNonEmptyString(correction?.mark_id, "correction.mark_id");
+      assertAttendanceStatus(correction?.expected_status, "correction.expected_status");
+      assertAttendanceStatus(correction?.status, "correction.status");
+      assertNonEmptyString(correction?.reason, "correction.reason");
+      if (sameAttendanceStatus(correction.expected_status, correction.status)) {
+        throw new Error("INVALID_FIELD: correction.status must differ from correction.expected_status.");
+      }
+
+      const now = correction.corrected_at ?? new Date().toISOString();
+      const payload = {
+        mark_id: correction.mark_id,
+        expected_status: correction.expected_status,
+        status: correction.status,
+        reason: correction.reason,
+        corrected_at: now,
+      };
+
+      const { evidenceRef } = await authorizeAndGuardWrite({
+        sharedServices,
+        dataBoundary,
+        domainId: "classroom_attendance",
+        namespace: "attendance.sessions",
+        action: "attendance.correct_mark",
+        resourceRef: `attendance:${correction.mark_id}`,
+        context,
+        mode: "ONLINE",
+        payload,
+      });
+
+      const current = db.prepare(`
+        SELECT status FROM classroom_attendance_marks
+        WHERE tenant_id = ? AND institution_id = ? AND mark_id = ?
+      `).get(context.tenant_id, context.institution_id, correction.mark_id);
+      if (!current) {
+        throw new Error(`ATTENDANCE_MARK_NOT_FOUND: No mark ${correction.mark_id} in this institution.`);
+      }
+      if (!sameAttendanceStatus(current.status, correction.expected_status)) {
+        throw new Error(
+          `ATTENDANCE_CORRECTION_CONFLICT: Expected status ${correction.expected_status}, found ${current.status}. Last-write-wins is prohibited.`
+        );
+      }
+
+      const seqRow = db.prepare(`
+        SELECT COALESCE(MAX(correction_seq), 0) AS seq FROM classroom_attendance_corrections
+        WHERE tenant_id = ? AND institution_id = ? AND mark_id = ?
+      `).get(context.tenant_id, context.institution_id, correction.mark_id);
+      const correctionSeq = seqRow.seq + 1;
+
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare(`
+          INSERT INTO classroom_attendance_corrections (
+            tenant_id, institution_id, mark_id, correction_seq, previous_status, corrected_status, reason, corrected_by, corrected_at, evidence_ref
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          context.tenant_id,
+          context.institution_id,
+          correction.mark_id,
+          correctionSeq,
+          current.status,
+          correction.status,
+          correction.reason,
+          context.actor_ref,
+          now,
+          evidenceRef
+        );
+        db.prepare(`
+          UPDATE classroom_attendance_marks SET status = ?, sync_status = 'ACCEPTED'
+          WHERE tenant_id = ? AND institution_id = ? AND mark_id = ?
+        `).run(correction.status, context.tenant_id, context.institution_id, correction.mark_id);
+        insertAudit.run(
+          context.tenant_id,
+          context.institution_id,
+          "classroom_attendance",
+          "attendance.correct_mark",
+          `attendance:${correction.mark_id}`,
+          context.actor_ref,
+          "ONLINE",
+          evidenceRef,
+          now
+        );
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+
+      return Object.freeze({
+        mark_id: correction.mark_id,
+        correction_seq: correctionSeq,
+        previous_status: current.status,
+        status: correction.status,
+        authoritative_acceptance: true,
+      });
+    },
+
+    async listAttendanceCorrections({ context, mark_id }) {
+      assertContext(context);
+      assertNonEmptyString(mark_id, "mark_id");
+      if (context.authenticated === false) {
+        throw new Error("UEP_AUTHORIZATION_DENIED: classroom_attendance attendance.list_corrections denied (UNAUTHENTICATED).");
+      }
+      if (typeof sharedServices?.authorization?.authorizeOperation !== "function") {
+        throw new Error("UEP_AUTHORIZATION_DENIED: classroom_attendance attendance.list_corrections denied (AUTHORIZATION_SERVICE_UNAVAILABLE).");
+      }
+      const actorContext = {
+        actor_ref: context.actor_ref,
+        tenant_id: context.tenant_id,
+        institution_id: context.institution_id,
+        roles: Array.isArray(context.roles) ? context.roles : [],
+        authenticated: true,
+      };
+      const authz = await sharedServices.authorization.authorizeOperation({
+        requesting_domain_id: "classroom_attendance",
+        action: "attendance.list_corrections",
+        resource_ref: `attendance:${mark_id}`,
+        actor_context: actorContext,
+        execution_mode: "ONLINE",
+      });
+      if (!authz || authz.permitted !== true) {
+        throw new Error("UEP_AUTHORIZATION_DENIED: classroom_attendance attendance.list_corrections denied.");
+      }
+      if (typeof dataBoundary?.guardRead === "function") {
+        await dataBoundary.guardRead({
+          requesting_domain_id: "classroom_attendance",
+          namespace: "attendance.sessions",
+          scope: { tenant_id: context.tenant_id, institution_id: context.institution_id },
+          actor_context: actorContext,
+        });
+      }
+      return Object.freeze(
+        db.prepare(`
+          SELECT correction_seq, previous_status, corrected_status, reason, corrected_by, corrected_at, evidence_ref
+          FROM classroom_attendance_corrections
+          WHERE tenant_id = ? AND institution_id = ? AND mark_id = ?
+          ORDER BY correction_seq
+        `).all(context.tenant_id, context.institution_id, mark_id).map((r) => Object.freeze({ ...r }))
+      );
     },
 
     // 39.3.3 — Learner Activity, Drafts & Participation Evidence

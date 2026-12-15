@@ -215,6 +215,24 @@ Not done here, needs a decision: which roles may approve a policy revision, and 
 
 Status: closed. Release gate PASS.
 
+## Item 14: Attendance integrity and corrections (Stage 7.2, OM-D03)
+
+Branch: `feat/attendance-integrity`, based on `feat/governance-policy-integrity`
+
+Stage 7.2 asks for provenance and reconciliation on attendance. Before this item, the online attendance slice accepted any status text, a learner could get two conflicting marks for one session, re-sending a mark failed with a raw database error, and there was no way to correct a mark with history.
+
+Acceptance criteria:
+1. Online attendance accepts only the statuses the offline attendance workflow already enforces (present, absent, late, excused; case-insensitive). No new vocabulary was introduced.
+2. Re-sending an identical mark returns the stored result with `replayed: true`. The same mark id with different content is refused (`ATTENDANCE_MARK_ID_CONFLICT`).
+3. A second mark for the same learner and session is refused (`ATTENDANCE_ALREADY_RECORDED`). Changes go through corrections.
+4. `correctAttendanceMark` is authorized (`attendance.correct_mark`), requires a reason and the status it expects to replace, refuses a stale expectation (`ATTENDANCE_CORRECTION_CONFLICT`, no last-write-wins), and writes the correction, the new status and the audit entry in one transaction. Marks are only found inside the caller's tenant and institution.
+5. `listAttendanceCorrections` returns the correction history (previous status, new status, reason, who, when, evidence) and is itself authorized (`attendance.list_corrections`) and scope-guarded.
+6. Regression tests fail on the old slice (7 of 7) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Not covered yet: reconciling a provisional offline mark against an online mark for the same learner and session when the device syncs. Today the second one is refused, which fails closed, but there is no reconciliation queue for a person to resolve it.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
