@@ -1500,6 +1500,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 68: Lab observations are never silently replaced (Stage 7, laboratories)
+
+Branch: `feat/lab-observation-integrity`, based on `feat/versioned-write-races`
+
+Lab observations were written with INSERT OR REPLACE, and the default observation id is one per learner per lab session. A later observation silently replaced an earlier one, so a refused safety clearance could disappear from the record. The other INSERT OR REPLACE writes in the school operations slice already go through a revision check, and fee schedules keep a change history, so they were left as they are.
+
+Acceptance criteria:
+1. Sending an observation again with identical content is a replay and changes nothing.
+2. Different content under an existing observation id is refused with LAB_OBSERVATION_CONFLICT. The original stays.
+3. A second observation with its own id is recorded alongside the first.
+4. The check runs again after the authorization await, so of two concurrent different observations under one id, exactly one lands.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

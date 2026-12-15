@@ -267,6 +267,39 @@ export function createWave2AcademicFinanceCollabSlice({
           : `obs-${observation.lab_session_id}-${observation.learner_ref}`;
       const notes = typeof observation.notes === "string" ? observation.notes : "";
 
+      // An observation is never silently replaced: a second observation needs
+      // its own id, so the record of an earlier one (for example a safety
+      // clearance that was refused) survives. Re-sending identical content is
+      // a replay.
+      const checkExistingObservation = () => {
+        const row = db.prepare(`
+          SELECT lab_session_id, learner_ref, safety_cleared, notes, authoritative_acceptance, recorded_at
+          FROM lab_observations WHERE tenant_id = ? AND institution_id = ? AND observation_id = ?
+        `).get(context.tenant_id, context.institution_id, observationId);
+        if (!row) return null;
+        const same =
+          row.lab_session_id === observation.lab_session_id &&
+          row.learner_ref === observation.learner_ref &&
+          Boolean(row.safety_cleared) === observation.safety_cleared &&
+          row.notes === notes;
+        if (!same) {
+          throw new Error(`LAB_OBSERVATION_CONFLICT: Observation ${observationId} already exists with different content; record a new observation with its own observation_id.`);
+        }
+        return Object.freeze({
+          observation_id: observationId,
+          lab_session_id: row.lab_session_id,
+          learner_ref: row.learner_ref,
+          safety_cleared: Boolean(row.safety_cleared),
+          notes: row.notes,
+          authoritative_acceptance: Boolean(row.authoritative_acceptance),
+          sync_state: row.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+          recorded_at: row.recorded_at,
+          replayed: true,
+        });
+      };
+      const earlyReplay = checkExistingObservation();
+      if (earlyReplay) return earlyReplay;
+
       await authorize({
         domainId: "laboratories_and_practical_learning",
         action: "labs.record_lab_observation",
@@ -282,9 +315,11 @@ export function createWave2AcademicFinanceCollabSlice({
         mode,
       });
 
+      const lateReplay = checkExistingObservation();
+      if (lateReplay) return lateReplay;
       const now = new Date().toISOString();
       db.prepare(`
-        INSERT OR REPLACE INTO lab_observations (
+        INSERT INTO lab_observations (
           tenant_id, institution_id, observation_id, lab_session_id, learner_ref,
           safety_cleared, notes, authoritative_acceptance, recorded_by, recorded_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -310,6 +345,7 @@ export function createWave2AcademicFinanceCollabSlice({
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
+        replayed: false,
       });
     },
 
