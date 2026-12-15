@@ -1122,6 +1122,22 @@ Still needs governance: the severity classes, incident categories, notification 
 
 Status: closed. Release gate PASS.
 
+## Item 44: Degraded modes that never weaken protected controls (Stage 11.1)
+
+Branch: `feat/degraded-modes`, based on `feat/security-incidents`
+
+Reference behaviour for UEP-ADR-015 5.11, which is PROPOSED and not approved. No conformance is claimed.
+
+Acceptance criteria (`src/runtime/degraded-mode-registry.mjs`):
+1. A degraded mode names its service, the workflows it affects, exactly what it relaxes, and the risk acceptance it rests on.
+2. A mode is refused outright (`DEGRADED_MODE_WEAKENS_PROTECTED_CONTROL`) if it relaxes any protected control: authorization, authentication, safeguarding alerting, safeguarding access restriction, audit, tenant isolation or human decision authority.
+3. A person defines the mode and a different person approves it. Only approved modes can be activated. Mode terms cannot be changed after definition.
+4. Automation (for example a health monitor) can activate a mode only if its approval allowed automatic activation. Every activation and ending is recorded with who did it, why, what triggered it and whether it was automatic.
+5. A workflow can ask what is relaxed right now. The answer always lists the protected controls as unchanged.
+6. Tests (`tests/runtime/degraded-mode-registry.test.mjs`, 4 tests) fail on the old code because the module did not exist. Domain, offline, pilot, runtime and security suites: 652 pass.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
