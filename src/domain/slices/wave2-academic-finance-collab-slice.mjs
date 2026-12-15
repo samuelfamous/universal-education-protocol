@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { assertHumanAuthority } from "../../authorization/human-authority.mjs";
+import { createExternalOperationLedger } from "../../runtime/external-operation-ledger.mjs";
 
 function assertNonEmptyString(val, fieldName) {
   if (typeof val !== "string" || val.trim().length === 0) {
@@ -149,9 +150,53 @@ export function createWave2AcademicFinanceCollabSlice({
   dbPath = ":memory:",
   sharedServices = null,
   offlineBridge = null,
+  // Payment collection (UEP-ADR-015 scenario 1, proposed). The provider is
+  // { provider_ref, charge, status }; the policy is { timeout_ms, max_attempts }
+  // and comes from the institution. Without both, payments are refused.
+  paymentProvider = null,
+  paymentPolicy = null,
 } = {}) {
   const db = new DatabaseSync(dbPath);
   initSchema(db);
+  const paymentLedger = createExternalOperationLedger({ db });
+
+  function paymentSetup() {
+    if (typeof paymentProvider?.charge !== "function" || typeof paymentProvider?.status !== "function" || typeof paymentProvider?.provider_ref !== "string") {
+      throw new Error("PAYMENT_PROVIDER_UNAVAILABLE: no payment provider is configured.");
+    }
+    if (!Number.isInteger(paymentPolicy?.timeout_ms) || paymentPolicy.timeout_ms <= 0 || !Number.isInteger(paymentPolicy?.max_attempts) || paymentPolicy.max_attempts <= 0) {
+      throw new Error("PAYMENT_POLICY_MISSING: the institution has not set a payment timeout and attempt limit.");
+    }
+    return { provider: paymentProvider, policy: paymentPolicy };
+  }
+
+  const paymentScope = (context) => `${context.tenant_id}/${context.institution_id}`;
+
+  // A receipt is recorded only once the provider has confirmed the payment.
+  function recordConfirmedPayment(context, paymentId, op) {
+    if (op.status !== "SUCCEEDED") return false;
+    const exists = db.prepare("SELECT 1 FROM fee_receipts WHERE tenant_id = ? AND institution_id = ? AND receipt_ref = ?").get(context.tenant_id, context.institution_id, paymentId);
+    if (exists) return true;
+    const reqRow = db.prepare("SELECT request_json FROM external_operations WHERE tenant_id = ? AND operation_id = ?").get(paymentScope(context), paymentId);
+    const req = JSON.parse(reqRow.request_json);
+    db.prepare(`
+      INSERT INTO fee_receipts (tenant_id, institution_id, receipt_ref, learner_ref, amount_minor, currency, authoritative_acceptance, recorded_by, recorded_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run(context.tenant_id, context.institution_id, paymentId, req.learner_ref, req.amount_minor, req.currency, `payment-provider:${op.provider_result_ref}`, new Date().toISOString());
+    return true;
+  }
+
+  function paymentView(paymentId, op, receiptRecorded) {
+    return Object.freeze({
+      payment_id: paymentId,
+      status: op.status,
+      attempts: op.attempts,
+      max_attempts: op.max_attempts,
+      provider_result_ref: op.provider_result_ref,
+      receipt_recorded: receiptRecorded,
+      next_step: op.status === "INDETERMINATE" ? "RECONCILE_BEFORE_RETRY" : op.status === "FAILED" ? (op.attempts < op.max_attempts ? "RETRY_ALLOWED" : "RETRY_LIMIT_REACHED") : "NONE",
+    });
+  }
 
   async function authorize({ domainId, action, resourceRef, context, mode }) {
     // Fail closed: no authorization service, an explicitly unauthenticated
@@ -443,6 +488,47 @@ export function createWave2AcademicFinanceCollabSlice({
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
       });
+    },
+
+    // Collects a payment through the provider. A timeout or cut-off call is
+    // INDETERMINATE: no receipt, no retry until reconciled.
+    async collectFeePayment({ context, payment, mode = "ONLINE" }) {
+      assertScope(context);
+      if (String(mode).toUpperCase() === "OFFLINE") throw new Error("PAYMENT_OFFLINE_FORBIDDEN: payments need the provider online.");
+      assertNonEmptyString(payment?.payment_id, "payment.payment_id");
+      assertNonEmptyString(payment?.learner_ref, "payment.learner_ref");
+      requireCurrencyCode(payment?.currency, "payment.currency");
+      const amountMinor = requireMinorUnits(payment.amount_minor, "payment.amount_minor", { allowZero: false });
+      const { provider, policy } = paymentSetup();
+      await authorize({ domainId: "finance_and_bursary", action: "finance.collect_fee_payment", resourceRef: `learner:${payment.learner_ref}`, context, mode: "ONLINE" });
+      const schedule = db.prepare("SELECT currency FROM learner_fee_schedules WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?").get(context.tenant_id, context.institution_id, payment.learner_ref);
+      if (schedule && schedule.currency !== payment.currency) {
+        throw new Error(`FINANCE_CURRENCY_MISMATCH: Payment currency ${payment.currency} does not match the fee schedule currency ${schedule.currency}.`);
+      }
+      const request = { learner_ref: payment.learner_ref, amount_minor: amountMinor, currency: payment.currency };
+      const op = await paymentLedger.submit({
+        tenantId: paymentScope(context), operationId: payment.payment_id, providerRef: provider.provider_ref, request,
+        call: (args) => provider.charge(args), timeoutMs: policy.timeout_ms, maxAttempts: policy.max_attempts,
+      });
+      return paymentView(payment.payment_id, op, recordConfirmedPayment(context, payment.payment_id, op));
+    },
+
+    async reconcileFeePayment({ context, paymentId }) {
+      assertScope(context);
+      assertNonEmptyString(paymentId, "paymentId");
+      const { provider } = paymentSetup();
+      await authorize({ domainId: "finance_and_bursary", action: "finance.reconcile_fee_payment", resourceRef: `payment:${paymentId}`, context, mode: "ONLINE" });
+      const op = await paymentLedger.reconcile({ tenantId: paymentScope(context), operationId: paymentId, statusQuery: (args) => provider.status(args) });
+      return paymentView(paymentId, op, recordConfirmedPayment(context, paymentId, op));
+    },
+
+    async retryFeePayment({ context, paymentId }) {
+      assertScope(context);
+      assertNonEmptyString(paymentId, "paymentId");
+      const { provider, policy } = paymentSetup();
+      await authorize({ domainId: "finance_and_bursary", action: "finance.retry_fee_payment", resourceRef: `payment:${paymentId}`, context, mode: "ONLINE" });
+      const op = await paymentLedger.retry({ tenantId: paymentScope(context), operationId: paymentId, call: (args) => provider.charge(args), timeoutMs: policy.timeout_ms });
+      return paymentView(paymentId, op, recordConfirmedPayment(context, paymentId, op));
     },
 
     // Authorized read. Tenant and institution come from the caller's context.

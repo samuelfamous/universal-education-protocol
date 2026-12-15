@@ -1056,6 +1056,34 @@ Not built here: load, stress and large-workload testing (Stage 11.3). These need
 
 Status: closed. Release gate PASS.
 
+## Item 42: Indeterminate outcomes and safe retries for external calls (Stage 11.1)
+
+Branch: `feat/indeterminate-outcomes`, based on `feat/reliability-objectives`
+
+Reference behaviour for UEP-ADR-015 5.4, 5.7 and scenario 1, which is PROPOSED and not approved. No conformance is claimed.
+
+Acceptance criteria:
+1. External operation ledger (`src/runtime/external-operation-ledger.mjs`):
+   - An operation is recorded as INDETERMINATE before the provider is called, so a crash mid-call never looks unsent.
+   - A timeout, a thrown or cut-off call, or an unclear answer stays INDETERMINATE. Only a definite answer from the provider is SUCCEEDED or FAILED.
+   - No retry while the outcome is indeterminate (`EXTERNAL_OUTCOME_INDETERMINATE`). Reconciliation asks the provider by idempotency key: confirmed is SUCCEEDED, not received is FAILED, and anything unclear stays INDETERMINATE.
+   - Every attempt reuses the same idempotency key. Retries are allowed only after a definite failure and stop at the attempt limit.
+   - The timeout and attempt limit must come from policy; no defaults exist.
+   - Attempts are append-only, and an operation's request cannot be changed.
+2. Fee payments in the finance slice:
+   - `collectFeePayment`, `reconcileFeePayment` and `retryFeePayment` go through the ledger.
+   - A fee receipt is recorded only once the provider confirms the payment, and only once. Its recorder is the provider's charge reference.
+   - Payments are refused without a configured provider, without the institution's payment policy (timeout and attempt limit), offline, or when authorization denies them.
+3. Scenario 1 is demonstrated: the provider takes the charge but the response never arrives. The payment is INDETERMINATE, retry is refused, and reconciliation finds the charge and records one receipt. The card was charged once.
+4. Tests:
+   - `tests/runtime/external-operation-ledger.test.mjs` (4 tests): new module.
+   - `tests/domain/payment-outcome-integrity.test.mjs` (4 tests): all 4 fail on the old code.
+   - Domain, offline, pilot, runtime and security suites: 642 pass.
+
+Not built here: a real payment provider adapter. That needs a provider contract and credentials.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
