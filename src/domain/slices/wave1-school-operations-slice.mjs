@@ -10,6 +10,16 @@ function assertNonEmptyString(val, fieldName) {
   }
 }
 
+// Record times are the server's. A caller-supplied time could backdate a
+// receipt, a licence or a consent, so it is refused rather than ignored.
+function refuseCallerTimes(record, fields, label) {
+  for (const field of fields) {
+    if (record?.[field] !== undefined && record?.[field] !== null) {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server and cannot be supplied.`);
+    }
+  }
+}
+
 function assertScope(context, requiredTenantId = null, requiredInstitutionId = null) {
   assertNonEmptyString(context?.tenant_id, "context.tenant_id");
   assertNonEmptyString(context?.institution_id, "context.institution_id");
@@ -408,6 +418,7 @@ export function createWave1SchoolOperationsSlice({
   return Object.freeze({
     async registerContentBundle({ context, bundle, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(bundle, ["recorded_at"], "bundle");
       assertNonEmptyString(bundle?.bundle_id, "bundle.bundle_id");
       assertNonEmptyString(bundle?.subject_code, "bundle.subject_code");
       assertNonEmptyString(bundle?.content_digest, "bundle.content_digest");
@@ -516,6 +527,7 @@ export function createWave1SchoolOperationsSlice({
     // revision; a change must name the current revision and give a reason.
     async recordContentLicense({ context, bundleId, license, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(license, ["recorded_at"], "license");
       // Whether content may be used and shared is a rights decision made by an
       // accountable person (Stage 8.4), never by an AI or automated actor.
       assertHumanAuthority(context, "resources.record_content_license");
@@ -651,6 +663,7 @@ export function createWave1SchoolOperationsSlice({
 
     async recordOperationsTask({ context, task, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(task, ["recorded_at", "changed_at"], "task");
       assertNonEmptyString(task?.facility_ref, "task.facility_ref");
       assertNonEmptyString(task?.task_code, "task.task_code");
       assertNonEmptyString(task?.cycle_ref, "task.cycle_ref");
@@ -777,6 +790,7 @@ export function createWave1SchoolOperationsSlice({
 
     async recordInventoryAsset({ context, asset, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(asset, ["recorded_at", "changed_at"], "asset");
       assertNonEmptyString(asset?.asset_id, "asset.asset_id");
       assertNonEmptyString(asset?.facility_ref, "asset.facility_ref");
       assertNonEmptyString(asset?.asset_category, "asset.asset_category");
@@ -876,6 +890,7 @@ export function createWave1SchoolOperationsSlice({
     // not prove the slot is free.
     async bookResource({ context, booking, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(booking, ["booked_at", "cancelled_at"], "booking");
       assertNonEmptyString(booking?.booking_id, "booking.booking_id");
       assertNonEmptyString(booking?.resource_ref, "booking.resource_ref");
       assertNonEmptyString(booking?.facility_ref, "booking.facility_ref");
@@ -1006,6 +1021,7 @@ export function createWave1SchoolOperationsSlice({
 
     async recordFamilyNotice({ context, notice, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(notice, ["recorded_at", "acknowledged_at"], "notice");
       assertNonEmptyString(notice?.guardian_ref, "notice.guardian_ref");
       assertNonEmptyString(notice?.learner_ref, "notice.learner_ref");
       assertNonEmptyString(notice?.notice_ref, "notice.notice_ref");
@@ -1135,6 +1151,7 @@ export function createWave1SchoolOperationsSlice({
 
     async recordParentalConsent({ context, consent, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(consent, ["recorded_at"], "consent");
       assertNonEmptyString(consent?.consent_id, "consent.consent_id");
       assertNonEmptyString(consent?.learner_ref, "consent.learner_ref");
       assertNonEmptyString(consent?.guardian_ref, "consent.guardian_ref");
@@ -1280,6 +1297,7 @@ export function createWave1SchoolOperationsSlice({
 
     async logCaregiverConference({ context, conference, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(conference, ["recorded_at"], "conference");
       assertNonEmptyString(conference?.conference_id, "conference.conference_id");
       assertNonEmptyString(conference?.learner_ref, "conference.learner_ref");
       assertNonEmptyString(conference?.guardian_ref, "conference.guardian_ref");

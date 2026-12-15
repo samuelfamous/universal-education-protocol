@@ -9,6 +9,16 @@ function assertNonEmptyString(val, fieldName) {
   }
 }
 
+// Record times are the server's. A caller-supplied time could backdate a
+// receipt, a licence or a consent, so it is refused rather than ignored.
+function refuseCallerTimes(record, fields, label) {
+  for (const field of fields) {
+    if (record?.[field] !== undefined && record?.[field] !== null) {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server and cannot be supplied.`);
+    }
+  }
+}
+
 function assertScope(context) {
   assertNonEmptyString(context?.tenant_id, "context.tenant_id");
   assertNonEmptyString(context?.institution_id, "context.institution_id");
@@ -260,6 +270,7 @@ export function createWave2AcademicFinanceCollabSlice({
   return Object.freeze({
     async recordLabObservation({ context, observation, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(observation, ["recorded_at"], "observation");
       assertNonEmptyString(observation?.lab_session_id, "observation.lab_session_id");
       assertNonEmptyString(observation?.learner_ref, "observation.learner_ref");
       if (typeof observation?.safety_cleared !== "boolean") {
@@ -391,6 +402,7 @@ export function createWave2AcademicFinanceCollabSlice({
     // currency cannot change once receipts exist in the old currency.
     async configureLearnerFeeSchedule({ context, schedule }) {
       assertScope(context);
+      refuseCallerTimes(schedule, ["updated_at", "changed_at"], "schedule");
       // What a learner is charged is a human financial decision (Stage 8.4).
       assertHumanAuthority(context, "finance.configure_fee_schedule");
       assertNonEmptyString(schedule?.learner_ref, "schedule.learner_ref");
@@ -514,6 +526,7 @@ export function createWave2AcademicFinanceCollabSlice({
 
     async recordFeeReceipt({ context, receipt, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(receipt, ["recorded_at"], "receipt");
       assertNonEmptyString(receipt?.learner_ref, "receipt.learner_ref");
       assertNonEmptyString(receipt?.receipt_ref, "receipt.receipt_ref");
       requireCurrencyCode(receipt?.currency, "receipt.currency");
@@ -700,6 +713,7 @@ export function createWave2AcademicFinanceCollabSlice({
 
     async postCollaborationNote({ context, note, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(note, ["recorded_at"], "note");
       assertNonEmptyString(note?.thread_id, "note.thread_id");
       assertNonEmptyString(note?.contributor_ref, "note.contributor_ref");
       assertNonEmptyString(note?.summary, "note.summary");
@@ -798,6 +812,7 @@ export function createWave2AcademicFinanceCollabSlice({
 
     async generateComplianceReport({ context, report, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(report, ["generated_at"], "report");
       assertNonEmptyString(report?.report_code, "report.report_code");
       assertNonEmptyString(report?.period_ref, "report.period_ref");
 

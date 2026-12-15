@@ -1668,6 +1668,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 79: Finance, collaboration, lab, content and family records refuse a caller's time (Part IV, items 61 to 65)
+
+Branch: `feat/wave-record-times`, based on `feat/content-license-human-authority`
+
+The school-operations slice (OM-D08, OM-D10, OM-D12) and the finance, collaboration and lab slice (OM-D05, OM-D06, OM-D11) set record times on the server but silently ignored a time the caller sent. A caller could believe a backdated receipt, licence or consent had been stored as sent. Item 75's report showed these domains had no caller-time refusal.
+
+Acceptance criteria:
+1. A caller-supplied record time is refused with CALLER_TIMESTAMP_REFUSED, naming the field, online and offline. This covers fee receipts, fee schedules, collaboration notes, lab observations, compliance reports, content bundles, content licences, operations tasks, inventory assets, resource bookings, family notices, parental consents and caregiver conferences.
+2. Nothing is written when a time is refused.
+3. Event times that the caller legitimately chooses are unchanged: a booking's start and end, and a conference's scheduled time.
+4. These slices record offline captures at server time, as before. Device-time capture for them, as items 61 to 65 did for other slices, is not added here. That would change how offline records are ordered and is left for a later item.
+5. The domain conformance report is regenerated. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
