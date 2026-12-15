@@ -103,6 +103,8 @@ export function createOmniEdSharedServices({
   }
 
   function listAuditEntries({ tenant_id = null, domain_id = null } = {}) {
+    // Audit review is always tenant-scoped; there is no cross-tenant listing.
+    requireNonEmptyString(tenant_id, "tenant_id");
     return Object.freeze(
       auditEntries.filter((e) => {
         if (tenant_id && e.tenant_id !== tenant_id) return false;
@@ -313,7 +315,7 @@ export function createOmniEdSharedServices({
       actor_context: identity
     });
 
-    const hits = typeof executeScopedSearch === "function"
+    const rawHits = typeof executeScopedSearch === "function"
       ? await executeScopedSearch({
           domain_id: requesting_domain_id,
           owner_domain_id: readGrant.owner_domain_id,
@@ -324,6 +326,21 @@ export function createOmniEdSharedServices({
         })
       : [];
 
+    // No search result may reveal content outside the caller's scope. A hit must
+    // carry the caller's tenant, and an institution-scoped hit must carry the
+    // caller's institution. Unverifiable hits are suppressed, and the suppressed
+    // count is recorded in the audit trail only, never returned to the caller.
+    const candidates = Array.isArray(rawHits) ? rawHits : [];
+    const hits = candidates.filter((hit) => {
+      if (!hit || typeof hit !== "object") return false;
+      if (hit.tenant_id !== identity.tenant_id) return false;
+      if (hit.institution_id !== undefined && hit.institution_id !== null) {
+        return identity.institution_id !== null && hit.institution_id === identity.institution_id;
+      }
+      return true;
+    });
+    const suppressed = candidates.length - hits.length;
+
     recordAuditEntry({
       domain_id: requesting_domain_id,
       service_name: "search",
@@ -332,15 +349,15 @@ export function createOmniEdSharedServices({
       institution_id: identity.institution_id,
       actor_ref: identity.actor_ref,
       resource_ref: readGrant.namespace,
-      outcome: "EXECUTED",
-      metadata: { hit_count: Array.isArray(hits) ? hits.length : 0 }
+      outcome: suppressed > 0 ? "EXECUTED_WITH_SUPPRESSION" : "EXECUTED",
+      metadata: { hit_count: hits.length, suppressed_out_of_scope_hits: suppressed }
     });
 
     return deepFreeze({
       namespace: readGrant.namespace,
       owner_domain_id: readGrant.owner_domain_id,
       tenant_id: identity.tenant_id,
-      hits: Array.isArray(hits) ? hits : []
+      hits
     });
   }
 
@@ -438,6 +455,26 @@ export function createOmniEdSharedServices({
     const content = typeof readFileObject === "function"
       ? await readFileObject({ descriptor: stored.descriptor })
       : stored.content_bytes;
+
+    // Integrity verification: content must match the digest recorded at upload.
+    const contentBuf = Buffer.isBuffer(content)
+      ? content
+      : typeof content === "string"
+        ? Buffer.from(content, "utf8")
+        : null;
+    if (!contentBuf || createHash("sha256").update(contentBuf).digest("hex") !== stored.descriptor.sha256) {
+      recordAuditEntry({
+        domain_id: requesting_domain_id,
+        service_name: "files",
+        action: "read_file",
+        tenant_id: identity.tenant_id,
+        institution_id: identity.institution_id,
+        actor_ref: identity.actor_ref,
+        resource_ref: cleanFileId,
+        outcome: "INTEGRITY_VIOLATION"
+      });
+      throw new Error(`FILE_INTEGRITY_VIOLATION: File "${cleanFileId}" does not match its recorded digest.`);
+    }
 
     recordAuditEntry({
       domain_id: requesting_domain_id,

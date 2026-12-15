@@ -68,6 +68,21 @@ Acceptance criteria:
 
 Known limitation, deferred: test and development harnesses still run with `CALLER_ASSERTED` identity. The domain slices are not yet wired into the HTTP runtime, so a production composition root that supplies the trusted resolver is still outstanding.
 
+Status: closed. Committed and verified on a clean checkout; release gate PASS.
+
+## Item 5: Shared capability boundaries (Stage 5.4 and 5.5, Limits 3.1)
+
+Branch: `feat/shared-capability-boundaries`, based on `feat/identity-and-context`
+
+Acceptance criteria:
+1. No search result reveals content outside the caller's tenant, or outside the caller's institution for institution-scoped hits. Unverifiable hits are suppressed. The suppressed count goes to the audit trail only and is never returned to the caller.
+2. An actor without a resolved institution (for example a tenant administrator) does not implicitly read or write institution-scoped records, and neither does an actor from another institution.
+3. File reads verify content against the SHA-256 digest recorded at upload. A mismatch is refused and audited as `INTEGRITY_VIOLATION`.
+4. Audit review is tenant-scoped, with no cross-tenant listing.
+5. Regression tests pass, existing tests pass, and the release gate passes.
+
+Out of scope, recorded for later Stage 5 items: workflow orchestration (5.2), communication rules and safeguarding restrictions (5.3), document versioning, classification, licensing and retention (5.4), and reporting aggregation (5.6).
+
 Status: see the commit on the branch.
 
 ## Open governance decisions (not decided here)
