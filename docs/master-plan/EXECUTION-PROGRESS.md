@@ -1316,6 +1316,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 56: Reports are never overwritten, and missing data is never a perfect score (Stage 5.6)
+
+Branch: `feat/reporting-integrity`, based on `feat/data-inventory`
+
+Three defects in the reporting slice. A compliance report was saved with INSERT OR REPLACE, so generating it again silently replaced the earlier figures. The lab safety clearance rate was 1 (100% cleared) when there were no observations at all. Cohort indicators said `privacy_scoped: true` with no disclosure control, and they cover the whole institution, not the cohort named.
+
+Acceptance criteria:
+1. A generated report is never overwritten. Generating it again with the same figures is a replay. Different figures need a new report id, so earlier reports stay as they were.
+2. With no lab observations, the clearance rate is null and the observation count is shown.
+3. Indicators say they are computed over the institution. They claim privacy control only when the institution configures a disclosure-control policy (minimum cell size and policy reference). Counts below the minimum, and figures derived from them, are then suppressed and listed. No minimum is chosen here.
+4. The existing Phase 40 test that expected `privacy_scoped: true` without any policy now expects false. That expectation was wrong, because nothing was being controlled.
+5. The new tests fail on the previous code and pass on the new code. The release gate passes.
+6. One full-suite run while this item was being checked reported 1 failure out of 696. Five more full runs and the release gate all passed, and the failing test's name was not captured. It is recorded here as an unexplained, possibly timing-dependent failure to watch for.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
@@ -1335,3 +1351,4 @@ Status: closed. Release gate PASS.
 - Which data subject rights apply in each institution's jurisdiction, and any response deadline policy (UEP-PRIVACY-001 section 11).
 - Each institution's jurisdiction, any residency rules, and the transfer authorities (agreements or other mechanisms) for moving data between jurisdictions (UEP-PRIVACY-001 section 12).
 - Which outside processors (AI providers, connector vendors, hosting) are approved, for which data, and how often they are reviewed (Stage 10.3).
+- A disclosure-control policy for reported counts (minimum cell size) for each institution (Stage 5.6).

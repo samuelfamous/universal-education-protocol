@@ -152,7 +152,11 @@ test("Phase 40 Wave 2: Labs, finance & bursary, collaboration, and analytics/rep
     context: ctx,
     cohortId: "cohort-jhs1",
   });
-  assert.equal(indicators.privacy_scoped, true);
+  // Item 56: no disclosure-control policy is configured here, so the
+  // indicators must not claim to be privacy-controlled.
+  assert.equal(indicators.privacy_scoped, false);
+  assert.equal(indicators.disclosure_control, "NOT_CONFIGURED");
+  assert.equal(indicators.computed_over, "INSTITUTION");
   assert.equal(indicators.total_collected_minor, 12000000);
 
   reopened.close();

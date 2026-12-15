@@ -155,7 +155,16 @@ export function createWave2AcademicFinanceCollabSlice({
   // and comes from the institution. Without both, payments are refused.
   paymentProvider = null,
   paymentPolicy = null,
+  // Disclosure control for reported counts (Stage 5.6 privacy-aware
+  // aggregation): { minimum_cell_size, policy_ref } from the institution.
+  // Counts below the minimum are suppressed. Without a policy, nothing is
+  // suppressed and indicators say they are not privacy-controlled.
+  reportingPolicy = null,
 } = {}) {
+  if (reportingPolicy !== null) {
+    if (!Number.isInteger(reportingPolicy?.minimum_cell_size) || reportingPolicy.minimum_cell_size < 1) throw new Error("INVALID_FIELD: reportingPolicy.minimum_cell_size must be a positive whole number.");
+    assertNonEmptyString(reportingPolicy.policy_ref, "reportingPolicy.policy_ref");
+  }
   const db = new DatabaseSync(dbPath);
   initSchema(db);
   const paymentLedger = createExternalOperationLedger({ db });
@@ -698,8 +707,22 @@ export function createWave2AcademicFinanceCollabSlice({
         .update(`${context.tenant_id}|${context.institution_id}|${report.report_code}|${report.period_ref}|${metricsJson}`)
         .digest("hex");
 
+      // A generated report is never overwritten. Generating it again with the
+      // same figures is a replay; different figures need a new report id.
+      const prior = db.prepare(`SELECT report_digest, generated_at FROM compliance_reports WHERE tenant_id = ? AND institution_id = ? AND report_id = ?`)
+        .get(context.tenant_id, context.institution_id, reportId);
+      if (prior) {
+        if (prior.report_digest !== reportDigest) {
+          throw new Error(`REPORT_ALREADY_GENERATED: ${reportId} was generated at ${prior.generated_at} with different figures; use a new report_id for a revision.`);
+        }
+        return Object.freeze({
+          report_id: reportId, report_code: report.report_code, period_ref: report.period_ref, report_digest: reportDigest, metrics,
+          authoritative_acceptance: offlineMeta.authoritative_acceptance, sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+          generated_at: prior.generated_at, replayed: true,
+        });
+      }
       db.prepare(`
-        INSERT OR REPLACE INTO compliance_reports (
+        INSERT INTO compliance_reports (
           tenant_id, institution_id, report_id, report_code, period_ref,
           report_digest, metrics_json, authoritative_acceptance, generated_by, generated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -750,20 +773,34 @@ export function createWave2AcademicFinanceCollabSlice({
         WHERE tenant_id = ? AND institution_id = ?
       `).all(tenantId, institutionId);
 
+      // With no observations there is no clearance rate: it is reported as
+      // missing, never as fully cleared.
       const labSafetyClearanceRate =
         labRows.length > 0
           ? Number((labRows.filter((r) => Number(r.safety_cleared) === 1).length / labRows.length).toFixed(4))
-          : 1;
+          : null;
       const totalCollectedMinor = receiptRows.reduce((acc, r) => acc + Number(r.amount_minor), 0);
 
+      const min = reportingPolicy?.minimum_cell_size ?? null;
+      const small = (n) => min !== null && n > 0 && n < min;
+      const suppressed = [];
+      const guard = (name, value, basisCount) => {
+        if (small(basisCount)) { suppressed.push(name); return null; }
+        return value;
+      };
       return Object.freeze({
         cohort_id: cohortId,
         institution_id: institutionId,
-        privacy_scoped: true,
-        lab_safety_clearance_rate: labSafetyClearanceRate,
-        total_fee_receipts_count: receiptRows.length,
-        total_collected_minor: totalCollectedMinor,
-        collaboration_notes_count: noteRows.length,
+        // No cohort membership is recorded, so figures cover the institution.
+        computed_over: "INSTITUTION",
+        privacy_scoped: min !== null,
+        disclosure_control: min !== null ? Object.freeze({ policy_ref: reportingPolicy.policy_ref, minimum_cell_size: min }) : "NOT_CONFIGURED",
+        lab_observations_count: guard("lab_observations_count", labRows.length, labRows.length),
+        lab_safety_clearance_rate: guard("lab_safety_clearance_rate", labSafetyClearanceRate, labRows.length),
+        total_fee_receipts_count: guard("total_fee_receipts_count", receiptRows.length, receiptRows.length),
+        total_collected_minor: guard("total_collected_minor", totalCollectedMinor, receiptRows.length),
+        collaboration_notes_count: guard("collaboration_notes_count", noteRows.length, noteRows.length),
+        suppressed_fields: Object.freeze(suppressed),
       });
     },
 
