@@ -96,8 +96,14 @@ test("Phase 42: preserves honest baseline classification and promotes only with 
       signoffDigest: digest,
     },
   });
-  assert.equal(validated.validationState, PHASE42_VALIDATION_STATES.INDEPENDENTLY_VALIDATED_REAL_WORLD_OPERATION);
-  assert.equal(validated.evidenceGaps.length, 0);
+  assert.equal(validated.validationState, PHASE42_VALIDATION_STATES.FIELD_PILOT_READY_AWAITING_EXTERNAL_EVIDENCE);
+  assert.equal(validated.pillars["42.2_complete_institutional_journey"], false);
+  assert.equal(validated.pillars["42.3_real_device_validation"], true);
+  assert.equal(validated.pillars["42.4_institutional_integration"], true);
+  assert.equal(validated.pillars["42.5_operational_resilience"], true);
+  assert.equal(validated.pillars["42.6_independent_acceptance"], true);
+  assert.equal(validated.pillars["42.7_low_data_safeguarding_acceptance"], true);
+  assert.ok(validated.evidenceGaps.some((gap) => gap.startsWith("42.2:")));
   assert.equal(validated.integrityViolations.length, 0);
 });
 

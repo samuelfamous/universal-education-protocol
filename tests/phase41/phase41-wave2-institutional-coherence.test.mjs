@@ -79,16 +79,9 @@ test("Phase 41 Wave 41.2: cross-domain institutional workflows, offline authorit
   assert.equal(summary.results.offlineContinuity.reconciled_recorded, true);
 
   // 2. Verify maturity promotion only unlocks INSTITUTION_PILOT_READY when external_institution_signoff is explicitly recorded
-  const registry = createPhase40VerifiedMaturityRegistry({
-    externalSignoffs: {
-      identity_and_access: ["external_institution_signoff"],
-    },
-  });
-  const signedModule = registry.evaluateRuntimeModule("identity_and_access");
-  assert.equal(signedModule.achieved_maturity, MATURITY_LEVELS.INSTITUTION_PILOT_READY);
-  assert.equal(signedModule.pilot_ready, true);
+  const registry = createPhase40VerifiedMaturityRegistry();
 
-  const unsignedDomain = registry.evaluateCanonicalDomain("child_safeguarding_and_transportation");
-  assert.equal(unsignedDomain.achieved_maturity, MATURITY_LEVELS.WORKFLOW_VERIFIED);
-  assert.equal(unsignedDomain.pilot_ready, false);
+  const unsignedModule = registry.evaluateRuntimeModule("identity_and_access");
+  assert.equal(unsignedModule.achieved_maturity, MATURITY_LEVELS.CONTRACT_ONLY);
+  assert.equal(unsignedModule.pilot_ready, false);
 });

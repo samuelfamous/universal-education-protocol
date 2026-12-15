@@ -65,6 +65,7 @@ function resolveQueryScope(context) {
     !nonEmpty(context.actor_ref) ||
     !["person", "service"].includes(context.actor_type) ||
     !nonEmpty(context.tenant_id) ||
+    !nonEmpty(context.resource_type) ||
     !nonEmpty(context.resource_ref) ||
     !nonEmpty(context.action)
   ) {
@@ -87,6 +88,7 @@ function resolveQueryScope(context) {
     return {
       tenantId: context.tenant_id,
       actorRef: context.actor_ref,
+      resourceType: context.resource_type.trim(),
       resourceRef: context.resource_ref,
       action: context.action,
       purpose: nonEmpty(context.purpose) ? context.purpose : null,
@@ -244,6 +246,7 @@ export function createSqlitePolicyInformationProviders(
           AND pa.platform_system_scope IS ?
           AND pa.status = 'active'
           AND p.status = 'active'
+          AND p.resource_type = ?
           AND p.action = ?
           AND (pa.resource_ref IS NULL OR pa.resource_ref = ?)
           AND (pa.purpose IS NULL OR pa.purpose = ?)
@@ -253,6 +256,7 @@ export function createSqlitePolicyInformationProviders(
         scope.scopeType,
         scope.institutionId,
         scope.platformSystemScope,
+        scope.resourceType,
         scope.action,
         scope.resourceRef,
         scope.purpose
@@ -288,6 +292,7 @@ export function createSqlitePolicyInformationProviders(
           AND ra.status = 'active'
           AND r.status = 'active'
           AND p.status = 'active'
+          AND p.resource_type = ?
           AND p.action = ?
       `).all(
         scope.tenantId,
@@ -295,6 +300,7 @@ export function createSqlitePolicyInformationProviders(
         scope.scopeType,
         scope.institutionId,
         scope.platformSystemScope,
+        scope.resourceType,
         scope.action
       );
 
@@ -475,6 +481,7 @@ export function createSqlitePolicyInformationProviders(
           AND platform_system_scope IS ?
           AND status = 'active'
           AND (subject_actor_ref IS NULL OR subject_actor_ref = ?)
+          AND (resource_type IS NULL OR resource_type = ?)
           AND (resource_ref IS NULL OR resource_ref = ?)
           AND (action IS NULL OR action = ?)
       `).all(
@@ -483,6 +490,7 @@ export function createSqlitePolicyInformationProviders(
         scope.institutionId,
         scope.platformSystemScope,
         scope.actorRef,
+        scope.resourceType,
         scope.resourceRef,
         scope.action
       );

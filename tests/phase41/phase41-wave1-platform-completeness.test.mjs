@@ -21,12 +21,13 @@ test("Phase 41 Wave 41.1: all 15 canonical domains are WORKFLOW_VERIFIED and hon
   const unapprovedRegistry = createPhase40VerifiedMaturityRegistry();
   const report = unapprovedRegistry.generateHonestReadinessReport();
   assert.equal(report.summary.total_canonical_domains, 15);
-  assert.equal(report.summary.by_maturity.WORKFLOW_VERIFIED, 19);
+  assert.equal(report.summary.by_maturity.CONTRACT_ONLY, 19);
+  assert.equal(report.summary.by_maturity.WORKFLOW_VERIFIED, 0);
   assert.equal(report.summary.by_maturity.INSTITUTION_PILOT_READY, 0);
   assert.equal(report.summary.any_pilot_ready, false);
 
   for (const dom of report.canonical_domains) {
-    assert.equal(dom.achieved_maturity, MATURITY_LEVELS.WORKFLOW_VERIFIED);
+    assert.equal(dom.achieved_maturity, MATURITY_LEVELS.CONTRACT_ONLY);
     assert.equal(dom.pilot_ready, false);
   }
 

@@ -279,7 +279,7 @@ test("resource ownership requires a valid tenant institution or explicit platfor
       "tenant-a", "school-a", "active", "now", "now"
     );
 
-    database.prepare("INSERT INTO resource_ownership VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+    database.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at, resource_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'institutional_record')").run(
       "tenant-a",
       "resource-a",
       "institution_scoped",
@@ -290,7 +290,7 @@ test("resource ownership requires a valid tenant institution or explicit platfor
       "now"
     );
 
-    database.prepare("INSERT INTO resource_ownership VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+    database.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at, resource_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'institutional_record')").run(
       "tenant-a",
       "resource-platform",
       "platform_system_scoped",
@@ -302,7 +302,7 @@ test("resource ownership requires a valid tenant institution or explicit platfor
     );
 
     assert.throws(() => database.prepare(
-      "INSERT INTO resource_ownership VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO resource_ownership VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(
       "tenant-a",
       "resource-invalid",
@@ -311,11 +311,12 @@ test("resource ownership requires a valid tenant institution or explicit platfor
       "uep-core",
       "active",
       "now",
-      "now"
+      "now",
+      "institutional_record"
     ), /CHECK/i);
 
     assert.throws(() => database.prepare(
-      "INSERT INTO resource_ownership VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO resource_ownership VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(
       "tenant-a",
       "resource-cross-tenant",
@@ -324,7 +325,8 @@ test("resource ownership requires a valid tenant institution or explicit platfor
       null,
       "active",
       "now",
-      "now"
+      "now",
+      "institutional_record"
     ), /FOREIGN KEY/i);
   });
 });

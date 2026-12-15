@@ -1,148 +1,402 @@
-#!/usr/bin/env node
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+
+import crypto from "node:crypto";
+import { spawn } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { verifyDeploymentReproducibility } from "../src/runtime/deployment-assurance.mjs";
-import { createServerRuntime } from "../src/runtime/server-runtime.mjs";
+import { fileURLToPath } from "node:url";
+
+import {
+  verifyDeploymentReproducibility,
+} from "../src/runtime/deployment-assurance.mjs";
+
+import {
+  createServerRuntime,
+} from "../src/runtime/server-runtime.mjs";
+
 import {
   SIS_INTEGRATION_CONTRACT_VERSION,
   translateSisPayloadToOmniEdEnvelope,
 } from "../src/pilot/phase24-sis-adapter.mjs";
 
-function validateCanonicalSisEventEnvelope(payload, digest) {
-  const errors = [];
-  if (!payload || typeof payload !== "object") errors.push("payload must be an object");
-  if (!payload.tenantId || typeof payload.tenantId !== "string") errors.push("missing tenantId");
-  if (!payload.institutionId || typeof payload.institutionId !== "string") errors.push("missing institutionId");
-  if (!payload.recordId || typeof payload.recordId !== "string") errors.push("missing recordId");
-  if (!payload.learnerPseudonym || typeof payload.learnerPseudonym !== "string") errors.push("missing learnerPseudonym");
-  if (!payload.issuedAt || Number.isNaN(Date.parse(payload.issuedAt))) errors.push("invalid issuedAt timestamp");
-  if (!payload.lawfulBasisRef || typeof payload.lawfulBasisRef !== "string") errors.push("missing lawfulBasisRef");
-  if (!payload.provenance?.sisSystemId || !payload.provenance?.extractionId) {
-    errors.push("missing provenance.sisSystemId or provenance.extractionId");
-  }
-  if (!/^[a-f0-9]{64}$/.test(String(digest ?? ""))) {
-    errors.push("digest must be a 64-char hex SHA-256 string");
-  }
-  return { valid: errors.length === 0, errors };
+const ROOT = process.cwd();
+
+const PROCESS_TIMEOUT_MS = 180_000;
+const FULL_TEST_TIMEOUT_MS = 300_000;
+const PROCESS_OUTPUT_LIMIT_BYTES = 32 * 1024 * 1024;
+const DIAGNOSTIC_OUTPUT_LIMIT = 12_000;
+
+const PHASE42_STAGES = new Set([
+  "ENGINEERING_FOUNDATION",
+  "DEPLOYMENT",
+  "EXTERNAL_CONNECTIVITY",
+  "OPERATIONAL_RESILIENCE",
+  "INSTITUTIONAL_JOURNEY",
+]);
+
+function isRecord(value) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value)
+  );
 }
 
-const DISALLOWED_ENDPOINT_PATTERNS = [
-  "example.com",
-  "example.edu",
-  "example.org",
-  "localhost",
-  "127.0.0.1",
-  "0.0.0.0",
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function diagnostic(value) {
+  const text = String(value ?? "").trim();
+  return text.length > DIAGNOSTIC_OUTPUT_LIMIT
+    ? `${text.slice(-DIAGNOSTIC_OUTPUT_LIMIT)} [truncated]`
+    : text;
+}
+
+function validateCanonicalSisEventEnvelope(payload, digest) {
+  const errors = [];
+
+  if (!isRecord(payload)) {
+    return {
+      valid: false,
+      errors: ["payload must be a plain object"],
+    };
+  }
+
+  for (const field of [
+    "tenantId",
+    "institutionId",
+    "recordId",
+    "learnerPseudonym",
+    "lawfulBasisRef",
+  ]) {
+    if (!nonEmptyString(payload[field])) {
+      errors.push(`missing or invalid ${field}`);
+    }
+  }
+
+  if (
+    !nonEmptyString(payload.issuedAt) ||
+    !Number.isFinite(Date.parse(payload.issuedAt))
+  ) {
+    errors.push("invalid issuedAt timestamp");
+  }
+
+  if (
+    !isRecord(payload.provenance) ||
+    !nonEmptyString(payload.provenance.sisSystemId) ||
+    !nonEmptyString(payload.provenance.extractionId)
+  ) {
+    errors.push("missing provenance.sisSystemId or provenance.extractionId");
+  }
+
+  if (!/^[a-f0-9]{64}$/i.test(String(digest ?? ""))) {
+    errors.push("digest must be a 64-character SHA-256 hex string");
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+  };
+}
+
+const BLOCKED_HOST_LABELS = new Set([
+  "example",
   "placeholder",
   "changeme",
   "tbd",
-];
+  "mock",
+  "simulated",
+  "stub",
+  "dummy",
+  "test",
+  "localhost",
+]);
 
 function assertNonPlaceholderHttpsEndpoint(urlValue, fieldName) {
-  const trimmed = String(urlValue ?? "").trim();
-  if (!trimmed.startsWith("https://")) {
-    throw new Error(`${fieldName} must start with https:// (received: ${trimmed})`);
+  if (!nonEmptyString(urlValue)) {
+    throw new Error(`${fieldName} is required`);
   }
+
   let parsed;
+
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(urlValue.trim());
   } catch {
-    throw new Error(`${fieldName} is not a valid URL (received: ${trimmed})`);
+    throw new Error(`${fieldName} must be a valid absolute URL`);
   }
+
+  if (parsed.protocol !== "https:") {
+    throw new Error(`${fieldName} must use HTTPS`);
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error(`${fieldName} must not contain embedded credentials`);
+  }
+
+  if (parsed.search || parsed.hash) {
+    throw new Error(`${fieldName} must not contain a query string or fragment`);
+  }
+
   const host = parsed.hostname.toLowerCase();
-  if (!host || !host.includes(".")) {
-    throw new Error(`${fieldName} must use a fully qualified public hostname (received: ${host})`);
+
+  if (
+    !host ||
+    host.length > 253 ||
+    !host.includes(".") ||
+    host.startsWith(".") ||
+    host.endsWith(".")
+  ) {
+    throw new Error(`${fieldName} must use a valid public DNS hostname`);
   }
-  for (const pattern of DISALLOWED_ENDPOINT_PATTERNS) {
-    if (host === pattern || host.endsWith(`.${pattern}`) || host.includes(pattern)) {
-      throw new Error(`${fieldName} contains disallowed placeholder/local host pattern "${pattern}": ${host}`);
-    }
+
+  // This onboarding gate requires DNS hostnames, not IP literals.
+  if (
+    netIsIP(host) !== 0 ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".test") ||
+    host.endsWith(".invalid")
+  ) {
+    throw new Error(`${fieldName} must not use an IP or local/reserved hostname`);
+  }
+
+  const labels = host.split(".");
+
+  if (
+    labels.some(
+      (label) =>
+        !label ||
+        label.length > 63 ||
+        !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label) ||
+        BLOCKED_HOST_LABELS.has(label)
+    )
+  ) {
+    throw new Error(`${fieldName} contains a disallowed placeholder/local host pattern`);
+  }
+
+  if (parsed.port && Number(parsed.port) > 65535) {
+    throw new Error(`${fieldName} contains an invalid port`);
+  }
+
+  return parsed;
+}
+
+function netIsIP(host) {
+  // URL.hostname returns bracketed IPv6 literals in some Node versions.
+  const normalized = host.startsWith("[") && host.endsWith("]")
+    ? host.slice(1, -1)
+    : host;
+
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalized)) {
+    return 4;
+  }
+
+  if (normalized.includes(":")) {
+    return 6;
+  }
+
+  return 0;
+}
+
+function readJsonFile(filePath, label) {
+  try {
+    return JSON.parse(readFileSync(filePath, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `${label} is not valid readable JSON: ${error.message}`,
+    );
   }
 }
 
-export function verifyPartnerIntakeBundleArtifacts(intakeResult, expected) {
-  if (!intakeResult || intakeResult.status !== "GENERATED" || !intakeResult.files) {
-    throw new Error("Partner intake result missing GENERATED status or files map");
+function assertRegularFile(filePath, label) {
+  if (!nonEmptyString(filePath) || !existsSync(filePath)) {
+    throw new Error(`${label} is missing: ${filePath ?? "(no path)"}`);
   }
 
-  const { institutionId, tenantId } = expected;
-  const requiredKeys = [
-    "checklistPath",
-    "samplePayloadPath",
-    "integrationConfigPath",
-    "signoffTemplatePath",
-  ];
-  for (const key of requiredKeys) {
-    const filePath = intakeResult.files[key];
-    if (!filePath || !existsSync(filePath) || !statSync(filePath).isFile()) {
-      throw new Error(`Missing required onboarding artifact: ${key} (${filePath})`);
-    }
+  let details;
+
+  try {
+    details = statSync(filePath);
+  } catch {
+    throw new Error(`${label} cannot be inspected`);
   }
 
-  // 1. Verify onboarding-checklist.md
-  const checklist = readFileSync(intakeResult.files.checklistPath, "utf8");
-  if (checklist.trim().length < 200) {
-    throw new Error("onboarding-checklist.md is unexpectedly short or empty");
+  if (!details.isFile()) {
+    throw new Error(`${label} is not a regular file`);
   }
-  if (!checklist.includes(institutionId) || !checklist.includes(tenantId)) {
-    throw new Error("onboarding-checklist.md does not bind expected institutionId and tenantId");
-  }
+}
 
-  // 2. Verify sample-sis-payload.json against canonical adapter AND canonical event schema
-  const sampleDoc = JSON.parse(readFileSync(intakeResult.files.samplePayloadPath, "utf8"));
-  const payload = sampleDoc?.payload;
-  if (!payload || typeof payload !== "object") {
-    throw new Error("sample-sis-payload.json missing payload object");
-  }
-  if (payload.contractVersion !== SIS_INTEGRATION_CONTRACT_VERSION) {
-    throw new Error(`Unexpected SIS contract version: ${payload.contractVersion}`);
-  }
-  if (payload.institutionId !== institutionId || payload.tenantId !== tenantId) {
-    throw new Error("sample-sis-payload.json institutionId or tenantId mismatch");
-  }
-  const recomputedEnvelope = translateSisPayloadToOmniEdEnvelope(payload, {
-    receivedAt: payload.issuedAt,
-  });
-  if (sampleDoc.expectedCanonicalDigest !== recomputedEnvelope.digest) {
-    throw new Error("sample-sis-payload.json canonical digest mismatch");
-  }
-  const schemaValidation = validateCanonicalSisEventEnvelope(payload, recomputedEnvelope.digest);
-  if (!schemaValidation.valid) {
+export function verifyPartnerIntakeBundleArtifacts(
+  intakeResult,
+  expected,
+) {
+  if (
+    !isRecord(intakeResult) ||
+    intakeResult.status !== "GENERATED" ||
+    !isRecord(intakeResult.files)
+  ) {
     throw new Error(
-      `sample-sis-payload.json failed canonical event envelope schema validation: ${JSON.stringify(schemaValidation.errors)}`
+      "Partner intake result must contain GENERATED status and a files map",
     );
   }
 
-  // 3. Verify external-integration-config.json and reject placeholders/unsafe endpoints
-  const integrationConfig = JSON.parse(
-    readFileSync(intakeResult.files.integrationConfigPath, "utf8")
+  if (
+    !nonEmptyString(expected?.institutionId) ||
+    !nonEmptyString(expected?.tenantId)
+  ) {
+    throw new Error("Expected tenantId and institutionId are required");
+  }
+
+  const { institutionId, tenantId } = expected;
+
+  const requiredFiles = {
+    checklistPath: "onboarding checklist",
+    samplePayloadPath: "sample SIS payload",
+    integrationConfigPath: "external integration config",
+    signoffTemplatePath: "independent signoff template",
+  };
+
+  for (const [key, label] of Object.entries(requiredFiles)) {
+    const filePath = intakeResult.files[key];
+
+    if (!nonEmptyString(filePath) || !existsSync(filePath)) {
+      throw new Error(`Missing required onboarding artifact: ${key}`);
+    }
+
+    assertRegularFile(filePath, label);
+  }
+
+  // 1. Institution-bound onboarding checklist.
+  const checklist = readFileSync(
+    intakeResult.files.checklistPath,
+    "utf8",
   );
+
+  if (checklist.trim().length < 200) {
+    throw new Error("Onboarding checklist is unexpectedly short or empty");
+  }
+
+  if (
+    !checklist.includes(institutionId) ||
+    !checklist.includes(tenantId)
+  ) {
+    throw new Error(
+      "Onboarding checklist does not bind expected institutionId and tenantId",
+    );
+  }
+
+  // 2. Canonical SIS sample and digest.
+  const sampleDoc = readJsonFile(
+    intakeResult.files.samplePayloadPath,
+    "Sample SIS payload",
+  );
+
+  const payload = sampleDoc?.payload;
+
+  if (!isRecord(payload)) {
+    throw new Error("Sample SIS payload must contain a payload object");
+  }
+
+  if (payload.contractVersion !== SIS_INTEGRATION_CONTRACT_VERSION) {
+    throw new Error("Unexpected SIS integration contract version");
+  }
+
+  if (
+    payload.institutionId !== institutionId ||
+    payload.tenantId !== tenantId
+  ) {
+    throw new Error("Sample SIS payload tenant or institution mismatch");
+  }
+
+  const recomputedEnvelope = translateSisPayloadToOmniEdEnvelope(
+    payload,
+    { receivedAt: payload.issuedAt },
+  );
+
+  if (sampleDoc.expectedCanonicalDigest !== recomputedEnvelope.digest) {
+    throw new Error("Sample SIS payload canonical digest mismatch");
+  }
+
+  const schemaValidation = validateCanonicalSisEventEnvelope(
+    payload,
+    recomputedEnvelope.digest,
+  );
+
+  if (!schemaValidation.valid) {
+    throw new Error(
+      `Sample SIS payload schema validation failed: ${JSON.stringify(schemaValidation.errors)}`,
+    );
+  }
+
+  // 3. External integration configuration.
+  const integrationConfig = readJsonFile(
+    intakeResult.files.integrationConfigPath,
+    "External integration config",
+  );
+
+  if (!isRecord(integrationConfig)) {
+    throw new Error("External integration config must be an object");
+  }
+
   if (
     integrationConfig.institutionId !== institutionId ||
     integrationConfig.tenantId !== tenantId ||
     integrationConfig.contractVersion !== SIS_INTEGRATION_CONTRACT_VERSION
   ) {
-    throw new Error("external-integration-config.json tenant, institution, or contract mismatch");
-  }
-  assertNonPlaceholderHttpsEndpoint(integrationConfig.oidcIssuer, "oidcIssuer");
-  assertNonPlaceholderHttpsEndpoint(integrationConfig.sisEndpointUrl, "sisEndpointUrl");
-  if (!String(integrationConfig.oidcSubject ?? "").trim()) {
-    throw new Error("external-integration-config.json missing oidcSubject");
+    throw new Error("External integration config identity or contract mismatch");
   }
 
-  // 4. Verify independent-signoff-template.json stays fail-closed until externally signed
-  const signoffTemplate = JSON.parse(
-    readFileSync(intakeResult.files.signoffTemplatePath, "utf8")
+  assertNonPlaceholderHttpsEndpoint(
+    integrationConfig.oidcIssuer,
+    "oidcIssuer",
   );
-  if (signoffTemplate.independentInstitutionId !== institutionId) {
-    throw new Error("independent-signoff-template.json independentInstitutionId mismatch");
+
+  assertNonPlaceholderHttpsEndpoint(
+    integrationConfig.sisEndpointUrl,
+    "sisEndpointUrl",
+  );
+
+  if (!nonEmptyString(integrationConfig.oidcSubject)) {
+    throw new Error("External integration config is missing oidcSubject");
   }
-  if (signoffTemplate.currentEvaluation?.status !== "PENDING_INDEPENDENT_EVIDENCE") {
+
+  // 4. Signoff must remain fail-closed.
+  const signoffTemplate = readJsonFile(
+    intakeResult.files.signoffTemplatePath,
+    "Independent signoff template",
+  );
+
+  if (!isRecord(signoffTemplate)) {
+    throw new Error("Independent signoff template must be an object");
+  }
+
+  if (signoffTemplate.independentInstitutionId !== institutionId) {
+    throw new Error("Signoff template institution mismatch");
+  }
+
+  if (
+    signoffTemplate.currentEvaluation?.status !==
+    "PENDING_INDEPENDENT_EVIDENCE"
+  ) {
     throw new Error(
-      `independent-signoff-template.json must initialize in PENDING_INDEPENDENT_EVIDENCE (got: ${signoffTemplate.currentEvaluation?.status})`
+      "Signoff template must remain PENDING_INDEPENDENT_EVIDENCE",
     );
+  }
+
+  if (
+    signoffTemplate.currentEvaluation?.independentlyAccepted === true ||
+    signoffTemplate.currentEvaluation?.approved === true
+  ) {
+    throw new Error("Unsigned signoff template cannot claim acceptance");
   }
 
   return Object.freeze({
@@ -153,83 +407,458 @@ export function verifyPartnerIntakeBundleArtifacts(intakeResult, expected) {
   });
 }
 
-function runCommandGate(name, command, args) {
-  const startedAt = Date.now();
-  const result = spawnSync(command, args, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
+/**
+ * Runs a child process without blocking the event loop.
+ * Captures bounded output and terminates processes that exceed their timeout.
+ */
+function runProcess(
+  command,
+  args,
+  {
+    timeoutMs = PROCESS_TIMEOUT_MS,
+    maxOutputBytes = PROCESS_OUTPUT_LIMIT_BYTES,
+    cwd = ROOT,
+  } = {},
+) {
+  return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
+
+    let child;
+
+    try {
+      child = spawn(command, args, {
+        cwd,
+        env: process.env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch (error) {
+      reject(new Error(`Unable to start ${command}: ${error.message}`));
+      return;
+    }
+
+    const stdoutChunks = [];
+    const stderrChunks = [];
+
+    let outputBytes = 0;
+    let timedOut = false;
+    let outputExceeded = false;
+    let spawnError = null;
+    let settled = false;
+
+    const collect = (target, chunk) => {
+      outputBytes += chunk.length;
+
+      if (outputBytes > maxOutputBytes) {
+        outputExceeded = true;
+        child.kill("SIGTERM");
+        return;
+      }
+
+      target.push(chunk);
+    };
+
+    child.stdout.on("data", (chunk) => collect(stdoutChunks, chunk));
+    child.stderr.on("data", (chunk) => collect(stderrChunks, chunk));
+
+    child.on("error", (error) => {
+      spawnError = error;
+    });
+
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+    }, timeoutMs);
+
+    const forceKill = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGKILL");
+      }
+    }, timeoutMs + 2_000);
+
+    const finish = (error, result) => {
+      if (settled) return;
+      settled = true;
+
+      clearTimeout(timeout);
+      clearTimeout(forceKill);
+
+      if (error) {
+        reject(error);
+      } else {
+        resolve(result);
+      }
+    };
+
+    child.on("close", (status, signal) => {
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+
+      const result = {
+        status,
+        signal,
+        stdout,
+        stderr,
+        durationMs: Date.now() - startedAt,
+      };
+
+      if (spawnError) {
+        finish(
+          new Error(`Process could not start: ${spawnError.message}`),
+        );
+        return;
+      }
+
+      if (timedOut) {
+        finish(
+          new Error(
+            `Process exceeded its ${timeoutMs}ms timeout`,
+          ),
+        );
+        return;
+      }
+
+      if (outputExceeded) {
+        finish(
+          new Error(
+            `Process exceeded its ${maxOutputBytes}-byte output limit`,
+          ),
+        );
+        return;
+      }
+
+      finish(null, result);
+    });
   });
-  const durationMs = Date.now() - startedAt;
-  if (result.status !== 0) {
-    throw new Error(`Gate "${name}" failed (exit ${result.status}): ${result.stderr || result.stdout}`);
-  }
-  return { name, status: "pass", durationMs };
 }
 
-async function runProductionBoundaryGate() {
-  const startedAt = Date.now();
-  let rejectedMissingConfig = false;
-  try {
-    createServerRuntime({ env: { NODE_ENV: "production" } });
-  } catch {
-    rejectedMissingConfig = true;
-  }
-  if (!rejectedMissingConfig) {
-    throw new Error("Production runtime failed to reject empty production environment");
+async function runCommandGate(
+  name,
+  args,
+  { timeoutMs = PROCESS_TIMEOUT_MS } = {},
+) {
+  const result = await runProcess(process.execPath, args, {
+    timeoutMs,
+  });
+
+  if (result.status !== 0) {
+    throw new Error(
+      [
+        `Gate "${name}" failed with exit ${result.status ?? "unknown"}.`,
+        diagnostic(result.stderr || result.stdout),
+      ].join("\n"),
+    );
   }
 
-  let rejectedSecretEnv = false;
+  return Object.freeze({
+    name,
+    status: "pass",
+    durationMs: result.durationMs,
+  });
+}
+
+function assertExpectedRejection({
+  label,
+  operation,
+  expectedErrorPattern,
+}) {
+  let caughtError = null;
+
   try {
-    createServerRuntime({
-      env: {
-        NODE_ENV: "production",
-        HOST: "127.0.0.1",
-        PORT: "8080",
-        DATABASE_PATH: "/tmp/uep-gate-unused.sqlite",
-        OIDC_ISSUER: "https://idp.omnied.org",
-        OIDC_AUDIENCE: "uep-api",
-        OIDC_JWKS_URI: "https://idp.omnied.org/.well-known/jwks.json",
-        JWT_SECRET: "forbidden-secret"
-      }
-    });
-  } catch {
-    rejectedSecretEnv = true;
+    operation();
+  } catch (error) {
+    caughtError = error;
   }
-  if (!rejectedSecretEnv) {
-    throw new Error("Production runtime failed to reject prohibited JWT_SECRET");
+
+  if (!caughtError) {
+    throw new Error(`${label}: expected rejection did not occur`);
+  }
+
+  const message = String(caughtError.message ?? caughtError);
+
+  if (!expectedErrorPattern.test(message)) {
+    throw new Error(
+      `${label}: rejected for an unexpected reason: ${message}`,
+    );
+  }
+}
+
+function runProductionBoundaryGate() {
+  const startedAt = Date.now();
+
+  assertExpectedRejection({
+    label: "Empty production configuration",
+    operation: () => {
+      createServerRuntime({
+        env: { NODE_ENV: "production" },
+      });
+    },
+    expectedErrorPattern:
+      /production|config|environment|required|database|oidc/i,
+  });
+
+  assertExpectedRejection({
+    label: "Prohibited JWT_SECRET configuration",
+    operation: () => {
+      createServerRuntime({
+        env: {
+          NODE_ENV: "production",
+          HOST: "127.0.0.1",
+          PORT: "8080",
+          DATABASE_PATH: "/tmp/uep-gate-unused.sqlite",
+          OIDC_ISSUER: "https://idp.omnied.org",
+          OIDC_AUDIENCE: "uep-api",
+          OIDC_JWKS_URI:
+            "https://idp.omnied.org/.well-known/jwks.json",
+          JWT_SECRET: "forbidden-secret",
+        },
+      });
+    },
+    expectedErrorPattern: /jwt_secret|jwt|secret|symmetric/i,
+  });
+
+  return Object.freeze({
+    name: "production-configuration-boundary",
+    status: "pass",
+    durationMs: Date.now() - startedAt,
+  });
+}
+
+/**
+ * Trust-store inspection is structural and cryptographic.
+ * It does not claim institutional acceptance or verify a partner attestation.
+ *
+ * PHASE42_EVIDENCE_TRUST_STORE may contain either:
+ * - a path to a JSON trust-store file; or
+ * - the JSON document itself.
+ */
+function inspectEvidenceTrustStore() {
+  const configured = process.env.PHASE42_EVIDENCE_TRUST_STORE;
+
+  if (!nonEmptyString(configured)) {
+    return {
+      status: "TRUST_STORE_NOT_CONFIGURED",
+      keyCount: 0,
+    };
+  }
+
+  let document;
+
+  try {
+    const trimmed = configured.trim();
+
+    if (trimmed.startsWith("{")) {
+      document = JSON.parse(trimmed);
+    } else {
+      if (!existsSync(trimmed)) {
+        throw new Error("Configured trust-store file does not exist");
+      }
+
+      document = JSON.parse(readFileSync(trimmed, "utf8"));
+    }
+  } catch (error) {
+    throw new Error(`Evidence trust store cannot be loaded: ${error.message}`);
+  }
+
+  if (!isRecord(document) || !Array.isArray(document.keys)) {
+    throw new Error("Evidence trust store must contain a keys array");
+  }
+
+  if (document.keys.length === 0) {
+    throw new Error("Evidence trust store contains no trusted keys");
+  }
+
+  const seenKeyIds = new Set();
+  const now = Date.now();
+
+  for (const entry of document.keys) {
+    if (!isRecord(entry)) {
+      throw new Error("Evidence trust store contains a malformed key entry");
+    }
+
+    if (!nonEmptyString(entry.keyId)) {
+      throw new Error("Evidence trust-store key is missing keyId");
+    }
+
+    if (seenKeyIds.has(entry.keyId)) {
+      throw new Error(`Duplicate evidence trust-store keyId: ${entry.keyId}`);
+    }
+
+    seenKeyIds.add(entry.keyId);
+
+    if (!nonEmptyString(entry.verifierId)) {
+      throw new Error(`Trust-store key ${entry.keyId} is missing verifierId`);
+    }
+
+    if (
+      !Array.isArray(entry.allowedStages) ||
+      entry.allowedStages.length === 0 ||
+      new Set(entry.allowedStages).size !== entry.allowedStages.length ||
+      entry.allowedStages.some((stage) => !PHASE42_STAGES.has(stage))
+    ) {
+      throw new Error(
+        `Trust-store key ${entry.keyId} has invalid allowedStages`,
+      );
+    }
+
+    if (!Array.isArray(entry.scopes) || entry.scopes.length === 0) {
+      throw new Error(
+        `Trust-store key ${entry.keyId} has no authorized scopes`,
+      );
+    }
+
+    const seenScopes = new Set();
+    for (const scope of entry.scopes) {
+      if (
+        !isRecord(scope) ||
+        Object.keys(scope).length !== 2 ||
+        !Object.hasOwn(scope, "tenantId") ||
+        !Object.hasOwn(scope, "institutionId") ||
+        !nonEmptyString(scope.tenantId) ||
+        !nonEmptyString(scope.institutionId)
+      ) {
+        throw new Error(
+          `Trust-store key ${entry.keyId} has a malformed authorized scope`,
+        );
+      }
+      const scopeKey = JSON.stringify([scope.tenantId, scope.institutionId]);
+      if (seenScopes.has(scopeKey)) {
+        throw new Error(
+          `Trust-store key ${entry.keyId} has duplicate authorized scopes`,
+        );
+      }
+      seenScopes.add(scopeKey);
+    }
+
+    if (!nonEmptyString(entry.publicKeyPem)) {
+      throw new Error(
+        `Trust-store key ${entry.keyId} is missing publicKeyPem`,
+      );
+    }
+
+    let publicKey;
+
+    try {
+      publicKey = crypto.createPublicKey(entry.publicKeyPem);
+    } catch {
+      throw new Error(
+        `Trust-store key ${entry.keyId} contains an invalid public key`,
+      );
+    }
+
+    if (publicKey.asymmetricKeyType !== "ed25519") {
+      throw new Error(
+        `Trust-store key ${entry.keyId} must use Ed25519`,
+      );
+    }
+
+    const parseStrictUtc = (value, field) => {
+      if (value === undefined || value === null) return null;
+
+      if (
+        typeof value !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)
+      ) {
+        throw new Error(
+          `Trust-store key ${entry.keyId} has invalid ${field}`,
+        );
+      }
+
+      const parsed = Date.parse(value);
+
+      if (
+        !Number.isFinite(parsed) ||
+        new Date(parsed).toISOString() !==
+          new Date(value).toISOString()
+      ) {
+        throw new Error(
+          `Trust-store key ${entry.keyId} has invalid ${field}`,
+        );
+      }
+
+      return parsed;
+    };
+
+    const revokedAt = parseStrictUtc(entry.revokedAt, "revokedAt");
+    const notBefore = parseStrictUtc(entry.notBefore, "notBefore");
+    const notAfter = parseStrictUtc(entry.notAfter, "notAfter");
+
+    if (
+      notBefore !== null &&
+      notAfter !== null &&
+      notBefore >= notAfter
+    ) {
+      throw new Error(
+        `Trust-store key ${entry.keyId} has an invalid validity window`,
+      );
+    }
+
+    if (revokedAt !== null && revokedAt <= now) {
+      throw new Error(
+        `Trust-store key ${entry.keyId} is revoked`,
+      );
+    }
+
+    if (notBefore !== null && now < notBefore) {
+      throw new Error(
+        `Trust-store key ${entry.keyId} is not yet valid`,
+      );
+    }
+
+    if (notAfter !== null && now >= notAfter) {
+      throw new Error(
+        `Trust-store key ${entry.keyId} has expired`,
+      );
+    }
   }
 
   return {
-    name: "production-configuration-boundary",
-    status: "pass",
-    durationMs: Date.now() - startedAt
+    status: "TRUST_STORE_STRUCTURALLY_VALIDATED",
+    keyCount: document.keys.length,
   };
 }
 
-export function runIndependentInstitutionalDeploymentGate() {
+async function runPartnerIntakeBundleValidationGate() {
   const startedAt = Date.now();
-  const checkResult = spawnSync(process.execPath, ["scripts/phase25-deployment-check.mjs"], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
-  });
+
+  const checkResult = await runProcess(
+    process.execPath,
+    ["scripts/phase25-deployment-check.mjs"],
+  );
+
   if (checkResult.status !== 0) {
-    throw new Error(`Gate "independent-institutional-deployment" failed (exit ${checkResult.status}): ${checkResult.stderr || checkResult.stdout}`);
+    throw new Error(
+      `Phase 25 deployment check failed: ${diagnostic(checkResult.stderr || checkResult.stdout)}`,
+    );
   }
-  const parsedCheck = JSON.parse(checkResult.stdout);
+
+  let parsedCheck;
+
+  try {
+    parsedCheck = JSON.parse(checkResult.stdout);
+  } catch {
+    throw new Error("Phase 25 deployment check did not return valid JSON");
+  }
+
   if (
     parsedCheck.status !== "PASS" ||
     parsedCheck.integrationReady !== true ||
     parsedCheck.securityPassed !== true
   ) {
-    throw new Error("Phase 25 deployment check did not pass integration and security readiness");
+    throw new Error(
+      "Phase 25 deployment check did not pass integration and security readiness",
+    );
   }
 
-  const tempOut = mkdtempSync(join(tmpdir(), "uep-p25-gate-"));
+  const tempOut = mkdtempSync(
+    join(tmpdir(), "omnied-partner-intake-gate-"),
+  );
+
   const expectedInstitutionId = "inst-release-gate-p25";
   const expectedTenantId = "tenant-release-gate-p25";
-  let artifactVerification;
+
   try {
-    const intakeResult = spawnSync(
+    const intakeResult = await runProcess(
       process.execPath,
       [
         "scripts/phase25-partner-intake.mjs",
@@ -239,96 +868,141 @@ export function runIndependentInstitutionalDeploymentGate() {
         "--tenant-id",
         expectedTenantId,
         "--out-dir",
-        tempOut
+        tempOut,
       ],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"]
-      }
     );
+
     if (intakeResult.status !== 0) {
-      throw new Error(`Gate "independent-institutional-deployment" intake failed (exit ${intakeResult.status}): ${intakeResult.stderr || intakeResult.stdout}`);
+      throw new Error(
+        `Partner intake generation failed: ${diagnostic(intakeResult.stderr || intakeResult.stdout)}`,
+      );
     }
-    const parsedIntake = JSON.parse(intakeResult.stdout);
-    artifactVerification = verifyPartnerIntakeBundleArtifacts(parsedIntake, {
-      institutionId: expectedInstitutionId,
-      tenantId: expectedTenantId,
+
+    let parsedIntake;
+
+    try {
+      parsedIntake = JSON.parse(intakeResult.stdout);
+    } catch {
+      throw new Error("Partner intake generator did not return valid JSON");
+    }
+
+    const artifactVerification = verifyPartnerIntakeBundleArtifacts(
+      parsedIntake,
+      {
+        institutionId: expectedInstitutionId,
+        tenantId: expectedTenantId,
+      },
+    );
+
+    return Object.freeze({
+      name: "partner-intake-bundle-validation",
+      status: "pass",
+      verifiedArtifacts: artifactVerification.verifiedArtifacts,
+      schemaValidated: artifactVerification.schemaValidated,
+      independentAcceptanceStatus:
+        artifactVerification.independentAcceptanceStatus,
+      durationMs: Date.now() - startedAt,
     });
   } finally {
-    rmSync(tempOut, { recursive: true, force: true });
+    rmSync(tempOut, {
+      recursive: true,
+      force: true,
+    });
   }
-
-  return {
-    name: "independent-institutional-deployment",
-    status: "pass",
-    independentAcceptanceStatus: artifactVerification.independentAcceptanceStatus,
-    verifiedArtifacts: artifactVerification.verifiedArtifacts,
-    schemaValidated: artifactVerification.schemaValidated,
-    durationMs: Date.now() - startedAt
-  };
 }
 
 async function main() {
   const startedAt = Date.now();
   const gates = [];
 
+  // 1. Reproducible deployment packaging.
   const packaging = verifyDeploymentReproducibility();
+
   gates.push({
     name: "reproducible-deployment-packaging",
     status: "pass",
     nodeVersion: packaging.nodeVersion,
-    lockfileVersion: packaging.lockfileVersion
+    lockfileVersion: packaging.lockfileVersion,
   });
 
-  gates.push(await runProductionBoundaryGate());
+  // 2. Production configuration boundaries.
+  gates.push(runProductionBoundaryGate());
+
+  // 3. Partner onboarding artifacts.
+  // This is local bundle validation, not independent deployment.
+  gates.push(await runPartnerIntakeBundleValidationGate());
+
+  // 4. Recovery exercise.
   gates.push(
-    runCommandGate("security-and-provenance-boundaries", process.execPath, [
-      "--test",
-      "tests/security/*.test.mjs",
-      "tests/runtime/production-config.test.mjs",
-      "tests/runtime/http-operational-diagnostics.test.mjs"
-    ])
+    await runCommandGate(
+      "recovery-exercise-drill",
+      ["scripts/recovery-exercise.mjs"],
+    ),
   );
+
+  // 5. Institutional pilot readiness.
   gates.push(
-    runCommandGate("protocol-conformance", process.execPath, [
-      "--test",
-      "tests/protocol/*.test.mjs"
-    ])
+    await runCommandGate(
+      "institutional-pilot-readiness",
+      ["scripts/pilot-readiness-gate.mjs"],
+    ),
   );
+
+  // 6. Full test suite exactly once.
+  // Security and protocol tests are included in node --test.
   gates.push(
-    runCommandGate("recovery-exercise-drill", process.execPath, [
-      "scripts/recovery-exercise.mjs"
-    ])
+    await runCommandGate(
+      "full-unit-and-integration-suite",
+      ["--test"],
+      { timeoutMs: FULL_TEST_TIMEOUT_MS },
+    ),
   );
-  gates.push(
-    runCommandGate("institutional-pilot-readiness", process.execPath, [
-      "scripts/pilot-readiness-gate.mjs"
-    ])
-  );
-  const independentGate = runIndependentInstitutionalDeploymentGate();
-  gates.push(independentGate);
-  gates.push(
-    runCommandGate("full-unit-and-integration-suite", process.execPath, [
-      "--test"
-    ])
-  );
+
+  // 7. Inspect trust-store configuration without implying acceptance.
+  const trustStore = inspectEvidenceTrustStore();
+
+  const failedGates = gates.filter((gate) => gate.status !== "pass");
 
   const report = {
-    status: "PASS",
-    releaseClassification: "ENGINEERING_VALIDATION_PASSED_PENDING_SIGNED_EVIDENCE",
-    evidenceTrustStatus: process.env.PHASE42_EVIDENCE_TRUST_STORE ? "TRUST_STORE_CONFIGURED_NOT_INSTITUTIONALLY_ACCEPTED" : "TRUST_STORE_NOT_CONFIGURED",
-    independentAcceptanceStatus: independentGate.independentAcceptanceStatus,
+    status: failedGates.length === 0 ? "PASS" : "FAIL",
+    releaseClassification:
+      failedGates.length === 0
+        ? "ENGINEERING_VALIDATION_PASSED_PENDING_SIGNED_EVIDENCE"
+        : "ENGINEERING_VALIDATION_FAILED",
+    evidenceTrustStatus: trustStore.status,
+    evidenceTrustKeyCount: trustStore.keyCount,
+    independentAcceptanceStatus: "PENDING_INDEPENDENT_EVIDENCE",
+    testSuiteExecutions: 1,
     evaluatedAt: new Date().toISOString(),
     totalDurationMs: Date.now() - startedAt,
-    gates
+    gates,
   };
 
-  console.log(JSON.stringify(report, null, 2));
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+
+  if (report.status !== "PASS") {
+    process.exitCode = 1;
+  }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const currentFile = fileURLToPath(import.meta.url);
+
+if (process.argv[1] && currentFile === process.argv[1]) {
   main().catch((error) => {
-    console.error(JSON.stringify({ status: "FAIL", evaluatedAt: new Date().toISOString(), error: error?.message ?? String(error) }, null, 2));
-    process.exit(1);
+    process.stderr.write(
+      `${JSON.stringify(
+        {
+          status: "FAIL",
+          releaseClassification: "ENGINEERING_VALIDATION_FAILED",
+          independentAcceptanceStatus: "PENDING_INDEPENDENT_EVIDENCE",
+          evaluatedAt: new Date().toISOString(),
+          error: error?.message ?? String(error),
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    process.exitCode = 1;
   });
 }

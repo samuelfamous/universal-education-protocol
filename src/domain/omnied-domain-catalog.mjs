@@ -10,9 +10,11 @@ export const DOMAIN_IMPLEMENTATION_STATUS = Object.freeze({
 });
 
 /**
- * Layer 1: The 15 Canonical Product Domains defining OmniEd's complete architectural scope.
-* Distinguishes product boundaries from executable runtime registrations and granular capabilities.
-*/
+ * Layer 1: The authoritative OmniEd domain catalogue, OM-D01 to OM-D13.
+ * Governance decision (15 December 2026, recorded in docs/master-plan/EXECUTION-PROGRESS.md):
+ * OM-D01..OM-D13 is the official catalogue. The 15 "canonical product domains"
+ * below are accountability units mapped onto it; they do not define new domains.
+ */
 export const OMNIED_RECONCILED_LOGICAL_DOMAIN_IDS = Object.freeze([
   "OM-D01",
   "OM-D02",
@@ -208,6 +210,96 @@ assigned_capabilities: Object.freeze(["cryptographic_authority_enforcement", "de
 })
 ]);
 
+export const OMNIED_AUTHORITATIVE_DOMAIN_CATALOGUE = Object.freeze({
+  catalogue: "OM-D01..OM-D13",
+  decided_on: "2026-12-15",
+  decision_record: "docs/master-plan/EXECUTION-PROGRESS.md",
+  canonical_product_domains_role: "ACCOUNTABILITY_UNITS"
+});
+
+export const DOMAIN_MAPPING_STATUS = Object.freeze({
+  MAPPED: "MAPPED",
+  SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE: "SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE",
+  CROSS_CUTTING_PENDING_GOVERNANCE: "CROSS_CUTTING_PENDING_GOVERNANCE",
+  OWNERSHIP_PENDING_GOVERNANCE: "OWNERSHIP_PENDING_GOVERNANCE"
+});
+
+/**
+ * Ownership questions that the catalogue decision did not settle. They are
+ * recorded as open and must not be treated as decided by code or evidence.
+ */
+export const OPEN_DOMAIN_OWNERSHIP_QUESTIONS = Object.freeze([
+  Object.freeze({
+    question_id: "DOMAIN-OWN-01",
+    summary: "Whether child safeguarding stays within OM-D10 or becomes a separately accountable domain.",
+    logical_domain_ids: Object.freeze(["OM-D10"]),
+    accountability_unit_ids: Object.freeze(["child_safeguarding_and_transportation", "institutional_operations"]),
+    status: "OPEN"
+  }),
+  Object.freeze({
+    question_id: "DOMAIN-OWN-02",
+    summary: "How teaching_learning_and_curriculum maps to OM-D02 (Learning and Curriculum) and OM-D03 (Teaching and Delivery).",
+    logical_domain_ids: Object.freeze(["OM-D02", "OM-D03"]),
+    accountability_unit_ids: Object.freeze(["teaching_learning_and_curriculum"]),
+    status: "OPEN"
+  }),
+  Object.freeze({
+    question_id: "DOMAIN-OWN-03",
+    summary: "How family_engagement_and_communication maps to OM-D08 (Family Experience) and OM-D09 (Communication and Community); OM-D09 has no runtime module of its own.",
+    logical_domain_ids: Object.freeze(["OM-D08", "OM-D09"]),
+    accountability_unit_ids: Object.freeze(["family_engagement_and_communication"]),
+    status: "OPEN"
+  }),
+  Object.freeze({
+    question_id: "DOMAIN-OWN-04",
+    summary: "Whether Security and Trust is confirmed as a cross-cutting shared capability rather than a domain in release evidence.",
+    logical_domain_ids: Object.freeze([]),
+    accountability_unit_ids: Object.freeze(["security_and_trust"]),
+    status: "OPEN"
+  })
+]);
+
+function deriveAccountabilityUnitMappings() {
+  const openByUnit = new Map();
+  for (const q of OPEN_DOMAIN_OWNERSHIP_QUESTIONS) {
+    for (const unitId of q.accountability_unit_ids) {
+      if (!openByUnit.has(unitId)) openByUnit.set(unitId, []);
+      openByUnit.get(unitId).push(q.question_id);
+    }
+  }
+  return Object.freeze(
+    OMNIED_CANONICAL_PRODUCT_DOMAINS.map((unit) => {
+      const logical = [];
+      let crossCutting = false;
+      for (const runtimeId of unit.assigned_runtime_domain_ids) {
+        const mapped = RUNTIME_TO_LOGICAL_DOMAIN_MAP[runtimeId];
+        if (mapped === "CROSS_CUTTING_SECURITY_AND_TRUST") {
+          crossCutting = true;
+        } else if (mapped && !logical.includes(mapped)) {
+          logical.push(mapped);
+        }
+      }
+      const openQuestions = openByUnit.get(unit.canonical_domain_id) ?? [];
+      let status = DOMAIN_MAPPING_STATUS.MAPPED;
+      if (crossCutting) status = DOMAIN_MAPPING_STATUS.CROSS_CUTTING_PENDING_GOVERNANCE;
+      else if (logical.length > 1) status = DOMAIN_MAPPING_STATUS.SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE;
+      else if (openQuestions.length > 0) status = DOMAIN_MAPPING_STATUS.OWNERSHIP_PENDING_GOVERNANCE;
+      return Object.freeze({
+        accountability_unit_id: unit.canonical_domain_id,
+        logical_domain_ids: Object.freeze(logical.sort()),
+        mapping_status: status,
+        open_question_ids: Object.freeze(openQuestions.slice())
+      });
+    })
+  );
+}
+
+/**
+ * The 15 canonical product domains as accountability units under OM-D01..OM-D13.
+ * Derived from runtime module assignments so the two layers cannot drift apart.
+ */
+export const ACCOUNTABILITY_UNIT_TO_LOGICAL_DOMAIN_MAP = deriveAccountabilityUnitMappings();
+
 /**
 * Layer 2: Stable executable runtime domain module IDs registered on OmniEdDomainPlatform.
 * Preserves existing runtime identifiers without conflating runtime modules with canonical product boundaries.
@@ -354,7 +446,7 @@ dependencies: { domains: ["identity_and_access", "institution_governance"], plat
 capabilities: {
 commands: {
 enroll_learner: { version: "1.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "cohort_id"] },
-record_transcript_entry: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "term_id", "entry_ref"] }
+record_transcript_entry: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "term_id", "entry_ref"] }
 },
 queries: {
 get_learner_profile: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref"] }
@@ -377,9 +469,9 @@ responsibility: "Enforces verified guardian pickup custody, transit boarding/dro
 dependencies: { domains: ["identity_and_access", "learner_records"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_pickup_handoff: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "guardian_ref", "pickup_code"] },
-record_transit_checkpoint: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "route_id", "checkpoint_type"] },
-log_safeguarding_incident: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "incident_id", "severity"] }
+record_pickup_handoff: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "guardian_ref", "pickup_code"] },
+record_transit_checkpoint: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "route_id", "checkpoint_type"] },
+log_safeguarding_incident: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "incident_id", "severity"] }
 },
 queries: {
 verify_custody_clearance: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "guardian_ref"] }
@@ -402,8 +494,8 @@ responsibility: "Manages syllabi, lesson plans, and instructional units across t
 dependencies: { domains: ["identity_and_access", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_lesson_plan: { version: "1.0.0", required_fields: ["tenant_id", "educator_ref", "lesson_id", "plan_revision", "title"] },
-publish_curriculum_unit: { version: "1.0.0", required_fields: ["tenant_id", "unit_id", "subject_code", "grade_band"] }
+record_lesson_plan: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "educator_ref", "lesson_id", "plan_revision", "title"] },
+publish_curriculum_unit: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "unit_id", "subject_code", "grade_band"] }
 },
 queries: {
 get_lesson_plan: { version: "1.0.0", required_fields: ["tenant_id", "lesson_id"] }
@@ -426,7 +518,7 @@ responsibility: "Captures session roll calls, excused absences, and punctuality 
 dependencies: { domains: ["identity_and_access", "learner_records"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_attendance_mark: { version: "1.0.0", required_fields: ["tenant_id", "session_id", "learner_ref", "status"] }
+record_attendance_mark: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "session_id", "learner_ref", "status"] }
 },
 queries: {
 get_session_attendance: { version: "1.0.0", required_fields: ["tenant_id", "session_id"] }
@@ -449,7 +541,7 @@ responsibility: "Tracks learner module completion, formative skill mastery, and 
 dependencies: { domains: ["learner_records", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_learning_progress: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "module_id", "completion_pct"] }
+record_learning_progress: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "module_id", "completion_pct"] }
 },
 queries: {
 get_learner_mastery: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref"] }
@@ -472,7 +564,7 @@ responsibility: "Administers evaluations, rubric grading, attempt scoring, and m
 dependencies: { domains: ["learner_records", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_score: { version: "1.0.0", required_fields: ["tenant_id", "assessment_id", "learner_ref", "attempt_number", "score"] }
+record_score: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "assessment_id", "learner_ref", "attempt_number", "score"] }
 },
 queries: {
 get_assessment_scores: { version: "1.0.0", required_fields: ["tenant_id", "assessment_id"] }
@@ -495,7 +587,7 @@ responsibility: "Issues institutional certificates, competency badges, and compl
 dependencies: { domains: ["learner_records", "assessment", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-issue_credential: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "credential_code", "issued_at"] }
+issue_credential: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "credential_code", "issued_at"] }
 },
 queries: {
 verify_credential: { version: "1.0.0", required_fields: ["tenant_id", "credential_id"] }
@@ -518,7 +610,7 @@ responsibility: "Manages practical lab sessions, safety clearance checks, and be
 dependencies: { domains: ["learner_records", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_lab_observation: { version: "1.0.0", required_fields: ["tenant_id", "lab_session_id", "learner_ref", "safety_cleared"] }
+record_lab_observation: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "lab_session_id", "learner_ref", "safety_cleared"] }
 },
 queries: {
 get_lab_session: { version: "1.0.0", required_fields: ["tenant_id", "lab_session_id"] }
@@ -541,7 +633,7 @@ responsibility: "Manages OER packages, offline syllabus bundles, and verified ed
 dependencies: { domains: ["institution_governance", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-register_content_bundle: { version: "1.0.0", required_fields: ["tenant_id", "bundle_id", "content_digest", "subject_code"] }
+register_content_bundle: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "bundle_id", "content_digest", "subject_code"] }
 },
 queries: {
 get_content_bundle: { version: "1.0.0", required_fields: ["tenant_id", "bundle_id"] }
@@ -564,7 +656,7 @@ responsibility: "Supports moderated study groups, peer review notes, and educato
 dependencies: { domains: ["identity_and_access", "teaching_and_curriculum"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-post_collaboration_note: { version: "1.0.0", required_fields: ["tenant_id", "thread_id", "contributor_ref", "note_seq", "summary"] }
+post_collaboration_note: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "thread_id", "contributor_ref", "note_seq", "summary"] }
 },
 queries: {
 list_thread_notes: { version: "1.0.0", required_fields: ["tenant_id", "thread_id"] }
@@ -587,7 +679,7 @@ responsibility: "Delivers guardian notices, consent acknowledgments, and caregiv
 dependencies: { domains: ["identity_and_access", "learner_records", "child_safeguarding"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_family_notice: { version: "1.0.0", required_fields: ["tenant_id", "guardian_ref", "learner_ref", "notice_ref", "topic"] }
+record_family_notice: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "guardian_ref", "learner_ref", "notice_ref", "topic"] }
 },
 queries: {
 list_family_notices: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref"] }
@@ -610,7 +702,7 @@ responsibility: "Provides policy-bounded tutoring hints, rubric drafts, and stud
 dependencies: { domains: ["identity_and_access", "teaching_and_curriculum", "learning_progress", "child_safeguarding"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_ai_interaction: { version: "1.0.0", required_fields: ["tenant_id", "actor_ref", "session_id", "prompt_digest"] }
+record_ai_interaction: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "actor_ref", "session_id", "prompt_digest"] }
 },
 queries: {
 get_ai_session_summary: { version: "1.0.0", required_fields: ["tenant_id", "session_id"] }
@@ -633,7 +725,7 @@ responsibility: "Tracks campus facilities, textbook/device inventory, maintenanc
 dependencies: { domains: ["identity_and_access", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_operations_task: { version: "1.0.0", required_fields: ["tenant_id", "facility_ref", "task_code", "cycle_ref", "status_label"] }
+record_operations_task: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "facility_ref", "task_code", "cycle_ref", "status_label"] }
 },
 queries: {
 list_operations_tasks: { version: "1.0.0", required_fields: ["tenant_id", "facility_ref"] }
@@ -656,7 +748,7 @@ responsibility: "Records fee assessments, bursary awards, and offline/online pay
 dependencies: { domains: ["identity_and_access", "learner_records", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-record_fee_receipt: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref", "receipt_ref", "amount_minor", "currency"] }
+record_fee_receipt: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "learner_ref", "receipt_ref", "amount_minor", "currency"] }
 },
 queries: {
 get_learner_fee_balance: { version: "1.0.0", required_fields: ["tenant_id", "learner_ref"] }
@@ -702,7 +794,7 @@ responsibility: "Governs external SIS/LMS connectors and vetted third-party educ
 dependencies: { domains: ["security_and_trust", "institution_governance"], platform_services: ["uep_trust", "local_journal", "offline_sync"] },
 capabilities: {
 commands: {
-register_external_connector: { version: "1.0.0", required_fields: ["tenant_id", "connector_id", "vendor_ref", "scope_digest"] }
+register_external_connector: { version: "2.0.0", required_fields: ["tenant_id", "institution_id", "connector_id", "vendor_ref", "scope_digest"] }
 },
 queries: {
 get_external_connector: { version: "1.0.0", required_fields: ["tenant_id", "connector_id"] }

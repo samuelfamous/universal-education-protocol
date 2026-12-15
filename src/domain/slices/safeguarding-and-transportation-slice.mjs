@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes } from "node:crypto";
+import { authorizeSliceRead } from "./slice-read-authorization.mjs";
 
 export const SLICE_LOW_DATA_MAX_BYTES = 4096;
 
@@ -91,11 +92,18 @@ async function authorizeAndGuardWrite({
   assertNoProhibitedPii(payload);
   const payloadBytes = assertLowDataBound(payload, `${domainId}.${action}`);
 
+  if (context.authenticated === false) {
+    throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (UNAUTHENTICATED).`);
+  }
+  if (typeof sharedServices?.authorization?.authorizeOperation !== "function") {
+    throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (AUTHORIZATION_SERVICE_UNAVAILABLE).`);
+  }
+
   const actorContext = {
     actor_ref: context.actor_ref,
     tenant_id: context.tenant_id,
     institution_id: context.institution_id,
-    roles: Array.isArray(context.roles) ? context.roles : ["safeguarding_lead"],
+    roles: Array.isArray(context.roles) ? context.roles : [],
     authenticated: context.authenticated !== false,
   };
 
@@ -107,7 +115,7 @@ async function authorizeAndGuardWrite({
     execution_mode: mode,
   });
 
-  if (!authz || authz.permitted === false) {
+  if (!authz || authz.permitted !== true) {
     throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied.`);
   }
 
@@ -1034,6 +1042,9 @@ export function createSafeguardingAndTransportationSlice({
       });
     },
 
+    // Legacy read with no authorization. Still called by the universal experience
+    // orchestrator's getLearnerUnifiedSummary, which tests with uncommitted local
+    // edits call synchronously. Do not add callers; see EXECUTION-PROGRESS item 17.
     listHandoverEvents({ tenantId, institutionId, learnerRef }) {
       const rows = db.prepare(`
         SELECT handover_id, learner_ref, guardian_ref, checkpoint_type, disposition, pass_id, staff_acknowledged, recorded_by, recorded_at
@@ -1047,7 +1058,18 @@ export function createSafeguardingAndTransportationSlice({
       })));
     },
 
-    listGuardianNotifications({ tenantId, institutionId, learnerRef }) {
+    async listGuardianNotifications({ context, learnerRef }) {
+      if (typeof learnerRef !== "string" || learnerRef.trim().length === 0) {
+        throw new Error("INVALID_SLICE_INPUT: learnerRef is required.");
+      }
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeSliceRead({
+        sharedServices,
+        dataBoundary,
+        context,
+        action: "safeguarding.list_guardian_notifications",
+        resourceRef: `learner:${learnerRef}`,
+        targets: [{ domainId: "child_safeguarding", namespace: "safeguarding.custody" }],
+      });
       const rows = db.prepare(`
         SELECT notification_id, learner_ref, guardian_ref, channel_intent, event_ref, summary, created_at
         FROM safeguarding_guardian_notifications

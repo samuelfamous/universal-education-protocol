@@ -131,6 +131,7 @@ function trustedProviders(overrides = {}) {
 
     resolveResource: async () => ({
       verified: true,
+      resource_type: "event",
       resource_ref: "submission-001",
       tenant_id: "tenant-001",
       record_owner_institution_id: "institution-002"
@@ -480,6 +481,7 @@ test("rejects a resource resolved in a different tenant", async () => {
         trustedContextProviders: {
           resolveResource: async () => ({
             verified: true,
+            resource_type: "event",
             resource_ref: "submission-001",
             tenant_id: "different-tenant",
             record_owner_institution_id: "institution-002"
@@ -728,6 +730,7 @@ async function platformDispositionHarness({
   providers.resolveResource = async () => ({
     verified: true,
     resource_ref: "submission-001",
+    resource_type: "event",
     tenant_id: "tenant-001",
     record_scope: EVENT_LEDGER_RECORD_SCOPE.PLATFORM_SYSTEM,
     platform_system_scope: "assessment-platform"

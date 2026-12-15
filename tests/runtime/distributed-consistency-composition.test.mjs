@@ -77,6 +77,7 @@ test("eventSubmissionService enforces distributed consistency pre-commit fence b
       }),
       resolveResource: async () => ({
         verified: true,
+        resource_type: "event",
         resource_ref: "res-1",
         tenant_id: "tenant-1",
         record_scope: "institution_scoped",

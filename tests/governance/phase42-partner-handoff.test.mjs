@@ -29,7 +29,7 @@ function makeSignedBundleReceipts(generated, signerPrivateKeyPem, nowMs) {
     evidenceBundleDigest: generated.evidenceBundleDigest,
     challenge: generated.challenge,
     signerPrivateKeyPem,
-    signedAt: new Date(nowMs - 60_000).toISOString(),
+    signedAt: new Date(nowMs + 1_000).toISOString(),
     expiresAt: new Date(nowMs + 10 * 60_000).toISOString(),
   };
 
@@ -105,12 +105,21 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
     assert.equal(generated.files.length, 4);
 
     const authorityKeys = makeEd25519KeyPair();
+    const receiptKeys = makeEd25519KeyPair();
     const attackerKeys = makeEd25519KeyPair();
+    const acceptanceEvidenceDigest = "b".repeat(64);
     const trustedAuthority = {
       tenantId: "tenant-univ-01",
       institutionId: "inst-univ-01",
+      institutionDomain: "partner-state.edu",
+      oidcIssuerUrl: "https://sso.partner-state.edu",
+      oidcAudience: "omnied-institutional-api",
+      keyId: "registrar-key-1",
       publicKeyPem: authorityKeys.publicKey,
       allowedRoles: ["University Registrar & Compliance Officer"],
+      allowedOfficerIds: ["provost-office-01"],
+      receiptKeyId: "verifier-receipt-key-1",
+      receiptPublicKeyPem: receiptKeys.publicKey,
       revokedKeyIds: [],
       revokedOfficerIds: [],
     };
@@ -118,11 +127,15 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
     // 1. Unattested packet holds fail-closed
     const initialVerify = await verifyPhase42PartnerHandoffPacket(packetDir, {
       trustedAuthority,
+      expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
       nowMs,
     });
-    assert.equal(initialVerify.valid, true);
+    assert.equal(initialVerify.valid, false);
+    assert.equal(initialVerify.bundleDigestValid, true);
     assert.equal(initialVerify.promoted, false);
     assert.equal(initialVerify.decision, "HOLD_PENDING_EXTERNAL_EVIDENCE");
+    assert.ok(initialVerify.reasons.includes("live_oidc_verifier_required"));
+    assert.ok(initialVerify.reasons.includes("durable_challenge_replay_store_required"));
 
     // 2. Editing JSON without valid cryptographic signature fails closed
     const attPath = path.join(packetDir, "04-external-institutional-signoff-attestation.json");
@@ -136,6 +149,7 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
 
     const unsignedEditResult = await verifyPhase42PartnerHandoffPacket(packetDir, {
       trustedAuthority,
+      expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
       nowMs,
     });
     assert.equal(unsignedEditResult.promoted, false);
@@ -150,21 +164,24 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
       role = "University Registrar & Compliance Officer",
       selfApproved = false,
       expiresAt = new Date(nowMs + 10 * 60_000).toISOString(),
-      receipts = makeSignedBundleReceipts(generated, authorityKeys.privateKey, nowMs),
+      receipts = makeSignedBundleReceipts(generated, receiptKeys.privateKey, nowMs),
     } = {}) => {
       const base = {
         schemaVersion: "omnied.phase42-external-signoff.v2",
+        packetMode: "INSTITUTION_SPECIFIC",
+        syntheticDemonstrationOnly: false,
         status: "ATTESTED_EXTERNAL_INSTITUTION",
         tenantId: "tenant-univ-01",
         institutionId: "inst-univ-01",
         institutionDomain: "partner-state.edu",
         challenge: generated.challenge,
         evidenceBundleDigest: generated.evidenceBundleDigest,
+        acceptanceEvidenceDigest,
         selfApproved,
         internalAuthorSignoff: false,
         authorizedOfficerId: officerId,
         authorizedOfficerRole: role,
-        attestedAt: new Date(nowMs).toISOString(),
+        attestedAt: new Date(nowMs + 2_000).toISOString(),
         expiresAt,
         wave42VerificationReceipts: receipts,
       };
@@ -179,6 +196,7 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
     fs.writeFileSync(attPath, JSON.stringify(selfSigned, null, 2) + "\n", "utf8");
     const selfApprovedResult = await verifyPhase42PartnerHandoffPacket(packetDir, {
       trustedAuthority,
+      expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
       nowMs,
     });
     assert.equal(selfApprovedResult.promoted, false);
@@ -189,6 +207,7 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
     fs.writeFileSync(attPath, JSON.stringify(untrustedKeyAtt, null, 2) + "\n", "utf8");
     const untrustedKeyResult = await verifyPhase42PartnerHandoffPacket(packetDir, {
       trustedAuthority,
+      expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
       nowMs,
     });
     assert.equal(untrustedKeyResult.promoted, false);
@@ -199,14 +218,56 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
     fs.writeFileSync(attPath, JSON.stringify(expiredAtt, null, 2) + "\n", "utf8");
     const expiredResult = await verifyPhase42PartnerHandoffPacket(packetDir, {
       trustedAuthority,
+      expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
       nowMs,
     });
     assert.equal(expiredResult.promoted, false);
     assert.ok(expiredResult.reasons.includes("attestation_expired_or_missing_expiry"));
 
-    // Valid promotion with live OIDC verifier hook
-    const validAtt = buildSignedAttestation();
+    const invalidReceiptClaims = makeSignedBundleReceipts(generated, receiptKeys.privateKey, nowMs);
+    invalidReceiptClaims.wave42_3_realDeviceAttestationReceipt = createSignedReceipt({
+      tenantId: "tenant-univ-01",
+      institutionId: "inst-univ-01",
+      institutionDomain: "partner-state.edu",
+      evidenceBundleDigest: generated.evidenceBundleDigest,
+      challenge: generated.challenge,
+      wave: "42.3",
+      claim: { classification: "SIMULATED", digest: "a".repeat(64) },
+      signerPrivateKeyPem: receiptKeys.privateKey,
+      signerKeyId: "verifier-receipt-key-1",
+      signedAt: new Date(nowMs + 1_000).toISOString(),
+      expiresAt: new Date(nowMs + 10 * 60_000).toISOString(),
+    });
+    const invalidReceiptAttestation = buildSignedAttestation({ receipts: invalidReceiptClaims });
+    fs.writeFileSync(attPath, JSON.stringify(invalidReceiptAttestation, null, 2) + "\n", "utf8");
+    const invalidReceiptResult = await verifyPhase42PartnerHandoffPacket(packetDir, {
+      trustedAuthority,
+      expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
+      nowMs,
+    });
+    assert.equal(invalidReceiptResult.valid, false);
+    assert.ok(invalidReceiptResult.reasons.includes("wave42_3_realDeviceAttestationReceipt_claim_requirements_unmet"));
+
+    // A valid institutional signature cannot be replayed against a different acceptance evidence digest.
+    const validAtt = buildSignedAttestation({});
+    validAtt.acceptanceEvidenceDigest = "c".repeat(64);
+    validAtt.institutionalSignature = signCanonicalPayload(
+      Object.fromEntries(Object.entries(validAtt).filter(([key]) => key !== "institutionalSignature")),
+      authorityKeys.privateKey,
+      "registrar-key-1",
+    );
     fs.writeFileSync(attPath, JSON.stringify(validAtt, null, 2) + "\n", "utf8");
+    const substitutedEvidenceResult = await verifyPhase42PartnerHandoffPacket(packetDir, {
+      trustedAuthority,
+      expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
+      nowMs,
+    });
+    assert.equal(substitutedEvidenceResult.valid, false);
+    assert.ok(substitutedEvidenceResult.reasons.includes("acceptance_evidence_digest_mismatch"));
+
+    // Valid handoff proof with live OIDC verifier hook
+    const signedValidAtt = buildSignedAttestation();
+    fs.writeFileSync(attPath, JSON.stringify(signedValidAtt, null, 2) + "\n", "utf8");
 
     const oidcKeyPair = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
     const publicJwk = oidcKeyPair.publicKey.export({ format: "jwk" });
@@ -221,21 +282,18 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
         aud: "omnied-institutional-api",
         sub: "registrar-service-account",
         nonce: generated.challenge.nonce,
+        iat: Math.floor((nowMs - 60_000) / 1000),
         exp: Math.floor((nowMs + 5 * 60_000) / 1000),
       })
     ).toString("base64url");
     const sig = crypto.sign("RSA-SHA256", Buffer.from(`${header}.${claims}`), oidcKeyPair.privateKey).toString("base64url");
     const idTokenJwt = `${header}.${claims}.${sig}`;
 
-    const promotedVerify = await verifyPhase42PartnerHandoffPacket(packetDir, {
-      trustedAuthority,
-      usedChallenges,
-      nowMs,
-      oidcVerifier: async () =>
-        verifyLiveOidcFederation({
-          issuerUrl: "https://sso.partner-state.edu",
-          expectedAudience: "omnied-institutional-api",
-          expectedNonce: generated.challenge.nonce,
+    const oidcVerifier = async ({ expectedIssuer, expectedAudience, expectedNonce }) =>
+      verifyLiveOidcFederation({
+          issuerUrl: expectedIssuer,
+          expectedAudience,
+          expectedNonce,
           idTokenJwt,
           discoveryPayload: {
             issuer: "https://sso.partner-state.edu",
@@ -243,17 +301,31 @@ test("Phase 42 handoff enforces cryptographic signoff, independent authority, li
           },
           jwksPayload: { keys: [publicJwk] },
           nowMs,
-        }),
+        });
+    const consumeChallenge = async ({ nonce }) => {
+      if (usedChallenges.has(nonce)) return false;
+      usedChallenges.add(nonce);
+      return true;
+    };
+    const promotedVerify = await verifyPhase42PartnerHandoffPacket(packetDir, {
+      trustedAuthority,
+      expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
+      consumeChallenge,
+      nowMs,
+      oidcVerifier,
     });
 
-    assert.equal(promotedVerify.promoted, true);
-    assert.equal(promotedVerify.decision, "GO_INDEPENDENT_PILOT");
+    assert.equal(promotedVerify.valid, true);
+    assert.equal(promotedVerify.promoted, false);
+    assert.equal(promotedVerify.decision, "HANDOFF_VERIFIED_PENDING_PHASE42_ACCEPTANCE");
 
     // Replaying the same challenge nonce must fail closed
     const replayVerify = await verifyPhase42PartnerHandoffPacket(packetDir, {
       trustedAuthority,
-      usedChallenges,
+      expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
+      consumeChallenge,
       nowMs,
+      oidcVerifier,
     });
     assert.equal(replayVerify.promoted, false);
     assert.ok(replayVerify.reasons.includes("challenge_replay_detected"));
@@ -285,6 +357,8 @@ test("Phase 42 handoff distinguishes synthetic demo packets from institution-spe
     });
     assert.equal(instResult.packetMode, "INSTITUTION_SPECIFIC");
     assert.equal(instResult.syntheticDemonstrationOnly, false);
+    const instManifest = JSON.parse(fs.readFileSync(path.join(instDir, "01-institutional-onboarding-manifest.json"), "utf8"));
+    assert.equal(instManifest.identityFederation.discoveryEndpoint, "https://sso.partner-state.edu/.well-known/openid-configuration");
     const sisSample = JSON.parse(fs.readFileSync(path.join(instDir, "02-canonical-sis-sample-payload.json"), "utf8"));
     assert.equal(sisSample.sampleClassification, "ILLUSTRATIVE_NON_AUTHORITATIVE_SAMPLE");
     const checklist = fs.readFileSync(path.join(instDir, "03-phase42-pilot-deployment-checklist.md"), "utf8");
@@ -294,4 +368,114 @@ test("Phase 42 handoff distinguishes synthetic demo packets from institution-spe
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("OIDC verification enforces ES256 key binding, required claims, nonce, and trusted JWKS origin", async () => {
+  const nowMs = Date.parse("2026-12-14T02:00:00.000Z");
+  const issuerUrl = "https://sso.partner-state.edu";
+  const nonce = "challenge-nonce-with-at-least-16-characters";
+  const audience = "omnied-institutional-api";
+  const keyPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const jwk = keyPair.publicKey.export({ format: "jwk" });
+  Object.assign(jwk, { kid: "ec-key-1", alg: "ES256", use: "sig", key_ops: ["verify"] });
+
+  const header = Buffer.from(JSON.stringify({ alg: "ES256", typ: "JWT", kid: "ec-key-1" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    iss: issuerUrl,
+    aud: audience,
+    sub: "registrar-service-account",
+    nonce,
+    iat: Math.floor((nowMs - 30_000) / 1000),
+    exp: Math.floor((nowMs + 300_000) / 1000),
+  })).toString("base64url");
+  const signingInput = Buffer.from(`${header}.${payload}`);
+  const signature = crypto.sign("sha256", signingInput, {
+    key: keyPair.privateKey,
+    dsaEncoding: "ieee-p1363",
+  }).toString("base64url");
+  const idTokenJwt = `${header}.${payload}.${signature}`;
+
+  const verified = await verifyLiveOidcFederation({
+    issuerUrl,
+    expectedAudience: audience,
+    expectedNonce: nonce,
+    idTokenJwt,
+    discoveryPayload: { issuer: issuerUrl, jwks_uri: `${issuerUrl}/jwks.json` },
+    jwksPayload: { keys: [jwk] },
+    nowMs,
+  });
+  assert.equal(verified.verified, true);
+  assert.equal(verified.subject, "registrar-service-account");
+
+  await assert.rejects(() => verifyLiveOidcFederation({
+    issuerUrl,
+    expectedAudience: audience,
+    expectedNonce: nonce,
+    idTokenJwt,
+    discoveryPayload: { issuer: issuerUrl, jwks_uri: `${issuerUrl}/jwks.json` },
+    jwksPayload: { keys: [{ ...jwk, alg: "RS256" }] },
+    nowMs,
+  }), /jwk_algorithm_mismatch/);
+
+  await assert.rejects(() => verifyLiveOidcFederation({
+    issuerUrl,
+    expectedAudience: audience,
+    expectedNonce: "different-challenge-nonce-12345",
+    idTokenJwt,
+    discoveryPayload: { issuer: issuerUrl, jwks_uri: `${issuerUrl}/jwks.json` },
+    jwksPayload: { keys: [jwk] },
+    nowMs,
+  }), /nonce_mismatch/);
+
+  await assert.rejects(() => verifyLiveOidcFederation({
+    issuerUrl,
+    expectedAudience: audience,
+    expectedNonce: nonce,
+    idTokenJwt,
+    discoveryPayload: { issuer: issuerUrl, jwks_uri: "https://attacker.example/jwks.json" },
+    jwksPayload: { keys: [jwk] },
+    nowMs,
+  }), /jwks_origin_not_trusted/);
+
+  await assert.rejects(() => verifyLiveOidcFederation({
+    issuerUrl: "https://127.0.0.1",
+    expectedAudience: audience,
+    expectedNonce: nonce,
+    idTokenJwt,
+    discoveryPayload: { issuer: "https://127.0.0.1", jwks_uri: "https://127.0.0.1/jwks.json" },
+    jwksPayload: { keys: [jwk] },
+    nowMs,
+  }), /public DNS hostname/);
+});
+
+test("OIDC metadata fetch rejects redirects, non-JSON responses, and oversized responses", async () => {
+  const issuerUrl = "https://sso.partner-state.edu";
+  const common = {
+    issuerUrl,
+    expectedAudience: "omnied-institutional-api",
+    expectedNonce: "challenge-nonce-with-at-least-16-characters",
+    idTokenJwt: "e30.e30.AA",
+    nowMs: Date.parse("2026-12-14T02:00:00.000Z"),
+  };
+
+  await assert.rejects(() => verifyLiveOidcFederation({
+    ...common,
+    fetchImpl: async (_url, init) => {
+      assert.equal(init.redirect, "error");
+      return new Response("redirect", { status: 302, headers: { "content-type": "application/json" } });
+    },
+  }), /http_failure/);
+
+  await assert.rejects(() => verifyLiveOidcFederation({
+    ...common,
+    fetchImpl: async () => new Response("{}", { status: 200, headers: { "content-type": "text/plain" } }),
+  }), /content_type_invalid/);
+
+  await assert.rejects(() => verifyLiveOidcFederation({
+    ...common,
+    fetchImpl: async () => new Response("{}", {
+      status: 200,
+      headers: { "content-type": "application/json", "content-length": String(2 * 1024 * 1024) },
+    }),
+  }), /response_too_large/);
 });

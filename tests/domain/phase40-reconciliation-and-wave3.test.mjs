@@ -64,7 +64,9 @@ test("Phase 40 Reconciliation: Catalog maps OM-D01..OM-D13 and Cross-Cutting Sec
 
   const registry = createPhase40VerifiedMaturityRegistry();
   const report = registry.generateHonestReadinessReport();
-  assert.equal(report.summary.by_maturity.WORKFLOW_VERIFIED, 19);
+  assert.equal(report.summary.by_maturity.CONTRACT_ONLY, 19);
+  assert.equal(report.summary.by_maturity.WORKFLOW_VERIFIED, 0);
+  assert.equal(report.summary.by_maturity.PERSISTENCE_BACKED, 0);
   assert.equal(report.summary.by_maturity.INSTITUTION_PILOT_READY, 0);
   assert.equal(report.summary.any_pilot_ready, false);
 });

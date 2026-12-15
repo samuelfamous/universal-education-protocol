@@ -98,22 +98,31 @@ export function createWave3AiAndIntegrationsSlice({
   initSchema(db);
 
   async function authorize({ domainId, action, resourceRef, context, mode }) {
-    if (typeof sharedServices?.authorization?.authorizeOperation === "function") {
-      return sharedServices.authorization.authorizeOperation({
-        requesting_domain_id: domainId,
-        action,
-        resource_ref: resourceRef,
-        actor_context: {
-          actor_ref: context.actor_ref,
-          tenant_id: context.tenant_id,
-          institution_id: context.institution_id,
-          roles: Array.isArray(context.roles) ? context.roles : ["member"],
-          authenticated: context.authenticated !== false,
-        },
-        execution_mode: mode === "OFFLINE" ? "OFFLINE" : "ONLINE",
-      });
+    // Fail closed: no authorization service, an explicitly unauthenticated
+    // caller, or any decision other than an explicit permit denies the action.
+    if (context?.authenticated === false) {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (UNAUTHENTICATED).`);
     }
-    return { permitted: true, decision: "PERMIT_LOCAL" };
+    if (typeof sharedServices?.authorization?.authorizeOperation !== "function") {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (AUTHORIZATION_SERVICE_UNAVAILABLE).`);
+    }
+    const decision = await sharedServices.authorization.authorizeOperation({
+      requesting_domain_id: domainId,
+      action,
+      resource_ref: resourceRef,
+      actor_context: {
+        actor_ref: context.actor_ref,
+        tenant_id: context.tenant_id,
+        institution_id: context.institution_id,
+        roles: Array.isArray(context.roles) ? context.roles : [],
+        authenticated: context.authenticated !== false,
+      },
+      execution_mode: mode === "OFFLINE" ? "OFFLINE" : "ONLINE",
+    });
+    if (!decision || decision.permitted !== true) {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (${decision?.reason ?? "DENY"}).`);
+    }
+    return decision;
   }
 
   function appendGuardrailLog({ tenantId, institutionId, sessionId, actorRef, ruleCode, outcome, details }) {
@@ -260,6 +269,8 @@ export function createWave3AiAndIntegrationsSlice({
       });
     },
 
+    // Legacy read with no authorization, kept because tests with uncommitted
+    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
     getAiSessionSummary({ tenantId, institutionId, sessionId }) {
       assertNonEmptyString(tenantId, "tenantId");
       assertNonEmptyString(institutionId, "institutionId");
@@ -467,6 +478,8 @@ export function createWave3AiAndIntegrationsSlice({
       });
     },
 
+    // Legacy read with no authorization, kept because tests with uncommitted
+    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
     getExternalConnector({ tenantId, institutionId, connectorId }) {
       assertNonEmptyString(tenantId, "tenantId");
       assertNonEmptyString(institutionId, "institutionId");

@@ -411,6 +411,7 @@ export async function resolveTrustedAuthorizationContext(request, providers) {
 
     const resourceContext = Object.freeze({
       resource_ref: resource.resource_ref,
+      resource_type: resource.resource_type.trim(),
       tenant_id: resource.tenant_id,
       record_scope: resourceScope,
       ...scopeOwner

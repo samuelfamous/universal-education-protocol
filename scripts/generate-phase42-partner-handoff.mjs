@@ -6,6 +6,7 @@ const BLOCKED_DOMAINS = [
   "example.com",
   "example.org",
   "example.net",
+  "demo-synthetic.edu",
   "localhost",
   "127.0.0.1",
   "0.0.0.0",
@@ -44,7 +45,7 @@ export function canonicalizeValue(value) {
   if (Array.isArray(value)) {
     return value.map(canonicalizeValue);
   }
-  const sorted = {};
+  const sorted = Object.create(null);
   for (const key of Object.keys(value).sort()) {
     sorted[key] = canonicalizeValue(value[key]);
   }
@@ -77,13 +78,25 @@ export function validateExternalHttpsUrl(rawUrl, label) {
   } catch {
     throw new Error(`${label} must be a valid URL`);
   }
-  if (parsed.protocol !== "https:") {
-    throw new Error(`${label} must use https:// (got ${parsed.protocol})`);
+
+  if (parsed.protocol !== "https:") throw new Error(`${label} must use https://`);
+  if (parsed.username || parsed.password) throw new Error(`${label} must not contain embedded credentials`);
+  if (parsed.search || parsed.hash) throw new Error(`${label} must not contain a query string or fragment`);
+  if (parsed.port && parsed.port !== "443") throw new Error(`${label} must use the standard HTTPS port`);
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const ipv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host);
+  const ipv6 = host.includes(":");
+  if (ipv4 || ipv6 || !host.includes(".")) throw new Error(`${label} must use a public DNS hostname, not an IP literal`);
+
+  const labels = host.split(".");
+  if (labels.some((part) => !part || part.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(part))) {
+    throw new Error(`${label} contains an invalid DNS hostname`);
   }
-  const host = parsed.hostname.toLowerCase();
-  if (BLOCKED_DOMAINS.some((p) => host === p || host.endsWith(p) || host.includes(p))) {
+  if (BLOCKED_DOMAINS.some((blocked) => host === blocked || host.endsWith(blocked) || host.split(".").includes(blocked))) {
     throw new Error(`${label} cannot use localhost, placeholder, or simulated domains: ${host}`);
   }
+
   return parsed.origin + parsed.pathname.replace(/\/+$/, "");
 }
 
@@ -138,6 +151,16 @@ export function generatePhase42PartnerHandoffPacket({
   challengeTtlSeconds = 900,
 } = {}) {
   const isDemonstration = Boolean(demonstration);
+  if (!Number.isSafeInteger(challengeTtlSeconds) || challengeTtlSeconds < 60 || challengeTtlSeconds > 3600) {
+    throw new TypeError("challengeTtlSeconds must be an integer between 60 and 3600");
+  }
+  const generatedAtMs = Date.parse(generatedAt);
+  if (!Number.isFinite(generatedAtMs) || new Date(generatedAtMs).toISOString() !== generatedAt) {
+    throw new TypeError("generatedAt must be a canonical UTC ISO timestamp");
+  }
+  if (typeof oidcAudience !== "string" || !oidcAudience.trim()) {
+    throw new TypeError("oidcAudience must be a non-empty string");
+  }
   let resolvedTenantId;
   let resolvedInstitutionId;
   let resolvedInstitutionName;
@@ -163,6 +186,9 @@ export function generatePhase42PartnerHandoffPacket({
     resolvedInstitutionId = String(institutionId).trim();
     resolvedInstitutionName = String(institutionName).trim();
     resolvedInstitutionDomain = String(institutionDomain).trim().toLowerCase();
+    if (!resolvedTenantId || !resolvedInstitutionId || !resolvedInstitutionName) {
+      throw new Error("Institution-specific tenant, institution, and name values must be non-empty");
+    }
     if (
       resolvedTenantId.startsWith("DEMO_SYNTHETIC_") ||
       resolvedInstitutionId.startsWith("DEMO_SYNTHETIC_") ||
@@ -171,11 +197,15 @@ export function generatePhase42PartnerHandoffPacket({
       throw new Error("Synthetic demonstration identifiers cannot be used for an institution-specific packet");
     }
     normalizedIssuer = validateExternalHttpsUrl(oidcIssuerUrl, "oidcIssuerUrl");
+    const domainLabels = resolvedInstitutionDomain.split(".");
     if (
-      !resolvedInstitutionDomain.includes(".") ||
-      BLOCKED_DOMAINS.some((d) => resolvedInstitutionDomain === d || resolvedInstitutionDomain.endsWith(d))
+      domainLabels.length < 2 ||
+      domainLabels.some((label) => !label || label.length > 63 || !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) ||
+      /^(?:\d{1,3}\.){3}\d{1,3}$/.test(resolvedInstitutionDomain) ||
+      resolvedInstitutionDomain.includes(":") ||
+      BLOCKED_DOMAINS.some((blocked) => resolvedInstitutionDomain === blocked || resolvedInstitutionDomain.endsWith(blocked) || domainLabels.includes(blocked))
     ) {
-      throw new Error("institutionDomain must be a valid external institutional domain");
+      throw new Error("institutionDomain must be a valid public institutional DNS domain");
     }
   }
 
@@ -211,7 +241,7 @@ export function generatePhase42PartnerHandoffPacket({
     },
     identityFederation: {
       oidcIssuerUrl: normalizedIssuer,
-      discoveryEndpoint: `" + normalizedIssuer + "/.well-known/openid-configuration`,
+      discoveryEndpoint: `${normalizedIssuer}/.well-known/openid-configuration`,
       expectedAudience: String(oidcAudience).trim(),
       allowedJwtAlgorithms: ["RS256", "ES256", "EdDSA"],
       symmetricAlgorithmsProhibited: true,
@@ -273,8 +303,10 @@ export function generatePhase42PartnerHandoffPacket({
     "- [ ] Run npm run recovery:exercise and verify RPO/RTO bounds, post-restore triggers, offline/safeguarding controls, and metered-network behavior.",
     "",
     "## 3. Phase 42.7 - Independent Institutional Acceptance & Signoff",
-    "- [ ] Have an authorized external institutional officer sign 04-external-institutional-signoff-attestation.json with an Ed25519 key before expiresAt.",
-    "- [ ] Run " + bt + "npm run handoff:verify -- --dir " + outDir + bt + " and " + bt + "npm run verify:wave42-7" + bt + " before promotion.",
+    "- [ ] Compute the acceptance evidence digest from the final signed stage records, verified artifact bundles, institutional journey evidence, governance/offline evidence, readiness conditions, and trust-store identity; place it in acceptanceEvidenceDigest before signing.",
+    "- [ ] Have an authorized external institutional officer sign 04-external-institutional-signoff-attestation.json with an Ed25519 key before expiresAt. The signature must cover both evidenceBundleDigest and acceptanceEvidenceDigest.",
+    "- [ ] Submit the signed packet to the trusted server-side verifier with institution authority, live OIDC verification, and atomic durable challenge replay protection; the standalone CLI is diagnostic only and cannot establish these trust dependencies.",
+    "- [ ] Run " + bt + "npm run verify:wave42-7" + bt + " through the trusted institutional acceptance workflow before any pilot decision.",
     "",
   ].join(String.fromCharCode(10));
 
@@ -302,6 +334,7 @@ export function generatePhase42PartnerHandoffPacket({
     institutionDomain: resolvedInstitutionDomain,
     challenge,
     evidenceBundleDigest,
+    acceptanceEvidenceDigest: "",
     selfApproved: false,
     internalAuthorSignoff: false,
     authorizedOfficerId: "",

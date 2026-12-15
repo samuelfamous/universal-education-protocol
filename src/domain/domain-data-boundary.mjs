@@ -68,10 +68,11 @@ export function createDomainDataBoundary({
       ? actor_context.institution_id.trim()
       : null;
 
+    // An actor without a resolved institution (for example a tenant-level
+    // administrator) does not implicitly gain access to institution-scoped records.
     if (
       owner_domain.authority.decision_owner === "institution" &&
       scopeInstitutionId &&
-      actorInstitutionId &&
       actorInstitutionId !== scopeInstitutionId &&
       allow_cross_institution !== true
     ) {

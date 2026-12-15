@@ -75,8 +75,8 @@ function seedEndToEndAuthority(db) {
 
   db.prepare(`
     INSERT INTO resource_ownership (
-      tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at
-    ) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)
+      tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at
+    ) VALUES (?, ?, 'event', 'institution_scoped', ?, NULL, 'active', ?, ?)
   `).run("tenant-e2e-001", "resource-001", "inst-e2e-001", ts, ts);
 
   db.prepare(`
@@ -597,7 +597,7 @@ test("HTTP-to-SQLite cryptographic key lifecycle & signed governance end-to-end"
     applicationCompositionOptions({ database, keyLifecycleRepository }) {
       seedEndToEndAuthority(database);
       database.prepare("INSERT OR IGNORE INTO tenant_authority_revisions (tenant_id, revision, updated_at) VALUES (?, 1, ?)").run("tenant-e2e-001", "2026-01-01T00:00:00.000Z");
-      database.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-e2e-001", "signing-key:key-pub-1", "inst-e2e-001", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+      database.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'signing_key', 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-e2e-001", "signing-key:key-pub-1", "inst-e2e-001", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
       database.prepare("INSERT OR IGNORE INTO actors (actor_ref, actor_type, status, created_at, updated_at) VALUES (?, 'person', 'active', ?, ?)").run("actor-key-custodian-1", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
       database.prepare("INSERT OR IGNORE INTO authorization_permissions (permission_key, resource_type, action, status, created_at, updated_at) VALUES (?, 'signing_key', ?, 'active', ?, ?)").run("perm.key.bootstrap", "key.trust_anchor.bootstrap", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
       database.prepare("INSERT OR IGNORE INTO authorization_permissions (permission_key, resource_type, action, status, created_at, updated_at) VALUES (?, 'signing_key', ?, 'active', ?, ?)").run("perm.key.rotate", "key.lifecycle.rotate", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");

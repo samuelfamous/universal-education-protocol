@@ -485,6 +485,50 @@ export async function evaluateAuthorizationDecision({
     resourceScope
   );
 
+  const rawRestrictions = policyInformation?.evidence?.restrictions;
+  if (rawRestrictions === undefined || rawRestrictions === null) {
+    return indeterminate(PDP_FAILURE.POLICY_INFORMATION_UNAVAILABLE);
+  }
+  if (isObject(rawRestrictions) && rawRestrictions.verified === false) {
+    return indeterminate(PDP_FAILURE.POLICY_INFORMATION_UNAVAILABLE);
+  }
+
+  const restrictionList = isObject(rawRestrictions)
+    ? rawRestrictions.value
+    : rawRestrictions;
+
+  if (!Array.isArray(restrictionList)) {
+    return indeterminate(PDP_FAILURE.INVALID_POLICY_RESULT);
+  }
+
+  let activeDenyRestriction = null;
+  const persistedObligations = [];
+
+  for (const item of restrictionList) {
+    if (
+      !isObject(item) ||
+      !nonEmptyString(item.restriction_key) ||
+      (item.effect !== "deny" && item.effect !== "obligation")
+    ) {
+      return indeterminate(PDP_FAILURE.INVALID_POLICY_RESULT);
+    }
+
+    if (item.effect === "deny" && !activeDenyRestriction) {
+      activeDenyRestriction = item;
+    } else if (item.effect === "obligation") {
+      if (isObject(item.obligation)) {
+        persistedObligations.push(structuredClone(item.obligation));
+      } else {
+        persistedObligations.push({
+          obligation_key: item.restriction_key,
+          ...(nonEmptyString(item.restriction_ref) ? { restriction_ref: item.restriction_ref } : {}),
+          ...(nonEmptyString(item.authority_ref) ? { authority_ref: item.authority_ref } : {}),
+          ...(nonEmptyString(item.provenance_ref) ? { provenance_ref: item.provenance_ref } : {})
+        });
+      }
+    }
+  }
+
   if (!evidencePolicyAuthority) {
     return indeterminate(
       PDP_FAILURE.POLICY_INFORMATION_UNAVAILABLE
@@ -661,7 +705,10 @@ export async function evaluateAuthorizationDecision({
     policy_version: policyInformation.policy_authority.policy_version,
     evidence_references: [...evaluation.evidence_references],
     enforcement_point_ref: evaluation.enforcement_point_ref,
-    obligations: structuredClone(evaluation.obligations),
+    obligations: [
+      ...persistedObligations,
+      ...structuredClone(evaluation.obligations)
+    ],
     validity: structuredClone(evaluation.validity),
     reason_code: evaluation.reason_code,
     ...(nonEmptyString(request.correlation_id)
@@ -673,6 +720,25 @@ export async function evaluateAuthorizationDecision({
 
   if (!validation.valid) {
     return indeterminate(PDP_FAILURE.INVALID_DECISION_EVIDENCE);
+  }
+
+  if (activeDenyRestriction) {
+    const denyEvidence = {
+      ...decisionEvidence,
+      outcome: AUTHORIZATION_OUTCOME.DENY,
+      reason_code: nonEmptyString(activeDenyRestriction.restriction_key)
+        ? `restriction_deny:${activeDenyRestriction.restriction_key}`
+        : "restriction_deny"
+    };
+    const denyValidation = validateAuthorizationDecisionEvidence(denyEvidence);
+    if (!denyValidation.valid) {
+      return indeterminate(PDP_FAILURE.INVALID_DECISION_EVIDENCE);
+    }
+    return deepFreeze({
+      outcome: AUTHORIZATION_OUTCOME.DENY,
+      reason: denyEvidence.reason_code,
+      decision_evidence: denyEvidence
+    });
   }
 
   return deepFreeze({

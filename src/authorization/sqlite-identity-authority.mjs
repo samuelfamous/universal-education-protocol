@@ -164,6 +164,7 @@ export function createSqliteIdentityAuthorityRepository(
       SELECT
         tenant_id,
         resource_ref,
+        resource_type,
         record_scope,
         record_owner_institution_id,
         platform_system_scope,
@@ -551,6 +552,7 @@ export function createSqliteTrustedContextProviders({
       verified: true,
       active: true,
       resource_ref: resource.resource_ref,
+      resource_type: resource.resource_type,
       tenant_id: resource.tenant_id,
       record_scope: resource.record_scope,
       ...(resource.record_owner_institution_id

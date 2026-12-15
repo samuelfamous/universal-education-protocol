@@ -42,6 +42,7 @@ function providers(overrides = {}) {
     }),
     resolveResource: async () => ({
       verified: true,
+      resource_type: "institutional_record",
       resource_ref: "resource-001",
       tenant_id: "tenant-001",
       record_owner_institution_id: "institution-001"
@@ -159,6 +160,7 @@ test("rejects a resource owned by a different tenant", async () => {
   const result = await resolveTrustedAuthorizationContext(request, providers({
     resolveResource: async () => ({
       verified: true,
+      resource_type: "institutional_record",
       resource_ref: "resource-001",
       tenant_id: "tenant-002",
       record_owner_institution_id: "institution-001"
@@ -182,6 +184,7 @@ test("rejects a resource reference different from the requested resource", async
   const result = await resolveTrustedAuthorizationContext(request, providers({
     resolveResource: async () => ({
       verified: true,
+      resource_type: "institutional_record",
       resource_ref: "different-resource",
       tenant_id: "tenant-001"
     })
@@ -238,6 +241,7 @@ test("resolves a platform/system resource using an exact tenant, scope and actio
   const result = await resolveTrustedAuthorizationContext(request, providers({
     resolveResource: async () => ({
       verified: true,
+      resource_type: "institutional_record",
       resource_ref: "resource-001",
       tenant_id: "tenant-001",
       record_scope: "platform_system_scoped",
@@ -274,6 +278,7 @@ test("rejects a platform/system grant for a different scope", async () => {
   const result = await resolveTrustedAuthorizationContext(request, providers({
     resolveResource: async () => ({
       verified: true,
+      resource_type: "institutional_record",
       resource_ref: "resource-001",
       tenant_id: "tenant-001",
       record_scope: "platform_system_scoped",
@@ -298,6 +303,7 @@ test("rejects a platform/system resource with a conflicting institution owner", 
   const result = await resolveTrustedAuthorizationContext(request, providers({
     resolveResource: async () => ({
       verified: true,
+      resource_type: "institutional_record",
       resource_ref: "resource-001",
       tenant_id: "tenant-001",
       record_scope: "platform_system_scoped",
@@ -430,6 +436,7 @@ test("resolves a platform-scoped service only with exact platform authority", as
     }),
     resolveResource: async () => ({
       verified: true,
+      resource_type: "institutional_record",
       resource_ref: "resource-001",
       tenant_id: "tenant-001",
       record_scope: "platform_system_scoped",
@@ -471,6 +478,7 @@ test("rejects a platform-scoped service with a different platform scope", async 
     }),
     resolveResource: async () => ({
       verified: true,
+      resource_type: "institutional_record",
       resource_ref: "resource-001",
       tenant_id: "tenant-001",
       record_scope: "platform_system_scoped",

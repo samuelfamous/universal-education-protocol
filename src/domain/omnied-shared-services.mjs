@@ -38,10 +38,16 @@ export function createOmniEdSharedServices({
   authorizeUepAction,
   resolveVerifiedActor = null,
   deliverNotification = null,
+  // Optional server-side recipient resolver: ({ recipient_ref, tenant_id, institution_id })
+  // -> { verified, tenant_id, institution_id }. Without it recipients are labelled UNVERIFIED.
+  resolveRecipient = null,
   executeScopedSearch = null,
   storeFileObject = null,
   readFileObject = null,
-  nowFn = () => new Date().toISOString()
+  nowFn = () => new Date().toISOString(),
+  // Production must verify identity server-side. Without a resolver, caller
+  // claims are accepted only outside production and are labelled CALLER_ASSERTED.
+  requireVerifiedIdentity = process.env.NODE_ENV === "production"
 }) {
   if (!registry || typeof registry.getDomain !== "function") {
     throw new TypeError("A valid universal domain registry is required.");
@@ -51,6 +57,11 @@ export function createOmniEdSharedServices({
   }
   if (typeof authorizeUepAction !== "function") {
     throw new TypeError("authorizeUepAction function is required.");
+  }
+  if (requireVerifiedIdentity === true && typeof resolveVerifiedActor !== "function") {
+    throw new TypeError(
+      "IDENTITY_VERIFIER_REQUIRED: resolveVerifiedActor is required when verified identity is mandatory (production)."
+    );
   }
 
   const auditEntries = [];
@@ -95,6 +106,8 @@ export function createOmniEdSharedServices({
   }
 
   function listAuditEntries({ tenant_id = null, domain_id = null } = {}) {
+    // Audit review is always tenant-scoped; there is no cross-tenant listing.
+    requireNonEmptyString(tenant_id, "tenant_id");
     return Object.freeze(
       auditEntries.filter((e) => {
         if (tenant_id && e.tenant_id !== tenant_id) return false;
@@ -118,15 +131,34 @@ export function createOmniEdSharedServices({
       ? requireNonEmptyString(actor_context.institution_id, "actor_context.institution_id")
       : null;
 
-    const resolved = typeof resolveVerifiedActor === "function"
-      ? await resolveVerifiedActor({ actor_ref: actorRef, tenant_id: tenantId, institution_id: institutionId })
-      : {
-          verified: true,
-          actor_ref: actorRef,
-          tenant_id: tenantId,
-          institution_id: institutionId,
-          roles: Array.isArray(actor_context.roles) ? actor_context.roles : []
-        };
+    const verifierConfigured = typeof resolveVerifiedActor === "function";
+    let resolved;
+    if (verifierConfigured) {
+      try {
+        resolved = await resolveVerifiedActor({ actor_ref: actorRef, tenant_id: tenantId, institution_id: institutionId });
+      } catch {
+        resolved = null;
+      }
+      // A verified identity must match every claim exactly; the server never
+      // silently substitutes a different actor, tenant or institution.
+      if (
+        resolved &&
+        resolved.verified === true &&
+        (resolved.actor_ref !== actorRef ||
+          resolved.tenant_id !== tenantId ||
+          (institutionId !== null && resolved.institution_id !== institutionId))
+      ) {
+        resolved = { verified: false, reason: "identity_claim_mismatch" };
+      }
+    } else {
+      resolved = {
+        verified: true,
+        actor_ref: actorRef,
+        tenant_id: tenantId,
+        institution_id: institutionId,
+        roles: Array.isArray(actor_context.roles) ? actor_context.roles : []
+      };
+    }
 
     if (!resolved || resolved.verified !== true) {
       recordAuditEntry({
@@ -146,7 +178,8 @@ export function createOmniEdSharedServices({
       actor_ref: resolved.actor_ref,
       tenant_id: resolved.tenant_id,
       institution_id: resolved.institution_id ?? institutionId,
-      roles: Object.freeze(Array.isArray(resolved.roles) ? resolved.roles.slice() : [])
+      roles: Object.freeze(Array.isArray(resolved.roles) ? resolved.roles.slice() : []),
+      identity_assurance: verifierConfigured ? "VERIFIED" : "CALLER_ASSERTED"
     });
 
     recordAuditEntry({
@@ -156,7 +189,8 @@ export function createOmniEdSharedServices({
       tenant_id: tenantId,
       institution_id: identityRecord.institution_id,
       actor_ref: actorRef,
-      outcome: "VERIFIED"
+      outcome: "VERIFIED",
+      metadata: { identity_assurance: identityRecord.identity_assurance }
     });
 
     return identityRecord;
@@ -223,29 +257,98 @@ export function createOmniEdSharedServices({
     template_code,
     payload = {}
   }) {
+    const cleanRecipient = requireNonEmptyString(recipient_ref, "recipient_ref");
     const auth = await authorizeOperation({
       requesting_domain_id,
       action: `notify:${requireNonEmptyString(template_code, "template_code")}`,
-      resource_ref: requireNonEmptyString(recipient_ref, "recipient_ref"),
+      resource_ref: cleanRecipient,
       actor_context
     });
 
+    // Recipient resolution: a recipient outside the sender's tenant or institution
+    // is refused. Without a resolver the recipient is explicitly UNVERIFIED.
+    let recipientScope = "UNVERIFIED";
+    if (typeof resolveRecipient === "function") {
+      let resolved = null;
+      try {
+        resolved = await resolveRecipient({
+          recipient_ref: cleanRecipient,
+          tenant_id: auth.actor.tenant_id,
+          institution_id: auth.actor.institution_id
+        });
+      } catch {
+        resolved = null;
+      }
+      const inScope =
+        resolved &&
+        resolved.verified === true &&
+        resolved.tenant_id === auth.actor.tenant_id &&
+        (auth.actor.institution_id === null || auth.actor.institution_id === undefined ||
+          resolved.institution_id === auth.actor.institution_id);
+      if (!inScope) {
+        recordAuditEntry({
+          domain_id: requesting_domain_id,
+          service_name: "notifications",
+          action: "send_notification",
+          tenant_id: auth.actor.tenant_id,
+          institution_id: auth.actor.institution_id,
+          actor_ref: auth.actor.actor_ref,
+          resource_ref: cleanRecipient,
+          outcome: "RECIPIENT_REFUSED",
+          evidence_ref: auth.evidence_ref
+        });
+        throw new Error(`RECIPIENT_OUT_OF_SCOPE: Recipient "${cleanRecipient}" is not a verified recipient in the sender's tenant and institution.`);
+      }
+      recipientScope = "VERIFIED";
+    }
+
+    const notificationId = `ntf-${randomUUID()}`;
+    const queuedAt = nowFn();
+
+    // Delivery status is reported as it actually is: QUEUED when no channel adapter
+    // is configured, DELIVERED_TO_CHANNEL when the adapter accepted it, and
+    // DELIVERY_FAILED when it did not. Failures are recorded, never retried blindly.
+    let deliveryStatus = "QUEUED";
+    let deliveryError = null;
+    if (typeof deliverNotification === "function") {
+      const draft = deepFreeze({
+        notification_id: notificationId,
+        domain_id: requesting_domain_id,
+        tenant_id: auth.actor.tenant_id,
+        institution_id: auth.actor.institution_id,
+        recipient_ref: cleanRecipient,
+        recipient_scope: recipientScope,
+        channel: requireNonEmptyString(channel, "channel"),
+        template_code: template_code.trim(),
+        payload,
+        authorization_evidence_ref: auth.evidence_ref,
+        queued_at: queuedAt
+      });
+      try {
+        await deliverNotification(draft);
+        deliveryStatus = "DELIVERED_TO_CHANNEL";
+      } catch (err) {
+        deliveryStatus = "DELIVERY_FAILED";
+        deliveryError = err instanceof Error ? err.message : "delivery_failed";
+      }
+    }
+
     const message = deepFreeze({
-      notification_id: `ntf-${randomUUID()}`,
+      notification_id: notificationId,
       domain_id: requesting_domain_id,
       tenant_id: auth.actor.tenant_id,
       institution_id: auth.actor.institution_id,
-      recipient_ref: recipient_ref.trim(),
+      recipient_ref: cleanRecipient,
+      recipient_scope: recipientScope,
       channel: requireNonEmptyString(channel, "channel"),
       template_code: template_code.trim(),
       payload,
       authorization_evidence_ref: auth.evidence_ref,
-      queued_at: nowFn()
+      queued_at: queuedAt,
+      delivery_status: deliveryStatus,
+      delivery_error: deliveryError,
+      automatic_retry: false
     });
-
-    if (typeof deliverNotification === "function") {
-      await deliverNotification(message);
-    }
     notificationOutbox.push(message);
 
     recordAuditEntry({
@@ -256,8 +359,9 @@ export function createOmniEdSharedServices({
       institution_id: auth.actor.institution_id,
       actor_ref: auth.actor.actor_ref,
       resource_ref: message.notification_id,
-      outcome: "DISPATCHED",
-      evidence_ref: auth.evidence_ref
+      outcome: deliveryStatus,
+      evidence_ref: auth.evidence_ref,
+      metadata: { recipient_scope: recipientScope }
     });
 
     return message;
@@ -284,7 +388,7 @@ export function createOmniEdSharedServices({
       actor_context: identity
     });
 
-    const hits = typeof executeScopedSearch === "function"
+    const rawHits = typeof executeScopedSearch === "function"
       ? await executeScopedSearch({
           domain_id: requesting_domain_id,
           owner_domain_id: readGrant.owner_domain_id,
@@ -295,6 +399,21 @@ export function createOmniEdSharedServices({
         })
       : [];
 
+    // No search result may reveal content outside the caller's scope. A hit must
+    // carry the caller's tenant, and an institution-scoped hit must carry the
+    // caller's institution. Unverifiable hits are suppressed, and the suppressed
+    // count is recorded in the audit trail only, never returned to the caller.
+    const candidates = Array.isArray(rawHits) ? rawHits : [];
+    const hits = candidates.filter((hit) => {
+      if (!hit || typeof hit !== "object") return false;
+      if (hit.tenant_id !== identity.tenant_id) return false;
+      if (hit.institution_id !== undefined && hit.institution_id !== null) {
+        return identity.institution_id !== null && hit.institution_id === identity.institution_id;
+      }
+      return true;
+    });
+    const suppressed = candidates.length - hits.length;
+
     recordAuditEntry({
       domain_id: requesting_domain_id,
       service_name: "search",
@@ -303,15 +422,15 @@ export function createOmniEdSharedServices({
       institution_id: identity.institution_id,
       actor_ref: identity.actor_ref,
       resource_ref: readGrant.namespace,
-      outcome: "EXECUTED",
-      metadata: { hit_count: Array.isArray(hits) ? hits.length : 0 }
+      outcome: suppressed > 0 ? "EXECUTED_WITH_SUPPRESSION" : "EXECUTED",
+      metadata: { hit_count: hits.length, suppressed_out_of_scope_hits: suppressed }
     });
 
     return deepFreeze({
       namespace: readGrant.namespace,
       owner_domain_id: readGrant.owner_domain_id,
       tenant_id: identity.tenant_id,
-      hits: Array.isArray(hits) ? hits : []
+      hits
     });
   }
 
@@ -410,6 +529,26 @@ export function createOmniEdSharedServices({
       ? await readFileObject({ descriptor: stored.descriptor })
       : stored.content_bytes;
 
+    // Integrity verification: content must match the digest recorded at upload.
+    const contentBuf = Buffer.isBuffer(content)
+      ? content
+      : typeof content === "string"
+        ? Buffer.from(content, "utf8")
+        : null;
+    if (!contentBuf || createHash("sha256").update(contentBuf).digest("hex") !== stored.descriptor.sha256) {
+      recordAuditEntry({
+        domain_id: requesting_domain_id,
+        service_name: "files",
+        action: "read_file",
+        tenant_id: identity.tenant_id,
+        institution_id: identity.institution_id,
+        actor_ref: identity.actor_ref,
+        resource_ref: cleanFileId,
+        outcome: "INTEGRITY_VIOLATION"
+      });
+      throw new Error(`FILE_INTEGRITY_VIOLATION: File "${cleanFileId}" does not match its recorded digest.`);
+    }
+
     recordAuditEntry({
       domain_id: requesting_domain_id,
       service_name: "files",
@@ -433,7 +572,8 @@ export function createOmniEdSharedServices({
     authorization: Object.freeze({ authorizeOperation }),
     notifications: Object.freeze({
       sendNotification,
-      listOutbox: () => Object.freeze(notificationOutbox.slice())
+      listOutbox: ({ tenant_id = null } = {}) =>
+        Object.freeze(tenant_id ? notificationOutbox.filter((m) => m.tenant_id === tenant_id) : notificationOutbox.slice())
     }),
     search: Object.freeze({ querySearch }),
     files: Object.freeze({ registerFile, readFile }),

@@ -45,6 +45,23 @@ export function createIdentityAndInstitutionsSlice({
       PRIMARY KEY (tenant_id, institution_id, actor_id)
     );
 
+    CREATE TABLE IF NOT EXISTS identity_membership_history (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      change_seq INTEGER NOT NULL,
+      change_type TEXT NOT NULL,
+      previous_role TEXT,
+      previous_status TEXT,
+      role TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT,
+      changed_by TEXT NOT NULL,
+      changed_at TEXT NOT NULL,
+      evidence_ref TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, actor_id, change_seq)
+    );
+
     CREATE TABLE IF NOT EXISTS governance_policy_revisions (
       tenant_id TEXT NOT NULL,
       institution_id TEXT NOT NULL,
@@ -54,6 +71,7 @@ export function createIdentityAndInstitutionsSlice({
       rules_json TEXT NOT NULL,
       published_at TEXT NOT NULL,
       authority_evidence_ref TEXT NOT NULL,
+      effective_from TEXT,
       PRIMARY KEY (tenant_id, institution_id, policy_key, revision)
     );
 
@@ -70,6 +88,13 @@ export function createIdentityAndInstitutionsSlice({
       PRIMARY KEY (tenant_id, institution_id, term_id)
     );
   `);
+
+  // Databases created before effective dates existed lack the column. Revisions
+  // stored then have no effective_from and are treated as effective from publication.
+  const policyColumns = db.prepare("PRAGMA table_info(governance_policy_revisions)").all().map((c) => c.name);
+  if (!policyColumns.includes("effective_from")) {
+    db.exec("ALTER TABLE governance_policy_revisions ADD COLUMN effective_from TEXT");
+  }
 
   const upsertMembershipStmt = db.prepare(`
     INSERT INTO identity_memberships (
@@ -88,10 +113,69 @@ export function createIdentityAndInstitutionsSlice({
     WHERE tenant_id = ? AND institution_id = ? AND actor_id = ?
   `);
 
+  const nextMembershipSeqStmt = db.prepare(`
+    SELECT COALESCE(MAX(change_seq), 0) + 1 AS seq FROM identity_membership_history
+    WHERE tenant_id = ? AND institution_id = ? AND actor_id = ?
+  `);
+
+  const insertMembershipHistoryStmt = db.prepare(`
+    INSERT INTO identity_membership_history (
+      tenant_id, institution_id, actor_id, change_seq, change_type, previous_role, previous_status,
+      role, status, reason, changed_by, changed_at, evidence_ref
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const listMembershipHistoryStmt = db.prepare(`
+    SELECT change_seq, change_type, previous_role, previous_status, role, status, reason, changed_by, changed_at, evidence_ref
+    FROM identity_membership_history
+    WHERE tenant_id = ? AND institution_id = ? AND actor_id = ?
+    ORDER BY change_seq
+  `);
+
+  // Writes the membership row and its history entry together, so every change
+  // to a membership has provenance (who, when, what it was before, evidence).
+  function writeMembershipChange({ tenant_id, institution_id, target_actor_id, role, status, reason, changedBy, changedAt, evidenceRef, changeType }) {
+    const previous = getMembershipStmt.get(tenant_id, institution_id, target_actor_id);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      upsertMembershipStmt.run(tenant_id, institution_id, target_actor_id, role, status, changedAt, evidenceRef);
+      const { seq } = nextMembershipSeqStmt.get(tenant_id, institution_id, target_actor_id);
+      insertMembershipHistoryStmt.run(
+        tenant_id,
+        institution_id,
+        target_actor_id,
+        seq,
+        changeType ?? (previous ? "UPDATED" : "REGISTERED"),
+        previous?.role ?? null,
+        previous?.status ?? null,
+        role,
+        status,
+        reason ?? null,
+        changedBy,
+        changedAt,
+        evidenceRef
+      );
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   const insertPolicyRevStmt = db.prepare(`
     INSERT INTO governance_policy_revisions (
-      tenant_id, institution_id, policy_key, revision, quorum_approvals_json, rules_json, published_at, authority_evidence_ref
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      tenant_id, institution_id, policy_key, revision, quorum_approvals_json, rules_json, published_at, authority_evidence_ref, effective_from
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const getEffectivePolicyRevStmt = db.prepare(`
+    SELECT tenant_id, institution_id, policy_key, revision, quorum_approvals_json, rules_json, published_at, authority_evidence_ref,
+           COALESCE(effective_from, published_at) AS effective_from
+    FROM governance_policy_revisions
+    WHERE tenant_id = ? AND institution_id = ? AND policy_key = ?
+      AND julianday(COALESCE(effective_from, published_at)) <= julianday(?)
+    ORDER BY revision DESC
+    LIMIT 1
   `);
 
   const getLatestPolicyRevStmt = db.prepare(`
@@ -113,6 +197,20 @@ export function createIdentityAndInstitutionsSlice({
       status = excluded.status,
       updated_at = excluded.updated_at,
       authority_evidence_ref = excluded.authority_evidence_ref
+  `);
+
+  const listMembershipsStmt = db.prepare(`
+    SELECT actor_id, role, status, updated_at
+    FROM identity_memberships
+    WHERE tenant_id = ? AND institution_id = ?
+    ORDER BY actor_id
+  `);
+
+  const listTermsStmt = db.prepare(`
+    SELECT term_id, label, starts_on, ends_on, status, updated_at
+    FROM governance_academic_terms
+    WHERE tenant_id = ? AND institution_id = ?
+    ORDER BY starts_on, term_id
   `);
 
   const getTermStmt = db.prepare(`
@@ -242,15 +340,17 @@ export function createIdentityAndInstitutionsSlice({
       });
     }
 
-    upsertMembershipStmt.run(
+    writeMembershipChange({
       tenant_id,
       institution_id,
       target_actor_id,
       role,
       status,
-      occurred_at,
-      authz.evidence_ref
-    );
+      reason: null,
+      changedBy: authz.actor.actor_ref,
+      changedAt: occurred_at,
+      evidenceRef: authz.evidence_ref,
+    });
 
     sharedServices.audit.recordAuditEntry({
       domain_id: "identity_and_access",
@@ -275,6 +375,96 @@ export function createIdentityAndInstitutionsSlice({
       payload_bytes: payloadBytes,
       membership: Object.freeze({ ...record }),
     });
+  }
+
+  // Implements the catalogue's declared revoke_membership command. Online only:
+  // revoking access is authoritative and is not captured offline.
+  async function revokeMembership({
+    actor,
+    tenant_id,
+    institution_id,
+    target_actor_id,
+    reason,
+    mode = "ONLINE",
+    occurred_at = new Date().toISOString(),
+  }) {
+    assertNonEmptyString(target_actor_id, "target_actor_id");
+    assertNonEmptyString(reason, "reason");
+    if (mode !== "ONLINE") {
+      throw new Error("OFFLINE_REVOCATION_FORBIDDEN: Membership revocation requires an online, authoritative decision.");
+    }
+    const commandPayload = { target_actor_id, reason, occurred_at };
+    const { authz, payloadBytes } = await authorizeAndGuardAccess({
+      accessMode: "WRITE",
+      domainId: "identity_and_access",
+      namespace: "identity.memberships",
+      action: "revoke_membership",
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `membership:${target_actor_id}`,
+      payload: commandPayload,
+    });
+
+    const existing = getMembershipStmt.get(tenant_id, institution_id, target_actor_id);
+    if (!existing) {
+      throw new Error(`MEMBERSHIP_NOT_FOUND: ${target_actor_id} has no membership in this institution.`);
+    }
+    if (existing.status === "REVOKED") {
+      throw new Error(`MEMBERSHIP_ALREADY_REVOKED: ${target_actor_id} is already revoked.`);
+    }
+
+    writeMembershipChange({
+      tenant_id,
+      institution_id,
+      target_actor_id,
+      role: existing.role,
+      status: "REVOKED",
+      reason,
+      changedBy: authz.actor.actor_ref,
+      changedAt: occurred_at,
+      evidenceRef: authz.evidence_ref,
+      changeType: "REVOKED",
+    });
+
+    sharedServices.audit.recordAuditEntry({
+      domain_id: "identity_and_access",
+      service_name: "identity_slice",
+      action: "identity:revoke_membership",
+      tenant_id,
+      institution_id,
+      actor_ref: authz.actor.actor_ref,
+      resource_ref: `membership:${target_actor_id}`,
+      outcome: "COMMITTED",
+      evidence_ref: authz.evidence_ref,
+      metadata: { previous_status: existing.status, payload_bytes: payloadBytes },
+    });
+
+    return Object.freeze({
+      api_version: IDENTITY_INSTITUTIONS_SLICE_API_VERSION,
+      domain_id: "identity_and_access",
+      namespace: "identity.memberships",
+      mode: "ONLINE",
+      authoritative_acceptance: true,
+      membership: Object.freeze({ ...getMembershipStmt.get(tenant_id, institution_id, target_actor_id) }),
+    });
+  }
+
+  async function listMembershipHistory({ actor, tenant_id, institution_id, target_actor_id }) {
+    assertNonEmptyString(target_actor_id, "target_actor_id");
+    await authorizeAndGuardAccess({
+      accessMode: "READ",
+      domainId: "identity_and_access",
+      namespace: "identity.memberships",
+      action: "list_membership_history",
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `membership:${target_actor_id}`,
+    });
+    return Object.freeze(
+      listMembershipHistoryStmt.all(tenant_id, institution_id, target_actor_id).map((row) => Object.freeze({ ...row }))
+    );
   }
 
   async function getActorMembership({
@@ -314,6 +504,7 @@ export function createIdentityAndInstitutionsSlice({
     quorum_approvals,
     rules,
     published_at = new Date().toISOString(),
+    effective_from = published_at,
   }) {
     assertNonEmptyString(policy_key, "policy_key");
     if (!Number.isInteger(revision) || revision < 1) {
@@ -322,8 +513,20 @@ export function createIdentityAndInstitutionsSlice({
     if (!Array.isArray(quorum_approvals) || quorum_approvals.length < 2) {
       throw new Error("GOVERNANCE_QUORUM_REQUIRED: At least 2 quorum approvals are required.");
     }
+    for (const approver of quorum_approvals) assertNonEmptyString(approver, "quorum_approvals[]");
+    if (new Set(quorum_approvals).size !== quorum_approvals.length) {
+      throw new Error("GOVERNANCE_QUORUM_DUPLICATE_APPROVER: Each quorum approval must come from a different approver.");
+    }
+    if (quorum_approvals.includes(actor?.actor_ref)) {
+      throw new Error("GOVERNANCE_SELF_APPROVAL_FORBIDDEN: The publisher of a policy revision cannot approve it.");
+    }
+    for (const [field, value] of [["published_at", published_at], ["effective_from", effective_from]]) {
+      if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
+        throw new Error(`INVALID_SLICE_INPUT: ${field} must be an ISO-8601 timestamp.`);
+      }
+    }
 
-    const commandPayload = { policy_key, revision, quorum_approvals, rules, published_at };
+    const commandPayload = { policy_key, revision, quorum_approvals, rules, published_at, effective_from };
     const { authz, payloadBytes } = await authorizeAndGuardAccess({
       accessMode: "WRITE",
       domainId: "institution_governance",
@@ -351,7 +554,8 @@ export function createIdentityAndInstitutionsSlice({
       JSON.stringify(quorum_approvals),
       JSON.stringify(rules ?? {}),
       published_at,
-      authz.evidence_ref
+      authz.evidence_ref,
+      effective_from
     );
 
     sharedServices.audit.recordAuditEntry({
@@ -364,7 +568,7 @@ export function createIdentityAndInstitutionsSlice({
       resource_ref: `policy:${policy_key}:v${revision}`,
       outcome: "COMMITTED",
       evidence_ref: authz.evidence_ref,
-      metadata: { revision, quorum_count: quorum_approvals.length, payload_bytes: payloadBytes },
+      metadata: { revision, quorum_count: quorum_approvals.length, effective_from, payload_bytes: payloadBytes },
     });
 
     return Object.freeze({
@@ -381,18 +585,25 @@ export function createIdentityAndInstitutionsSlice({
         quorum_approvals: Object.freeze([...quorum_approvals]),
         rules: Object.freeze({ ...(rules ?? {}) }),
         published_at,
+        effective_from,
         authority_evidence_ref: authz.evidence_ref,
       }),
     });
   }
 
+  // Returns the newest revision already in effect at as_of. A revision published
+  // with a future effective_from does not replace the current one until then.
   async function getActivePolicyRevision({
     actor,
     tenant_id,
     institution_id,
     policy_key,
+    as_of = new Date().toISOString(),
   }) {
     assertNonEmptyString(policy_key, "policy_key");
+    if (typeof as_of !== "string" || Number.isNaN(Date.parse(as_of))) {
+      throw new Error("INVALID_SLICE_INPUT: as_of must be an ISO-8601 timestamp.");
+    }
     await authorizeAndGuardAccess({
       accessMode: "READ",
       domainId: "institution_governance",
@@ -404,7 +615,7 @@ export function createIdentityAndInstitutionsSlice({
       resourceRef: `policy:${policy_key}`,
     });
 
-    const row = getLatestPolicyRevStmt.get(tenant_id, institution_id, policy_key);
+    const row = getEffectivePolicyRevStmt.get(tenant_id, institution_id, policy_key, as_of);
     return Object.freeze({
       api_version: IDENTITY_INSTITUTIONS_SLICE_API_VERSION,
       domain_id: "institution_governance",
@@ -419,6 +630,7 @@ export function createIdentityAndInstitutionsSlice({
             quorum_approvals: Object.freeze(JSON.parse(row.quorum_approvals_json)),
             rules: Object.freeze(JSON.parse(row.rules_json)),
             published_at: row.published_at,
+            effective_from: row.effective_from,
             authority_evidence_ref: row.authority_evidence_ref,
           })
         : null,
@@ -494,9 +706,43 @@ export function createIdentityAndInstitutionsSlice({
     db.close();
   }
 
+  // Read-only listings for the Institutional Console. Authorized and scoped like
+  // every other read; they never cross tenant or institution boundaries.
+  async function listMemberships({ actor, tenant_id, institution_id }) {
+    await authorizeAndGuardAccess({
+      accessMode: "READ",
+      domainId: "identity_and_access",
+      namespace: "identity.memberships",
+      action: "list_memberships",
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `memberships:${institution_id}`,
+    });
+    return Object.freeze(listMembershipsStmt.all(tenant_id, institution_id).map((row) => Object.freeze({ ...row })));
+  }
+
+  async function listAcademicTerms({ actor, tenant_id, institution_id }) {
+    await authorizeAndGuardAccess({
+      accessMode: "READ",
+      domainId: "institution_governance",
+      namespace: "governance.policies",
+      action: "list_academic_terms",
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `terms:${institution_id}`,
+    });
+    return Object.freeze(listTermsStmt.all(tenant_id, institution_id).map((row) => Object.freeze({ ...row })));
+  }
+
   return Object.freeze({
     api_version: IDENTITY_INSTITUTIONS_SLICE_API_VERSION,
+    listMemberships,
+    listAcademicTerms,
     registerMembership,
+    revokeMembership,
+    listMembershipHistory,
     getActorMembership,
     publishPolicyRevision,
     getActivePolicyRevision,

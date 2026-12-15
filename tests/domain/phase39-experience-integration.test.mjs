@@ -215,23 +215,19 @@ test("Phase 39.6: Universal Experience Integration executes end-to-end onboardin
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test("Phase 39.6: Implementation Maturity Registry reflects 9 WORKFLOW_VERIFIED runtime modules without claiming pilot readiness until external signoff", () => {
+test("Phase 39.6: maturity registry does not manufacture implementation or institutional evidence", () => {
   const registry = createPhase39VerifiedMaturityRegistry();
   const report = registry.generateHonestReadinessReport();
 
-  assert.equal(report.summary.by_maturity.WORKFLOW_VERIFIED, PHASE_39_VERIFIED_RUNTIME_DOMAINS.length);
+  assert.equal(report.summary.by_maturity.CONTRACT_ONLY, report.summary.total_runtime_modules);
+  assert.equal(report.summary.by_maturity.WORKFLOW_VERIFIED, 0);
   assert.equal(report.summary.by_maturity.INSTITUTION_PILOT_READY, 0);
   assert.equal(report.summary.any_pilot_ready, false);
 
   for (const domainId of PHASE_39_VERIFIED_RUNTIME_DOMAINS) {
     const mod = registry.evaluateRuntimeModule(domainId);
-    assert.equal(mod.achieved_maturity, MATURITY_LEVELS.WORKFLOW_VERIFIED);
+    assert.equal(mod.achieved_maturity, MATURITY_LEVELS.CONTRACT_ONLY);
     assert.equal(mod.pilot_ready, false);
-    assert.deepEqual(mod.missing_evidence_for_next, ["external_institution_signoff"]);
+    assert.ok(mod.missing_evidence_for_next.length > 0);
   }
-
-  // Unimplemented contract domains remain honestly CONTRACT_ONLY
-  const labs = registry.evaluateRuntimeModule("laboratories_and_practical_learning");
-  assert.equal(labs.achieved_maturity, MATURITY_LEVELS.CONTRACT_ONLY);
-  assert.equal(labs.pilot_ready, false);
 });

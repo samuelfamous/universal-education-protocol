@@ -105,22 +105,31 @@ export function createWave2AcademicFinanceCollabSlice({
   initSchema(db);
 
   async function authorize({ domainId, action, resourceRef, context, mode }) {
-    if (typeof sharedServices?.authorization?.authorizeOperation === "function") {
-      return sharedServices.authorization.authorizeOperation({
-        requesting_domain_id: domainId,
-        action,
-        resource_ref: resourceRef,
-        actor_context: {
-          actor_ref: context.actor_ref,
-          tenant_id: context.tenant_id,
-          institution_id: context.institution_id,
-          roles: Array.isArray(context.roles) ? context.roles : ["member"],
-          authenticated: context.authenticated !== false,
-        },
-        execution_mode: mode === "OFFLINE" ? "OFFLINE" : "ONLINE",
-      });
+    // Fail closed: no authorization service, an explicitly unauthenticated
+    // caller, or any decision other than an explicit permit denies the action.
+    if (context?.authenticated === false) {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (UNAUTHENTICATED).`);
     }
-    return { permitted: true, decision: "PERMIT_LOCAL" };
+    if (typeof sharedServices?.authorization?.authorizeOperation !== "function") {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (AUTHORIZATION_SERVICE_UNAVAILABLE).`);
+    }
+    const decision = await sharedServices.authorization.authorizeOperation({
+      requesting_domain_id: domainId,
+      action,
+      resource_ref: resourceRef,
+      actor_context: {
+        actor_ref: context.actor_ref,
+        tenant_id: context.tenant_id,
+        institution_id: context.institution_id,
+        roles: Array.isArray(context.roles) ? context.roles : [],
+        authenticated: context.authenticated !== false,
+      },
+      execution_mode: mode === "OFFLINE" ? "OFFLINE" : "ONLINE",
+    });
+    if (!decision || decision.permitted !== true) {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (${decision?.reason ?? "DENY"}).`);
+    }
+    return decision;
   }
 
   async function maybeQueueOffline({ domainId, action, payload, mode }) {
@@ -201,9 +210,13 @@ export function createWave2AcademicFinanceCollabSlice({
       });
     },
 
-    getLabSession({ tenantId, institutionId, labSessionId }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getLabSession({ context, labSessionId }) {
+      assertScope(context);
+      assertNonEmptyString(labSessionId, "labSessionId");
+      await authorize({ domainId: "laboratories_and_practical_learning", action: "labs.get_lab_session", resourceRef: `lab_session:${labSessionId}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(labSessionId, "labSessionId");
       const rows = db.prepare(`
         SELECT * FROM lab_observations
@@ -313,9 +326,13 @@ export function createWave2AcademicFinanceCollabSlice({
       });
     },
 
-    getLearnerFeeBalance({ tenantId, institutionId, learnerRef }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getLearnerFeeBalance({ context, learnerRef }) {
+      assertScope(context);
+      assertNonEmptyString(learnerRef, "learnerRef");
+      await authorize({ domainId: "finance_and_bursary", action: "finance.get_learner_fee_balance", resourceRef: `learner:${learnerRef}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(learnerRef, "learnerRef");
 
       const sched = db.prepare(`
@@ -402,9 +419,13 @@ export function createWave2AcademicFinanceCollabSlice({
       });
     },
 
-    listThreadNotes({ tenantId, institutionId, threadId }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listThreadNotes({ context, threadId }) {
+      assertScope(context);
+      assertNonEmptyString(threadId, "threadId");
+      await authorize({ domainId: "collaboration", action: "collaboration.list_thread_notes", resourceRef: `thread:${threadId}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(threadId, "threadId");
       const rows = db.prepare(`
         SELECT * FROM collaboration_notes
@@ -489,9 +510,13 @@ export function createWave2AcademicFinanceCollabSlice({
       });
     },
 
-    getCohortIndicators({ tenantId, institutionId, cohortId }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getCohortIndicators({ context, cohortId }) {
+      assertScope(context);
+      assertNonEmptyString(cohortId, "cohortId");
+      await authorize({ domainId: "analytics_and_reporting", action: "analytics.get_cohort_indicators", resourceRef: `cohort:${cohortId}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(cohortId, "cohortId");
 
       const labRows = db.prepare(`

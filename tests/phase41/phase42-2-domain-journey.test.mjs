@@ -16,7 +16,7 @@ test("Phase 42.2: verifies 15-domain single-tenant institutional journey while k
   assert.equal(report.safetyInvariants.aiProtectedDecisionBlocked, true);
   assert.equal(report.safetyInvariants.offlineCustodyGrantBlocked, true);
   assert.equal(report.safetyInvariants.all15DomainsGatedPendingExternalSignoff, true);
-  assert.equal(report.phase42PillarStatus.pillar_42_2_complete_institutional_journey, true);
+  assert.equal(report.phase42PillarStatus.pillar_42_2_complete_institutional_journey, false);
   assert.equal(report.phase42PillarStatus.pillar_42_6_independent_acceptance, false);
   assert.equal(report.phase42PillarStatus.validationState, PHASE42_VALIDATION_STATES.ENGINEERING_AND_SIMULATION_VERIFIED);
 });

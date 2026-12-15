@@ -2186,4 +2186,247 @@ END;
       END;
     `
   })
+  ,
+  Object.freeze({
+    version: 18,
+    name: "create_institutional_evidence_authorizations",
+    sql: `
+      CREATE TABLE institutional_evidence_authorizations (
+        authorization_ref TEXT PRIMARY KEY
+          CHECK (length(trim(authorization_ref)) > 0),
+        tenant_id TEXT NOT NULL
+          CHECK (length(trim(tenant_id)) > 0),
+        institution_id TEXT NOT NULL
+          CHECK (length(trim(institution_id)) > 0),
+        evidence_key_id TEXT NOT NULL
+          REFERENCES authority_signing_keys(key_id),
+        evidence_key_thumbprint TEXT NOT NULL
+          CHECK (length(trim(evidence_key_thumbprint)) > 0),
+        verifier_id TEXT NOT NULL
+          CHECK (length(trim(verifier_id)) > 0),
+        allowed_stages_json TEXT NOT NULL
+          CHECK (length(trim(allowed_stages_json)) > 0),
+        not_before TEXT NOT NULL,
+        not_after TEXT NOT NULL,
+        governance_key_id TEXT NOT NULL
+          REFERENCES authority_signing_keys(key_id),
+        authority_ref TEXT NOT NULL
+          CHECK (length(trim(authority_ref)) > 0),
+        authorization_envelope_json TEXT NOT NULL
+          CHECK (length(trim(authorization_envelope_json)) > 0),
+        created_by_actor_ref TEXT NOT NULL
+          CHECK (length(trim(created_by_actor_ref)) > 0),
+        created_at TEXT NOT NULL,
+        CHECK (not_after > not_before),
+        CHECK (evidence_key_id <> governance_key_id)
+      );
+
+      CREATE INDEX institutional_evidence_authorizations_scope_idx
+        ON institutional_evidence_authorizations(
+          tenant_id, institution_id, evidence_key_id
+        );
+
+      CREATE TABLE institutional_evidence_authorization_events (
+        event_ref TEXT PRIMARY KEY
+          CHECK (length(trim(event_ref)) > 0),
+        authorization_ref TEXT NOT NULL
+          REFERENCES institutional_evidence_authorizations(authorization_ref),
+        tenant_id TEXT NOT NULL
+          CHECK (length(trim(tenant_id)) > 0),
+        event_type TEXT NOT NULL
+          CHECK (event_type IN ('authorized', 'revoked')),
+        actor_ref TEXT NOT NULL
+          CHECK (length(trim(actor_ref)) > 0),
+        reason TEXT NOT NULL
+          CHECK (length(trim(reason)) > 0),
+        occurred_at TEXT NOT NULL
+      );
+
+      CREATE INDEX institutional_evidence_authorization_events_lookup_idx
+        ON institutional_evidence_authorization_events(
+          authorization_ref, occurred_at, event_ref
+        );
+
+      CREATE TRIGGER institutional_evidence_authorizations_no_update
+      BEFORE UPDATE ON institutional_evidence_authorizations
+      BEGIN
+        SELECT RAISE(ABORT, 'institutional evidence authorizations are immutable');
+      END;
+
+      CREATE TRIGGER institutional_evidence_authorizations_no_delete
+      BEFORE DELETE ON institutional_evidence_authorizations
+      BEGIN
+        SELECT RAISE(ABORT, 'institutional evidence authorizations cannot be deleted');
+      END;
+
+      CREATE TRIGGER institutional_evidence_authorization_events_no_update
+      BEFORE UPDATE ON institutional_evidence_authorization_events
+      BEGIN
+        SELECT RAISE(ABORT, 'institutional evidence authorization events are append-only');
+      END;
+
+      CREATE TRIGGER institutional_evidence_authorization_events_no_delete
+      BEFORE DELETE ON institutional_evidence_authorization_events
+      BEGIN
+        SELECT RAISE(ABORT, 'institutional evidence authorization events cannot be deleted');
+      END;
+
+      CREATE TRIGGER institutional_evidence_authorizations_revision_insert
+      AFTER INSERT ON institutional_evidence_authorizations
+      BEGIN
+        UPDATE tenant_authority_revisions
+        SET revision = revision + 1,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE tenant_id = NEW.tenant_id;
+      END;
+
+      CREATE TRIGGER institutional_evidence_authorization_events_revision_insert
+      AFTER INSERT ON institutional_evidence_authorization_events
+      BEGIN
+        UPDATE tenant_authority_revisions
+        SET revision = revision + 1,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        WHERE tenant_id = NEW.tenant_id;
+      END;
+    `
+  })
+  ,
+  Object.freeze({
+    version: 19,
+    name: "enforce_institutional_evidence_authorization_event_order",
+    sql: `
+      CREATE UNIQUE INDEX institutional_evidence_authorization_one_grant_idx
+        ON institutional_evidence_authorization_events(
+          authorization_ref
+        )
+        WHERE event_type = 'authorized';
+
+      CREATE UNIQUE INDEX institutional_evidence_authorization_one_revocation_idx
+        ON institutional_evidence_authorization_events(
+          authorization_ref
+        )
+        WHERE event_type = 'revoked';
+
+      CREATE TRIGGER institutional_evidence_authorization_event_scope_guard
+      BEFORE INSERT ON institutional_evidence_authorization_events
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (
+            SELECT 1
+            FROM institutional_evidence_authorizations authorization
+            WHERE authorization.authorization_ref = NEW.authorization_ref
+              AND authorization.tenant_id = NEW.tenant_id
+          )
+          THEN RAISE(ABORT, 'authorization event tenant scope mismatch')
+        END;
+      END;
+
+      CREATE TRIGGER institutional_evidence_authorization_grant_order_guard
+      BEFORE INSERT ON institutional_evidence_authorization_events
+      WHEN NEW.event_type = 'authorized'
+      BEGIN
+        SELECT CASE
+          WHEN EXISTS (
+            SELECT 1
+            FROM institutional_evidence_authorization_events existing
+            WHERE existing.authorization_ref = NEW.authorization_ref
+          )
+          THEN RAISE(ABORT, 'authorization grant event must be first')
+        END;
+
+        SELECT CASE
+          WHEN NEW.occurred_at < (
+            SELECT created_at
+            FROM institutional_evidence_authorizations
+            WHERE authorization_ref = NEW.authorization_ref
+          )
+          THEN RAISE(ABORT, 'authorization grant event predates authorization')
+        END;
+      END;
+
+      CREATE TRIGGER institutional_evidence_authorization_revocation_order_guard
+      BEFORE INSERT ON institutional_evidence_authorization_events
+      WHEN NEW.event_type = 'revoked'
+      BEGIN
+        SELECT CASE
+          WHEN NOT EXISTS (
+            SELECT 1
+            FROM institutional_evidence_authorization_events existing
+            WHERE existing.authorization_ref = NEW.authorization_ref
+              AND existing.event_type = 'authorized'
+          )
+          THEN RAISE(ABORT, 'revocation requires an authorization grant')
+        END;
+
+        SELECT CASE
+          WHEN EXISTS (
+            SELECT 1
+            FROM institutional_evidence_authorization_events existing
+            WHERE existing.authorization_ref = NEW.authorization_ref
+              AND existing.event_type = 'revoked'
+          )
+          THEN RAISE(ABORT, 'authorization is already revoked')
+        END;
+
+        SELECT CASE
+          WHEN NEW.occurred_at < (
+            SELECT MIN(occurred_at)
+            FROM institutional_evidence_authorization_events
+            WHERE authorization_ref = NEW.authorization_ref
+              AND event_type = 'authorized'
+          )
+          THEN RAISE(ABORT, 'revocation event predates authorization')
+        END;
+      END;
+    `
+  })
+  ,
+  Object.freeze({
+    version: 20,
+    name: "bind_institutional_evidence_verifier_organization",
+    sql: `
+      ALTER TABLE institutional_evidence_authorizations
+        ADD COLUMN verifier_organization TEXT;
+
+      CREATE TRIGGER institutional_evidence_authorization_organization_insert_guard
+      BEFORE INSERT ON institutional_evidence_authorizations
+      BEGIN
+        SELECT CASE
+          WHEN NEW.verifier_organization IS NULL
+            OR length(trim(NEW.verifier_organization)) = 0
+          THEN RAISE(ABORT, 'verifier organization is required')
+END;
+END;
+`
+}),
+  Object.freeze({
+    version: 21,
+    name: "bind_resource_ownership_resource_type",
+    sql: `
+      ALTER TABLE resource_ownership
+        ADD COLUMN resource_type TEXT;
+
+      CREATE TRIGGER resource_ownership_resource_type_insert_guard
+      BEFORE INSERT ON resource_ownership
+      BEGIN
+        SELECT CASE
+          WHEN NEW.resource_type IS NULL
+            OR length(trim(NEW.resource_type)) = 0
+          THEN RAISE(ABORT, 'resource_type is required on resource_ownership')
+        END;
+      END;
+
+      CREATE TRIGGER resource_ownership_resource_type_update_guard
+      BEFORE UPDATE OF resource_type ON resource_ownership
+      BEGIN
+        SELECT CASE
+          WHEN NEW.resource_type IS NULL
+            OR length(trim(NEW.resource_type)) = 0
+          THEN RAISE(ABORT, 'resource_type is required on resource_ownership')
+          WHEN OLD.resource_type IS NOT NULL AND NEW.resource_type <> OLD.resource_type
+          THEN RAISE(ABORT, 'resource_type on resource_ownership is immutable')
+        END;
+      END;
+    `
+  })
 ]);

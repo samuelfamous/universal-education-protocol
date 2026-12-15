@@ -128,32 +128,28 @@ test("Phase 40 Wave 2: Labs, finance & bursary, collaboration, and analytics/rep
   slice.close();
 
   const reopened = createWave2AcademicFinanceCollabSlice({ dbPath, ...env });
-  const session = reopened.getLabSession({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const session = await reopened.getLabSession({
+    context: ctx,
     labSessionId: "lab-chem-101",
   });
   assert.equal(session.all_safety_cleared, true);
 
-  const balance = reopened.getLearnerFeeBalance({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const balance = await reopened.getLearnerFeeBalance({
+    context: ctx,
     learnerRef: "learner:zainab-01",
   });
   assert.equal(balance.balance_minor, 8000000);
 
-  const notes = reopened.listThreadNotes({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const notes = await reopened.listThreadNotes({
+    context: ctx,
     threadId: "thr-bio-coplan",
   });
   assert.equal(notes.length, 2);
   assert.equal(notes[0].note_seq, 1);
   assert.equal(notes[1].note_seq, 2);
 
-  const indicators = reopened.getCohortIndicators({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const indicators = await reopened.getCohortIndicators({
+    context: ctx,
     cohortId: "cohort-jhs1",
   });
   assert.equal(indicators.privacy_scoped, true);

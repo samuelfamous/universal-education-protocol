@@ -383,6 +383,7 @@ export async function resolvePolicyInformation({
     actor_type: trustedContext.actor.actor_type,
     tenant_id: trustedContext.tenant.tenant_id,
     record_scope: resourceScope,
+    resource_type: resource.resource_type,
     resource_ref: resource.resource_ref,
     ...(resourceScope === "institution_scoped"
       ? {

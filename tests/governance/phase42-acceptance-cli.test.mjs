@@ -9,12 +9,19 @@ import path from "node:path";
 const script = "scripts/verify-phase42-acceptance.mjs";
 
 test("incomplete Phase 42 acceptance exits nonzero", () => {
+  const env = { ...process.env };
+  delete env.PHASE42_EVIDENCE_TRUST_STORE;
+  delete env.PHASE42_TENANT_ID;
+  delete env.PHASE42_INSTITUTION_ID;
+
   const result = spawnSync(process.execPath, [script], {
     encoding: "utf8",
+    env,
   });
 
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /HOLD_PENDING_INDEPENDENT_EVIDENCE/);
+  assert.match(result.stderr, /FAIL/);
+  assert.match(result.stderr, /authorized_tenant_and_institution_scope_required/);
 });
 
 test("invalid acceptance input exits nonzero", () => {

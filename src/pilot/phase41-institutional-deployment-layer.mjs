@@ -38,7 +38,6 @@ export function evaluatePhase41InstitutionalDeployment(input = {}) {
     pilotDossier = null,
     hardwareEvidence = {},
     invariants = {},
-    externalDomainSignoffs = {},
   } = input;
 
   const boundaryViolations = [];
@@ -94,9 +93,7 @@ export function evaluatePhase41InstitutionalDeployment(input = {}) {
     operationalContinuity.incidentMonitoringVerified === true;
 
   // Workstream 4: 15-Domain Readiness (Phase 40/41 Honest Maturity Registry)
-  const maturityRegistry = createPhase40VerifiedMaturityRegistry({
-    externalSignoffs: externalDomainSignoffs,
-  });
+  const maturityRegistry = createPhase40VerifiedMaturityRegistry();
   const readinessReport = maturityRegistry.generateHonestReadinessReport();
   const allDomainsWorkflowVerified =
     readinessReport.summary.total_canonical_domains === 15 &&

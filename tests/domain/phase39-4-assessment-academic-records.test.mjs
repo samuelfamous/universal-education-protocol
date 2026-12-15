@@ -238,9 +238,8 @@ test("Phase 39.4.1–39.4.4: Assessment design, rubrics, versioned attempts, mod
   assert.equal(activeTranscript.length, 1);
   assert.equal(activeTranscript[0].entry_id, "tr-bio-01-corr1");
 
-  const fullHistory = slice1.getLearnerAcademicHistory({
-    tenantId: registrarCtx.tenant_id,
-    institutionId: registrarCtx.institution_id,
+  const fullHistory = await slice1.getLearnerAcademicHistory({
+    context: registrarCtx,
     learnerRef: "learner:ada-01",
   });
   assert.equal(fullHistory.transcript_history.length, 2);
@@ -249,9 +248,8 @@ test("Phase 39.4.1–39.4.4: Assessment design, rubrics, versioned attempts, mod
   assert.equal(fullHistory.total_active_credits, 4);
 
   // Cross-institution records exchange package (no automatic transfer credit granted)
-  const exchangePkg = slice1.buildRecordsExchangePackage({
-    tenantId: registrarCtx.tenant_id,
-    institutionId: registrarCtx.institution_id,
+  const exchangePkg = await slice1.buildRecordsExchangePackage({
+    context: registrarCtx,
     recipientInstitutionId: "inst-abuja-02",
     learnerRef: "learner:ada-01",
   });
@@ -281,9 +279,8 @@ test("Phase 39.4.5 & 39.4.6: Cross-domain handoff intake, offline capture/confli
     },
   });
 
-  const handoffEnvelope = learningSlice.buildAssessmentHandoffEnvelope({
-    tenantId: educatorCtx.tenant_id,
-    institutionId: educatorCtx.institution_id,
+  const handoffEnvelope = await learningSlice.buildAssessmentHandoffEnvelope({
+    context: educatorCtx,
     learnerRef: "learner:ada-01",
   });
 

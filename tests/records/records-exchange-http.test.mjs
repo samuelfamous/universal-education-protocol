@@ -303,8 +303,8 @@ function seedRecordsRuntimeAuthority(db) {
 
   db.prepare(`
     INSERT INTO resource_ownership (
-      tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at
-    ) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)
+      tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at
+    ) VALUES (?, ?, 'records_exchange', 'institution_scoped', ?, NULL, 'active', ?, ?)
   `).run("tenant-rec-001", "records-exchange:tenant-rec-001:inst-issuer-a:e2e-idem-001", "inst-issuer-a", ts, ts);
 
   for (const [permKey, action] of [
@@ -583,8 +583,8 @@ test("Phase 32.4 full createServerRuntime HTTP-to-SQLite end-to-end with OIDC JW
   // Register exchange resource ownership under issuer for issuer validation stages
   sharedDb.prepare(`
     INSERT INTO resource_ownership (
-      tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at
-    ) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)
+      tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at
+    ) VALUES (?, ?, 'records_exchange', 'institution_scoped', ?, NULL, 'active', ?, ?)
   `).run("tenant-rec-001", `records-exchange:tenant-rec-001:${exchangeId}`, "inst-issuer-a", E2E_NOW_ISO, E2E_NOW_ISO);
 
   currentRevision = Number(

@@ -262,7 +262,7 @@ export function createWave5CrossDomainPlatformSuite({
     institution_id: context?.institution_id ?? "inst-w5",
     actor_ref: context?.actor_ref ?? "educator-w5",
     actor_type: context?.actor_type ?? "HUMAN",
-    roles: Object.freeze(Array.isArray(context?.roles) ? context.roles.slice() : ["educator", "registrar", "safeguarding_lead", "admin"]),
+    roles: Object.freeze(Array.isArray(context?.roles) ? context.roles.slice() : []),
   });
 
   async function runLearnerProgressionFlow({ learnerRef = "learner-w5-1", termId = "term-2026-1" } = {}) {
@@ -364,8 +364,7 @@ export function createWave5CrossDomainPlatformSuite({
     });
 
     const history = await assessment.getLearnerAcademicHistory({
-      tenantId: ctx.tenant_id,
-      institutionId: ctx.institution_id,
+      context: ctx,
       learnerRef,
     });
 
@@ -446,8 +445,7 @@ export function createWave5CrossDomainPlatformSuite({
     }
 
     const handoff = await learning.buildAssessmentHandoffEnvelope({
-      tenantId: ctx.tenant_id,
-      institutionId: ctx.institution_id,
+      context: ctx,
       learnerRef,
       courseCode: "SCI-204",
     });
@@ -583,8 +581,7 @@ export function createWave5CrossDomainPlatformSuite({
     });
 
     const balance = await wave2.getLearnerFeeBalance({
-      tenantId: ctx.tenant_id,
-      institutionId: ctx.institution_id,
+      context: ctx,
       learnerRef,
     });
 
@@ -597,8 +594,7 @@ export function createWave5CrossDomainPlatformSuite({
     });
 
     const indicators = await wave2.getCohortIndicators({
-      tenantId: ctx.tenant_id,
-      institutionId: ctx.institution_id,
+      context: ctx,
       cohortId: "cohort-stem-2026",
     });
 

@@ -192,24 +192,14 @@ export const PHASE_39_VERIFIED_RUNTIME_DOMAINS = Object.freeze([
   "child_safeguarding",
 ]);
 
-export function createPhase39VerifiedMaturityRegistry({ externalSignoffs = {} } = {}) {
-  const workflowVerifiedEvidence = [
-    "domain_owned_sqlite_persistence",
-    "versioned_api_contract",
-    "shared_services_wired",
-    "offline_sync_and_low_data_verified",
-    "domain_acceptance_tests_passing",
-  ];
-
-  const initialEvidence = {};
-  for (const domainId of PHASE_39_VERIFIED_RUNTIME_DOMAINS) {
-    const signoffs = Array.isArray(externalSignoffs[domainId])
-      ? externalSignoffs[domainId].filter((s) => s === "external_institution_signoff")
-      : [];
-    initialEvidence[domainId] = [...workflowVerifiedEvidence, ...signoffs];
-  }
-
-  return createImplementationMaturityRegistry(initialEvidence);
+/**
+ * Compatibility factory.
+ *
+ * Does not assert that implementation evidence exists.
+ * Evidence must be recorded explicitly after verification.
+ */
+export function createPhase39VerifiedMaturityRegistry() {
+  return createImplementationMaturityRegistry();
 }
 
 export const PHASE_40_VERIFIED_RUNTIME_DOMAINS = Object.freeze([
@@ -226,22 +216,12 @@ export const PHASE_40_VERIFIED_RUNTIME_DOMAINS = Object.freeze([
   "integration_and_marketplace",
 ]);
 
-export function createPhase40VerifiedMaturityRegistry({ externalSignoffs = {} } = {}) {
-  const workflowVerifiedEvidence = [
-    "domain_owned_sqlite_persistence",
-    "versioned_api_contract",
-    "shared_services_wired",
-    "offline_sync_and_low_data_verified",
-    "domain_acceptance_tests_passing",
-  ];
-
-  const initialEvidence = {};
-  for (const domainId of PHASE_40_VERIFIED_RUNTIME_DOMAINS) {
-    const signoffs = Array.isArray(externalSignoffs[domainId])
-      ? externalSignoffs[domainId].filter((s) => s === "external_institution_signoff")
-      : [];
-    initialEvidence[domainId] = [...workflowVerifiedEvidence, ...signoffs];
-  }
-
-  return createImplementationMaturityRegistry(initialEvidence);
+/**
+ * Compatibility factory.
+ *
+ * Does not assert that implementation evidence exists.
+ * Evidence must be recorded explicitly after verification.
+ */
+export function createPhase40VerifiedMaturityRegistry() {
+  return createImplementationMaturityRegistry();
 }

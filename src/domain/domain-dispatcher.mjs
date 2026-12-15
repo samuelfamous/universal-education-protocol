@@ -99,6 +99,29 @@ export function createDomainDispatcher({
     eventHandlers.set(handlerKey(domainId, eventName), handler);
   }
 
+  // Binds the payload's tenant and institution to the actor's context before the
+  // authorization provider is consulted, so a caller cannot act on another tenant's
+  // or institution's data by naming it in the payload. Fails closed.
+  function assertScopeBinding({ envelope, capabilityKind, capabilityName, actorContext, payload }) {
+    const where = `${envelope.domain_id}.${capabilityKind}.${capabilityName}`;
+    const actorTenant = typeof actorContext.tenant_id === "string" ? actorContext.tenant_id.trim() : "";
+    if (!actorTenant) {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: TENANT_CONTEXT_REQUIRED for ${where}.`);
+    }
+    if (payload?.tenant_id !== undefined && payload.tenant_id !== actorTenant) {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: TENANT_SCOPE_MISMATCH for ${where}.`);
+    }
+    if (payload?.institution_id !== undefined && payload.institution_id !== null) {
+      const actorInstitution = typeof actorContext.institution_id === "string" ? actorContext.institution_id.trim() : "";
+      if (!actorInstitution) {
+        throw new Error(`UEP_AUTHORIZATION_DENIED: INSTITUTION_CONTEXT_REQUIRED for ${where}.`);
+      }
+      if (payload.institution_id !== actorInstitution) {
+        throw new Error(`UEP_AUTHORIZATION_DENIED: INSTITUTION_SCOPE_MISMATCH for ${where}.`);
+      }
+    }
+  }
+
   async function enforceUepAuthorization({
     envelope,
     capabilityKind,
@@ -122,6 +145,8 @@ export function createDomainDispatcher({
     if (!actorContext || typeof actorContext !== "object" || Array.isArray(actorContext)) {
       throw new Error(`UEP_AUTHORIZATION_DENIED: Missing actor_context for ${envelope.domain_id}.${capabilityKind}.${capabilityName}.`);
     }
+
+    assertScopeBinding({ envelope, capabilityKind, capabilityName, actorContext, payload });
 
     let authResult;
     try {

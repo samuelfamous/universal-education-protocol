@@ -196,6 +196,10 @@ function createTestPlatform({ allowUep = true, safeguardingReady = true } = {}) 
   return { db, repo, journal, syncService, platform };
 }
 
+// Capture checks authority expiry against the wall clock, so the fixture must stay
+// in the future. A fixed date here made this test start failing once it passed.
+const AUTHORITY_EXPIRES_AT = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
 test("Phase 37.6: bridges domain command execution into SQLite offline journal and UEP sync reconciliation", async () => {
   const { db, syncService, platform } = createTestPlatform({ allowUep: true });
   await platform.start();
@@ -215,7 +219,7 @@ test("Phase 37.6: bridges domain command execution into SQLite offline journal a
     local_scope: scope,
     device_sequence: 1,
     authority_revision: 5,
-    authority_expires_at: "2026-12-15T12:00:00Z",
+    authority_expires_at: AUTHORITY_EXPIRES_AT,
     captured_at: "2026-12-13T12:00:00Z",
     payload: {
       tenant_id: scope.tenant_id,
@@ -242,7 +246,7 @@ test("Phase 37.6: bridges domain command execution into SQLite offline journal a
         local_scope: scope,
         device_sequence: 2,
         authority_revision: 5,
-        authority_expires_at: "2026-12-15T12:00:00Z",
+        authority_expires_at: AUTHORITY_EXPIRES_AT,
         payload: {
           tenant_id: scope.tenant_id,
           assessment_id: "quiz-1",
@@ -296,7 +300,7 @@ test("Phase 37.6: blocks offline capture on UEP denial and blocks sync when crit
         local_scope: scope,
         device_sequence: 1,
         authority_revision: 5,
-        authority_expires_at: "2026-12-15T12:00:00Z",
+        authority_expires_at: AUTHORITY_EXPIRES_AT,
         payload: {
           tenant_id: scope.tenant_id,
           educator_ref: "actor:teacher-01",

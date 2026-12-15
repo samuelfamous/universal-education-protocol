@@ -1,0 +1,304 @@
+# OmniEd master plan: execution progress
+
+Tracks work items executed against `OMNIED-MASTER-EXECUTION-001`. Each item lists its acceptance criteria, which were agreed before implementation, and the evidence that closed it. An item marked closed is an engineering result only. It does not approve any ADR, set any threshold, or stand as institutional evidence.
+
+## Item 1: Universal workspace authorization boundary (Part VI §3)
+
+Branch: `fix/universal-workspace-authorization-boundary`
+
+Acceptance criteria:
+- Authorization-service unavailability exposes no protected navigation or operations.
+- Direct navigation cannot bypass server-side authorization.
+- Unresolved institutional context fails closed.
+- Visible navigation matches actual server authority.
+- Focused regression tests pass, and the release gate passes.
+
+Evidence: 10 regression tests, which fail on the prior code and pass after the change. Release gate PASS (`ENGINEERING_VALIDATION_PASSED_PENDING_SIGNED_EVIDENCE`).
+
+Status: closed.
+
+## Item 2: Domain slice fail-closed authorization (Principles 2.3 and 2.6)
+
+Branch: `fix/domain-slice-fail-closed-authorization`
+
+Acceptance criteria:
+- No slice permits an action when no authorization service is configured.
+- Only an explicit `permitted === true` decision allows a write.
+- Omitted roles are never replaced with privileged defaults.
+- An explicitly unauthenticated caller is denied.
+
+Evidence: 24 regression tests across six slices. Release gate PASS.
+
+Status: closed.
+
+## Item 3: Institutional Console v1 (Stage 6.3)
+
+Branch: `feat/institutional-console-v1`
+
+Acceptance criteria:
+1. Ten sections, following plan section 6.3.
+2. One institution per request, with scope taken from the authenticated session only.
+3. Every section is authorized server-side and can be opened directly. A section that is denied or unavailable shows nothing and states why.
+4. Safeguarding returns counts only without the dedicated detail permission. Platform operators are excluded.
+5. Sections without a real data source report `NOT_IMPLEMENTED`.
+6. The records console is hardened: institution-scoped, role-checked snapshot; tenant taken from the session; no demo token and no token in the URL; all output escaped.
+7. Read-only.
+8. Regression tests pass, existing tests pass, and the release gate passes.
+
+Evidence: 18 regression tests. Release gate PASS.
+
+Status: closed. No section is connected to a production data source yet.
+
+## Integration branch
+
+`integration/master-plan` merges items 1 to 3 onto `main`. The three branches touch disjoint files. On the combined tree, every test directory passes. The one exception is `tests/offline/phase37-offline-http-console-integration.test.mjs`, which also hangs on unmodified `main`; the working-tree version of that test, part of uncommitted local work, passes on the combined tree.
+
+## Item 4: Universal identity and context integration (Part VI §4, item 3)
+
+Branch: `feat/identity-and-context`, based on `integration/master-plan`
+
+Acceptance criteria:
+1. The domain layer can verify identity through the trusted-context providers (authenticated actor, tenant context, institution membership) instead of trusting caller claims.
+2. A verified identity must match the caller's claimed actor, tenant and institution exactly. A resolver that substitutes a different identity, fails, or returns anything unverified causes denial.
+3. Roles used in policy decisions come from the server-resolved membership when a verifier is configured, never from the caller.
+4. When verified identity is mandatory (default under `NODE_ENV=production`), shared services refuse to start without a verifier.
+5. Identity without a verifier is labelled `CALLER_ASSERTED` in the identity record, the policy request and the audit trail. It is never presented as verified.
+6. End to end, the universal workspace and the Institutional Console fail closed when the claimed institution is not the verified one.
+7. Regression tests pass, existing tests pass, and the release gate passes.
+
+Known limitation, deferred: test and development harnesses still run with `CALLER_ASSERTED` identity. The domain slices are not yet wired into the HTTP runtime, so a production composition root that supplies the trusted resolver is still outstanding.
+
+Status: closed. Committed and verified on a clean checkout; release gate PASS.
+
+## Item 5: Shared capability boundaries (Stage 5.4 and 5.5, Limits 3.1)
+
+Branch: `feat/shared-capability-boundaries`, based on `feat/identity-and-context`
+
+Acceptance criteria:
+1. No search result reveals content outside the caller's tenant, or outside the caller's institution for institution-scoped hits. Unverifiable hits are suppressed. The suppressed count goes to the audit trail only and is never returned to the caller.
+2. An actor without a resolved institution (for example a tenant administrator) does not implicitly read or write institution-scoped records, and neither does an actor from another institution.
+3. File reads verify content against the SHA-256 digest recorded at upload. A mismatch is refused and audited as `INTEGRITY_VIOLATION`.
+4. Audit review is tenant-scoped, with no cross-tenant listing.
+5. Regression tests pass, existing tests pass, and the release gate passes.
+
+Out of scope, recorded for later Stage 5 items: workflow orchestration (5.2), communication rules and safeguarding restrictions (5.3), document versioning, classification, licensing and retention (5.4), and reporting aggregation (5.6).
+
+Status: closed. Committed and verified on a clean checkout; release gate PASS.
+
+## Item 6: Cross-domain workflow orchestration safety (Stage 5.2, Principles 2.6)
+
+Branch: `feat/workflow-orchestration-safety`, based on `feat/shared-capability-boundaries`
+
+Acceptance criteria:
+1. No false completion. A step whose effect is unknown (timeout, transport failure, handler failure) ends the run as `REQUIRES_RECONCILIATION`, with `authoritative_acceptance: false`, the uncertain step identified and the completed steps listed.
+2. No blind retries. An uncertain step is never retried or automatically compensated; humans reconcile it.
+3. Only a rejection known to occur before the handler runs counts as "no effect": authorization denial, authority-boundary violation, unknown domain or capability, a handler that isn't registered, or a domain that isn't running. A handler can also mark one explicitly with `definite_no_effect`. Completed steps are compensated only in those cases.
+4. Timeouts are never invented. A step has a timeout only when its definition declares a positive integer `timeout_ms`.
+5. Cancellation, through an `AbortSignal`, stops before the next step, compensates completed work, and ends as `CANCELLED`, or `COMPENSATION_FAILED` if compensation fails.
+6. A failure while building a compensation payload is recorded in the run, never lost.
+7. Regression tests pass, existing tests pass, and the release gate passes.
+
+Out of scope, recorded for later: human approval steps, escalation, durable run state and recovery across restarts, and tenant-scoped run history.
+
+Status: closed. Release gate PASS.
+
+## Governance decision recorded
+
+- 15 December 2026: Samuel selected **OM-D01 to OM-D13** as the official domain catalogue. The 15 canonical product domains are to be treated as accountability units mapped onto it. The ownership questions (safeguarding within OM-D10, the D02/D03 and D08/D09 pairs, and Security and Trust as cross-cutting) remain open for governance.
+
+## Item 7: Domain registry reconciliation on OM-D01 to OM-D13 (Stage 4.1)
+
+Branch: `feat/domain-catalogue-reconciliation`, based on `feat/workflow-orchestration-safety`
+
+Acceptance criteria:
+1. The code records OM-D01 to OM-D13 as the authoritative catalogue and the 15 canonical product domains as accountability units, citing the governance decision.
+2. Existing identifiers are preserved. No OM-D identifier, runtime module or ownership assignment is changed.
+3. Each accountability unit's OM-D mapping is derived from its runtime modules, so the layers cannot drift apart.
+4. A unit that spans several OM-D domains, or that is cross-cutting, is never marked as settled.
+5. The open ownership questions are recorded as `OPEN` in code (`OPEN_DOMAIN_OWNERSHIP_QUESTIONS`): DOMAIN-OWN-01 safeguarding within OM-D10, DOMAIN-OWN-02 the D02/D03 split, DOMAIN-OWN-03 the D08/D09 split with no runtime module for D09, and DOMAIN-OWN-04 Security and Trust as cross-cutting.
+6. Every OM-D domain is covered by a unit or by an open question.
+7. Regression tests pass, existing tests pass, and the release gate passes.
+
+Not changed, by design: `docs/acceptance/MATURITY_CLASSIFICATION_LEDGER.md` and `src/domain/omnied-implementation-maturity.mjs`. The maturity module has uncommitted local changes, and acceptance documents are being edited in parallel for Phase 42. Restating the ledger and release evidence against OM-D01 to OM-D13 is a follow-up item.
+
+Status: closed. Release gate PASS.
+
+## Item 8: Communication infrastructure safeguards (Stage 5.3)
+
+Branch: `feat/communication-safeguards`, based on `feat/domain-catalogue-reconciliation`
+
+Acceptance criteria:
+1. Delivery status is reported as it actually is. A notification is `QUEUED` when no channel adapter is configured, `DELIVERED_TO_CHANNEL` when the adapter accepts it, and `DELIVERY_FAILED` when it does not. Previously every send was audited as `DISPATCHED`, and a failing adapter lost the message and its audit record.
+2. No blind retries. A failed delivery is recorded with `automatic_retry: false`.
+3. Recipient resolution. With a configured `resolveRecipient`, a recipient that is unverified or outside the sender's tenant or institution is refused and audited as `RECIPIENT_REFUSED`. A resolver failure also refuses. Without a resolver, the recipient is labelled `UNVERIFIED`.
+4. The outbox can be reviewed per tenant.
+5. Regression tests pass, existing tests pass, and the release gate passes.
+
+Not decided here, because it needs governance: safeguarding-specific communication rules (which channels may carry safeguarding content, quiet hours, retention periods). Section 3.4 says these must not be invented.
+
+Status: closed. Release gate PASS.
+
+## Item 9: Institutional Console real data sources (Stage 6.3)
+
+Branch: `feat/console-data-sources`, based on `feat/communication-safeguards`
+
+Acceptance criteria:
+1. Console sections with a real source in the codebase show real data. People and membership come from identity memberships, organizational structure from academic terms, and security and audit from the shared audit trail.
+2. Each provider reads through the owning domain's own authorized API, using the session actor, so the domain's authorization still applies. A domain denial makes the section `UNAVAILABLE` with no data.
+3. Data is limited to the session's tenant and institution. Other institutions' members and audit entries never appear.
+4. Sections without a real source stay `NOT_IMPLEMENTED`: overview, governance and policy, domain configuration, operational status, reporting, integrations, and safeguarding.
+5. Regression tests pass, existing tests pass, and the release gate passes.
+
+Status: closed. Release gate PASS.
+
+## Item 10: Domain conformance baseline (Stage 7, Part IV)
+
+Branch: `feat/domain-conformance-report`, based on `feat/console-data-sources`
+
+Acceptance criteria:
+1. `node scripts/omd-domain-conformance-report.mjs --write` measures each of OM-D01 to OM-D13 against the Part IV universal domain requirements, using only what the code declares, and writes `docs/master-plan/DOMAIN-CONFORMANCE-REPORT.md`.
+2. Each domain appears exactly once, with its runtime modules, slices, capabilities, offline declaration, test references and gaps.
+3. No domain is classified as complete. Accountable owner, data classification and retention are reported as `NOT_DECLARED` governance inputs and are never inferred. Open ownership questions are listed as governance inputs.
+4. A domain with no runtime module (currently OM-D09) is reported as a gap.
+5. Regression tests pass, existing tests pass, and the release gate passes.
+
+Baseline gaps it found: most institution-owned commands do not require `institution_id` (OM-D02 to OM-D08, OM-D10 to OM-D13); OM-D09 has no runtime module or slice; OM-D13 does not declare an OFFLINE execution mode. These drive the next items.
+
+Also fixed on this branch: `tests/domain/phase37-6-omnied-domain-platform.test.mjs` used a fixed offline authority expiry of 2026-12-15T12:00:00Z, while capture checks expiry against the wall clock. The test started failing at that time on `main` too, which failed the release gate. The fixture now sets the expiry one day after the current time. No product code changed.
+
+Status: closed. Release gate PASS.
+
+## Item 11: Dispatcher tenant and institution binding (Principles 2.3, Limits 3.1)
+
+Branch: `feat/dispatcher-scope-binding`, based on `feat/domain-conformance-report`
+
+Gap found while working on item 10: the domain dispatcher passed the payload's `tenant_id` and `institution_id` to the authorization provider without checking them against the actor's context. Isolation therefore depended entirely on each provider.
+
+Acceptance criteria:
+1. Before the authorization provider is consulted, every command, query and event that requires authorization checks scope. An actor with no tenant context is denied (`TENANT_CONTEXT_REQUIRED`). A payload `tenant_id` that differs from the actor's tenant is denied (`TENANT_SCOPE_MISMATCH`).
+2. A payload that names an `institution_id` is denied if the actor has no institution (`INSTITUTION_CONTEXT_REQUIRED`) or a different one (`INSTITUTION_SCOPE_MISMATCH`).
+3. Denials use the `UEP_AUTHORIZATION_DENIED` prefix, so the workflow orchestrator treats them as definite no-effect failures. Neither the provider nor the handler runs.
+4. Matching scope dispatches as before.
+5. Regression tests fail on the old dispatcher (4 of 5) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Status: closed. Release gate PASS.
+
+## Item 12: Institution-scoped commands across OM-D02 to OM-D13 (Part IV, Limits 3.1)
+
+Branch: `feat/institution-scoped-commands`, based on `feat/dispatcher-scope-binding`
+
+Closes the main gap from the item 10 baseline: 18 commands of institution-owned domains did not require `institution_id`, so a record could be written without saying which institution owns it.
+
+Acceptance criteria:
+1. Every command of a domain whose `decision_owner` is `institution` requires `tenant_id` and `institution_id`. Together with item 11, the institution must match the actor's.
+2. Platform-owned commands (device trust attestation) stay tenant-scoped only.
+3. Commands that gained the field move to capability version `2.0.0`, since callers sending the old payload are now rejected. This is the compatibility treatment the plan asks for on breaking changes (§0.5 Change control). Offline actions captured before this change keep their journaled payload; this change does not re-validate them at sync.
+4. The conformance report no longer lists any missing `institution_id` gap. It still lists OM-D09 (no runtime module) and OM-D13 (no OFFLINE mode).
+5. Regression tests fail on the old catalogue (2 of 3) and pass on the new one. The Phase 38.6 conformance fixture was updated to send `institution_id`. Existing tests pass, and the release gate passes.
+
+Status: closed. Release gate PASS.
+
+## Item 13: Governance policy integrity for OM-D01 (Stage 7.1)
+
+Branch: `feat/governance-policy-integrity`, based on `feat/institution-scoped-commands`
+
+Stage 7.1 asks for explicit authority, effective dates, approvals and audit on institutional policies. Before this item, the existing two-approval quorum could be met by listing the same approver twice or by the publisher approving their own revision, and a newly published revision took effect immediately with no effective date.
+
+Acceptance criteria:
+1. Each quorum approval must be a non-empty approver reference, and approvers must be distinct (`GOVERNANCE_QUORUM_DUPLICATE_APPROVER`). The existing minimum of two approvals is unchanged.
+2. The publisher cannot be one of the approvers (`GOVERNANCE_SELF_APPROVAL_FORBIDDEN`).
+3. A revision can carry `effective_from`, which defaults to `published_at`. `getActivePolicyRevision` returns the newest revision in effect at `as_of` (default now), so a future-dated revision does not replace the current one early. The audit entry records `effective_from`.
+4. Databases created before this change gain the column on startup. Their existing revisions are treated as effective from publication.
+5. Regression tests fail on the old slice (5 of 5) and pass on the new one. Existing tests pass, including both the committed and the uncommitted local version of the Phase 39 slice test. The release gate passes.
+
+Not done here, needs a decision: which roles may approve a policy revision, and whether approvers must be verified members of the institution. The code does not check approver identity beyond distinctness.
+
+Status: closed. Release gate PASS.
+
+## Item 14: Attendance integrity and corrections (Stage 7.2, OM-D03)
+
+Branch: `feat/attendance-integrity`, based on `feat/governance-policy-integrity`
+
+Stage 7.2 asks for provenance and reconciliation on attendance. Before this item, the online attendance slice accepted any status text, a learner could get two conflicting marks for one session, re-sending a mark failed with a raw database error, and there was no way to correct a mark with history.
+
+Acceptance criteria:
+1. Online attendance accepts only the statuses the offline attendance workflow already enforces (present, absent, late, excused; case-insensitive). No new vocabulary was introduced.
+2. Re-sending an identical mark returns the stored result with `replayed: true`. The same mark id with different content is refused (`ATTENDANCE_MARK_ID_CONFLICT`).
+3. A second mark for the same learner and session is refused (`ATTENDANCE_ALREADY_RECORDED`). Changes go through corrections.
+4. `correctAttendanceMark` is authorized (`attendance.correct_mark`), requires a reason and the status it expects to replace, refuses a stale expectation (`ATTENDANCE_CORRECTION_CONFLICT`, no last-write-wins), and writes the correction, the new status and the audit entry in one transaction. Marks are only found inside the caller's tenant and institution.
+5. `listAttendanceCorrections` returns the correction history (previous status, new status, reason, who, when, evidence) and is itself authorized (`attendance.list_corrections`) and scope-guarded.
+6. Regression tests fail on the old slice (7 of 7) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Not covered yet: reconciling a provisional offline mark against an online mark for the same learner and session when the device syncs. Today the second one is refused, which fails closed, but there is no reconciliation queue for a person to resolve it.
+
+Status: closed. Release gate PASS.
+
+## Item 15: Membership transitions with provenance (Stage 7.2, OM-D01)
+
+Branch: `feat/membership-transitions`, based on `feat/attendance-integrity`
+
+Stage 7.2 lists institutional membership transitions and provenance. Before this item, changing a membership overwrote the row with no record of what it was before, and the catalogue's `revoke_membership` command had no implementation.
+
+Acceptance criteria:
+1. Every membership change writes an append-only history entry in the same transaction: change type (`REGISTERED`, `UPDATED`, `REVOKED`), previous role and status, new role and status, who changed it, when, and the authorization evidence.
+2. `revokeMembership` implements the declared `revoke_membership` command. It is authorized, requires a reason, keeps the role, sets the status to `REVOKED`, and is audited.
+3. Revocation fails closed: an unknown membership (`MEMBERSHIP_NOT_FOUND`), an already revoked one (`MEMBERSHIP_ALREADY_REVOKED`), or an offline request (`OFFLINE_REVOCATION_FORBIDDEN`) is refused.
+4. `listMembershipHistory` is an authorized, scope-guarded read.
+5. Regression tests fail on the old slice (4 of 4) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Not decided here: the full membership status lifecycle (for example suspension, and whether re-registering a revoked member is allowed or needs approval). Re-registering currently works and is recorded in history as `UPDATED`.
+
+Status: closed. Release gate PASS.
+
+## Item 16: Academic record integrity (Stage 7.4, OM-D04)
+
+Branch: `feat/academic-record-integrity`, based on `feat/membership-transitions`
+
+Stage 7.4 asks for academic authority, immutable history, attributable corrections and controlled publication. Problems found before this item:
+- A transcript correction marked the old entry superseded before inserting the replacement, outside a transaction. If the insert failed (for example a reused entry id), the learner was left with no active entry for the course. The regression test reproduces this on the old code.
+- Approving an already approved result re-stamped the approver and time.
+- An approval was not tied to the revision the approver reviewed, so a score changed between review and approval was approved unseen.
+- Approval and correction looked records up before authorization, so an unauthorized caller could tell which ids exist.
+
+Acceptance criteria:
+1. A correction supersedes the old entry and inserts the new one in one transaction. On any failure the old entry stays `ACTIVE`, and a concurrent correction cannot supersede the same entry twice.
+2. Approving an approved result is refused (`RESULT_ALREADY_APPROVED`). The original approver and time are kept.
+3. `approveAssessmentResult` accepts `expectedRevision`. If given, it must match the current revision (`ASSESSMENT_REVISION_CONFLICT`). The update itself also checks the revision, so a change in between is refused.
+4. Approval and correction authorize before reading any record.
+5. Correction credits, when given, must be a non-negative number.
+6. Regression tests fail on the old slice (5 of 5) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Found and not changed here: `getTranscript` reads a learner's transcript with no actor and no authorization check. Callers, including existing tests, use it that way, so it needs a signature change. It is next.
+
+Not decided here: whether the person who graded a result may also approve it (moderation separation). That is institutional policy.
+
+Status: closed. Release gate PASS.
+
+## Item 17: Authorized domain reads (Principles 2.3 and 2.6, Limits 3.1)
+
+Branch: `feat/authorized-domain-reads`, based on `feat/academic-record-integrity`
+
+Found while working on item 16: 26 read functions across the domain slices returned learner, family, safeguarding, finance or institutional data with no actor and no authorization check. The caller passed `tenantId` and `institutionId` as plain arguments.
+
+Acceptance criteria:
+1. A shared helper (`src/domain/slices/slice-read-authorization.mjs`) authorizes each read through the UEP authorization service and the data boundary, per domain namespace the read touches. It fails closed with no context, an unauthenticated caller, no authorization service, no data boundary, or anything other than an explicit permit.
+2. 17 reads now take `{ context, ... }`, are async and authorized, and take tenant and institution only from the context: `getLearnerAcademicHistory`, `buildRecordsExchangePackage`, `listLearnerSubmissions`, `buildAssessmentHandoffEnvelope`, `buildFamilyProgressDigest`, `listCurriculumUnits`, `listLessonPlans`, `listGuardianNotifications`, `listContentBundles`, `listOperationsTasks`, `listFamilyNotices`, `listParentalConsents`, `listCaregiverConferences`, `getLabSession`, `getLearnerFeeBalance`, `listThreadNotes`, `getCohortIndicators`. The wave slices use their existing authorization (they have no data boundary).
+3. Internal callers (domain platform flows, universal experience orchestrator) and committed tests were updated to pass a context.
+4. Regression tests fail on the old code (3 of 3) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Still open, waiting on Samuel: 9 reads stay unauthorized because test files with uncommitted local edits call them (`phase39-experience-integration`, `phase40-reconciliation-and-wave3`). They are `getTranscript`, `listLearnerProgress`, `listHandoverEvents`, `verifyCredential`, `getLearnerUnifiedSummary`, `getContentBundle`, `listInventoryAssets`, `getAiSessionSummary` and `getExternalConnector`. Each is marked in the code. Samuel chose to commit his local edits first (decision card, 2026-12-15 14:40Z); they get converted after that.
+
+Status: closed for the 17. Release gate PASS.
+
+## Decisions waiting on Samuel
+
+- DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
+- Policy approvers (item 13): which roles may approve an institutional policy revision, and whether approvers must be verified institution members.
+- Membership lifecycle (item 15): which statuses besides ACTIVE and REVOKED exist, and whether re-admitting a revoked member needs approval.
+- Result moderation (item 16): whether the grader of a result may also approve it.
+- Item 17 follow-up: commit the local test edits so the remaining 9 reads can be converted (chosen 2026-12-15).
+- Merging `integration/master-plan` and the stacked feature branches into `main`. Not done: `main` has uncommitted local work.
+
+## Open governance decisions (not decided here)
+
+- Domain catalogue: whether OM-D01 to OM-D13 or the 15 canonical product domains are authoritative, and the ownership questions for safeguarding, D02/D03, D08/D09 and Security and Trust. See `DOMAIN-CATALOGUE-13-VS-15-COMPARISON.md` in the project files.

@@ -25,7 +25,7 @@ async function withAuthorityDatabase(run) {
       INSERT INTO actor_identities (identity_ref, actor_ref, issuer, subject, status, created_at) VALUES ('identity-1', 'actor-1', 'https://issuer.example', 'subject-1', 'active', '2026-12-03T00:00:00.000Z');
       INSERT INTO tenant_memberships (tenant_membership_ref, tenant_id, actor_ref, status, valid_from, valid_until, created_at, updated_at) VALUES ('tenant-membership-1', 'tenant-1', 'actor-1', 'active', '2026-12-03T00:00:00.000Z', NULL, '2026-12-03T00:00:00.000Z', '2026-12-03T00:00:00.000Z');
       INSERT INTO institution_memberships (membership_ref, tenant_id, institution_id, actor_ref, status, created_at, updated_at) VALUES ('membership-1', 'tenant-1', 'institution-1', 'actor-1', 'active', '2026-12-03T00:00:00.000Z', '2026-12-03T00:00:00.000Z');
-      INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, status, created_at, updated_at) VALUES ('tenant-1', 'resource-1', 'institution_scoped', 'institution-1', 'active', '2026-12-03T00:00:00.000Z', '2026-12-03T00:00:00.000Z');
+      INSERT INTO resource_ownership (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, status, created_at, updated_at) VALUES ('tenant-1', 'resource-1', 'institution_resource', 'institution_scoped', 'institution-1', 'active', '2026-12-03T00:00:00.000Z', '2026-12-03T00:00:00.000Z');
     `);
     await run(database);
   } finally {
@@ -175,6 +175,7 @@ test("SQLite providers resolve an institution-scoped trusted context from an ext
     const result = await resolveTrustedAuthorizationContext({
       action: "event.submission.create",
       resource_ref: "resource-1",
+      resource_type: "institution_resource",
       tenant_context: { tenant_id: "tenant-1" },
       institution_context: { institution_id: "institution-1" }
     }, providers);

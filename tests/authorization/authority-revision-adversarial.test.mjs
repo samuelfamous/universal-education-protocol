@@ -112,6 +112,7 @@ test("fails closed when authority source is unavailable or unseeded", async () =
     }),
     resolveResource: async () => ({
       verified: true,
+      resource_type: "submission",
       active: true,
       resource_ref: "res-1",
       tenant_id: "tenant-1",

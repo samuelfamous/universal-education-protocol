@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 
-import { evaluatePhase42Acceptance } from "../../scripts/verify-phase42-acceptance.mjs";
+import {
+  createPhase42AcceptanceEvaluator,
+  computePhase42AcceptanceEvidenceDigest,
+} from "../../scripts/verify-phase42-acceptance.mjs";
 import {
   createPhase42EvidenceAttestation,
   PHASE42_EVIDENCE_STAGES,
@@ -44,6 +47,12 @@ const evidenceTrustStore = {
     },
   ],
 };
+
+const evaluatePhase42Acceptance = createPhase42AcceptanceEvaluator({
+  authorizedScope: { tenantId, institutionId },
+  clock: () => nowMs,
+  evidenceTrustStore,
+});
 
 const STAGE_MAP = Object.freeze([
   { stage: "ENGINEERING_FOUNDATION", bundleKey: "engineering", recordKey: "engineeringEvidenceRecord" },
@@ -116,17 +125,7 @@ function createStageFixtureSet() {
 }
 
 async function evaluate(overrides = {}) {
-  return evaluatePhase42Acceptance(
-    {
-      tenantId,
-      institutionId,
-      nowMs,
-      ...overrides,
-    },
-    {
-      evidenceTrustStore,
-    },
-  );
+  return evaluatePhase42Acceptance(overrides);
 }
 
 test("Phase 42.7 does not label an unverified engineering foundation as verified", async () => {
@@ -298,4 +297,97 @@ test("Phase 42.7 ignores caller-supplied expectedArtifactDigests overrides", asy
 
   assert.equal(result.evidenceLadder.engineeringVerified, false);
   assert.equal(result.releaseClassification, "ENGINEERING_FOUNDATION_UNVERIFIED");
+});
+
+
+test("independent signoff digest binds stage records, exact artifact bytes, institutional journey, and acceptance controls", () => {
+  const fixture = createStageFixtureSet();
+  const input = {
+    ...fixture.records,
+    stageArtifactBundles: fixture.stageArtifactBundles,
+    reviewPackage: { architectureAndSecurityDocs: true },
+    securityAndGovernanceAcceptance: { childSafeguardingVerified: true },
+    readinessDecision: { acceptedScope: "controlled pilot" },
+  };
+  const digest = computePhase42AcceptanceEvidenceDigest({
+    input,
+    tenantId,
+    institutionId,
+    evidenceTrustStore,
+  });
+  assert.match(digest, /^[a-f0-9]{64}$/);
+
+  const changedControl = computePhase42AcceptanceEvidenceDigest({
+    input: {
+      ...input,
+      securityAndGovernanceAcceptance: { childSafeguardingVerified: false },
+    },
+    tenantId,
+    institutionId,
+    evidenceTrustStore,
+  });
+  assert.notEqual(changedControl, digest);
+
+  const changedAuthorityDigest = computePhase42AcceptanceEvidenceDigest({
+    input,
+    tenantId,
+    institutionId,
+    evidenceTrustStore,
+    handoffTrustAuthority: { keyId: "institution-key-a", oidcAudience: "audience-a" },
+  });
+  const anotherAuthorityDigest = computePhase42AcceptanceEvidenceDigest({
+    input,
+    tenantId,
+    institutionId,
+    evidenceTrustStore,
+    handoffTrustAuthority: { keyId: "institution-key-b", oidcAudience: "audience-a" },
+  });
+  assert.notEqual(changedAuthorityDigest, anotherAuthorityDigest);
+
+  const changedArtifact = {
+    ...fixture.stageArtifactBundles,
+    engineering: {
+      ...fixture.stageArtifactBundles.engineering,
+      artifactContents: {
+        ...fixture.stageArtifactBundles.engineering.artifactContents,
+      },
+    },
+  };
+  const firstArtifactId = Object.keys(changedArtifact.engineering.artifactContents)[0];
+  changedArtifact.engineering.artifactContents[firstArtifactId] = Buffer.from("substituted artifact bytes");
+  const changedBytesDigest = computePhase42AcceptanceEvidenceDigest({
+    input: { ...input, stageArtifactBundles: changedArtifact },
+    tenantId,
+    institutionId,
+    evidenceTrustStore,
+  });
+  assert.notEqual(changedBytesDigest, digest);
+
+  assert.throws(() => computePhase42AcceptanceEvidenceDigest({
+    input: { ...input, securityAndGovernanceAcceptance: { nonFiniteValue: Number.NaN } },
+    tenantId,
+    institutionId,
+    evidenceTrustStore,
+  }), /acceptance_evidence_not_canonical_json_safe/);
+});
+
+test("evidence payload cannot inject partner handoff paths or trusted verification dependencies", async () => {
+  const result = await evaluatePhase42Acceptance({
+    handoffPacketDir: "/attacker-controlled/packet",
+    handoffVerifyOptions: {
+      trustedAuthority: { tenantId, institutionId, publicKeyPem: "attacker-key" },
+      consumeChallenge: async () => true,
+      oidcVerifier: async () => ({ verified: true }),
+    },
+  });
+  assert.ok(result.reasons.includes("42_7_2_handoff_packet_missing"));
+  assert.equal(result.decision, "HOLD_PENDING_INDEPENDENT_EVIDENCE");
+});
+
+test("a configured partner packet requires trusted authority, live OIDC verifier, and replay-store dependencies", () => {
+  assert.throws(() => createPhase42AcceptanceEvaluator({
+    authorizedScope: { tenantId, institutionId },
+    clock: () => nowMs,
+    handoffPacketDir: "/trusted/packet",
+  }), /acceptance_handoff_trusted_verification_dependencies_required/);
 });

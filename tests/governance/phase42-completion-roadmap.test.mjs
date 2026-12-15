@@ -1,24 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  createSignedReceipt,
-  generatePhase42PartnerHandoffPacket,
-  signCanonicalPayload,
-} from "../../scripts/generate-phase42-partner-handoff.mjs";
 import {
   createTestKeyPairAndJwt,
   runPhase42LiveConnectivityCheck,
 } from "../../scripts/verify-phase42-live-connectivity.mjs";
 import { evaluatePhase42OperationalResilience } from "../../scripts/verify-phase42-operational-resilience.mjs";
-import { evaluatePhase42Acceptance } from "../../scripts/verify-phase42-acceptance.mjs";
+import { createPhase42AcceptanceEvaluator } from "../../scripts/verify-phase42-acceptance.mjs";
 
 test("Phase 42.5–42.7 rejects mutable status flags and holds fail-closed without signed evidence", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "omnied-phase42-roadmap-"));
   const nowMs = Date.parse("2026-12-14T04:00:00.000Z");
+  const evaluatePhase42Acceptance = createPhase42AcceptanceEvaluator({
+    authorizedScope: {
+      tenantId: "tenant-univ-01",
+      institutionId: "inst-univ-01",
+    },
+    clock: () => nowMs,
+  });
 
   try {
     // Stage 42.5: Pending when no real institutional endpoint is supplied
@@ -34,7 +35,7 @@ test("Phase 42.5–42.7 rejects mutable status flags and holds fail-closed witho
     // Stage 42.5: Verified live OIDC + identity mapping + authenticated SIS exchange
     const issuerUrl = "https://sso.partner-state.edu";
     const audience = "omnied-institutional-api";
-    const nonce = "nonce-42-5-001";
+    const nonce = "nonce-phase42-5-001";
     const { jwt, jwksPayload } = createTestKeyPairAndJwt({
       issuerUrl,
       audience,
@@ -147,78 +148,13 @@ test("Phase 42.5–42.7 rejects mutable status flags and holds fail-closed witho
     assert.equal(opResilience.verified, true);
     assert.equal(opResilience.evidenceLevel, "OPERATIONALLY_VERIFIED");
 
-    // Stage 42.7: Build cryptographically signed institutional signoff packet
-    const packetDir = path.join(tmpDir, "partner-acceptance");
-    const generated = generatePhase42PartnerHandoffPacket({
-      outDir: packetDir,
-      tenantId: "tenant-univ-01",
-      institutionId: "inst-univ-01",
-      institutionName: "Partner State University",
-      institutionDomain: "partner-state.edu",
-      oidcIssuerUrl: issuerUrl,
-      generatedAt: new Date(nowMs).toISOString(),
-    });
-
-    const authorityKeys = crypto.generateKeyPairSync("ed25519", {
-      publicKeyEncoding: { type: "spki", format: "pem" },
-      privateKeyEncoding: { type: "pkcs8", format: "pem" },
-    });
-
-    const receiptBase = {
-      tenantId: "tenant-univ-01",
-      institutionId: "inst-univ-01",
-      institutionDomain: "partner-state.edu",
-      evidenceBundleDigest: generated.evidenceBundleDigest,
-      challenge: generated.challenge,
-      signerPrivateKeyPem: authorityKeys.privateKey,
-      signedAt: new Date(nowMs - 30_000).toISOString(),
-      expiresAt: new Date(nowMs + 15 * 60_000).toISOString(),
-    };
-
-    const signedAtt = {
-      schemaVersion: "omnied.phase42-external-signoff.v2",
-      status: "ATTESTED_EXTERNAL_INSTITUTION",
-      tenantId: "tenant-univ-01",
-      institutionId: "inst-univ-01",
-      institutionDomain: "partner-state.edu",
-      challenge: generated.challenge,
-      evidenceBundleDigest: generated.evidenceBundleDigest,
-      selfApproved: false,
-      internalAuthorSignoff: false,
-      authorizedOfficerId: "registrar-officer-01",
-      authorizedOfficerRole: "University Registrar & Compliance Officer",
-      attestedAt: new Date(nowMs).toISOString(),
-      expiresAt: new Date(nowMs + 15 * 60_000).toISOString(),
-      wave42VerificationReceipts: {
-        wave42_1_cleanConfigVerified: createSignedReceipt({ ...receiptBase, wave: "42.1", claim: { ok: true } }),
-        wave42_2_sqliteRehearsalVerified: createSignedReceipt({ ...receiptBase, wave: "42.2", claim: { ok: true } }),
-        wave42_3_realDeviceAttestationReceipt: createSignedReceipt({ ...receiptBase, wave: "42.3", claim: { ok: true } }),
-        wave42_4_externalOidcAndSisReceipt: createSignedReceipt({ ...receiptBase, wave: "42.4", claim: { ok: true } }),
-        wave42_5_restoreDrillReceipt: createSignedReceipt({ ...receiptBase, wave: "42.5", claim: { ok: true } }),
-      },
-    };
-    signedAtt.institutionalSignature = signCanonicalPayload(signedAtt, authorityKeys.privateKey, "registrar-key-1");
-
-    const attPath = path.join(packetDir, "04-external-institutional-signoff-attestation.json");
-    fs.writeFileSync(attPath, JSON.stringify(signedAtt, null, 2) + "\n", "utf8");
-
-    const trustedAuthority = {
-      tenantId: "tenant-univ-01",
-      institutionId: "inst-univ-01",
-      publicKeyPem: authorityKeys.publicKey,
-      allowedRoles: ["University Registrar & Compliance Officer"],
-    };
-
+    // Stage 42.7: partner handoff trust dependencies are supplied only by a trusted evaluator composition root.
     // Hold fail-closed if simulated evidence is not excluded or domains < 15
     const heldAcceptance = await evaluatePhase42Acceptance({
-      tenantId: "tenant-univ-01",
-      institutionId: "inst-univ-01",
       engineeringVerified: true,
       deploymentVerified: true,
       liveConnectivityRecord: verifiedConn,
       operationalResilienceRecord: opResilience,
-      handoffPacketDir: packetDir,
-      handoffVerifyOptions: { trustedAuthority },
       reviewPackage: {
         architectureAndSecurityDocs: true,
         deploymentInstructions: true,
@@ -257,14 +193,10 @@ test("Phase 42.5–42.7 rejects mutable status flags and holds fail-closed witho
 
     // Simulated/mocked connectivity evidence must NOT promote to GO_CONTROLLED_PILOT
     const blockedBySimConnectivity = await evaluatePhase42Acceptance({
-      tenantId: "tenant-univ-01",
-      institutionId: "inst-univ-01",
       engineeringVerified: true,
       deploymentVerified: true,
       liveConnectivityRecord: verifiedConn,
       operationalResilienceRecord: opResilience,
-      handoffPacketDir: packetDir,
-      handoffVerifyOptions: { trustedAuthority },
       reviewPackage: {
         architectureAndSecurityDocs: true,
         deploymentInstructions: true,
@@ -314,14 +246,10 @@ test("Phase 42.5–42.7 rejects mutable status flags and holds fail-closed witho
       sis: { ...verifiedConn.sis, verified: true, authenticatedTransport: true, status: "VERIFIED" },
     };
     const finalAcceptance = await evaluatePhase42Acceptance({
-      tenantId: "tenant-univ-01",
-      institutionId: "inst-univ-01",
       engineeringVerified: true,
       deploymentVerified: true,
       liveConnectivityRecord: genuineLiveConnectivity,
       operationalResilienceRecord: opResilience,
-      handoffPacketDir: packetDir,
-      handoffVerifyOptions: { trustedAuthority },
       reviewPackage: {
         architectureAndSecurityDocs: true,
         deploymentInstructions: true,

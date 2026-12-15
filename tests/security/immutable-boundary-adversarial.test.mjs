@@ -175,6 +175,7 @@ test("adversarial: mutating submission after entry cannot alter authorized event
       }),
       resolveResource: async () => ({
         verified: true,
+        resource_type: "event",
         resource_ref: "resource-001",
         tenant_id: "tenant-001",
         record_scope: "institution_scoped",

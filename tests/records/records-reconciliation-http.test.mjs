@@ -40,7 +40,7 @@ function seedReconciliationAuthority(db) {
   db.prepare("INSERT INTO institution_memberships (membership_ref, tenant_id, institution_id, actor_ref, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?)").run("imem-rec-1", "tenant-rec-001", "inst-recipient-b", "actor-rec-human", ts, ts);
   for (const idem of ["recon-http-idem-001", "recon-http-idem-002"]) {
     const resRef = `records-reconciliation:tenant-rec-001:inst-recipient-b:${idem}`;
-    db.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-rec-001", resRef, "inst-recipient-b", ts, ts);
+    db.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'records', 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-rec-001", resRef, "inst-recipient-b", ts, ts);
   }
   for (const action of ["records.reconciliation.evaluate", "records.reconciliation.read", "records.reconciliation.resolve"]) {
     const permKey = `${action}.default`;
@@ -196,7 +196,7 @@ test("Phase 32.5 HTTP-to-SQLite reconciliation end-to-end workflow and controls"
   assert.ok(caseId);
 
   const ts = "2026-01-01T00:00:00.000Z";
-  dbHandle.prepare("INSERT OR IGNORE INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-rec-001", `records-reconciliation:tenant-rec-001:${caseId}`, "inst-recipient-b", ts, ts);
+  dbHandle.prepare("INSERT OR IGNORE INTO resource_ownership (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'records', 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-rec-001", `records-reconciliation:tenant-rec-001:${caseId}`, "inst-recipient-b", ts, ts);
 
   const getRes = await fetch(`${baseUrl}/api/v1/records/reconciliation/cases/${caseId}?tenantId=tenant-rec-001&institutionId=inst-recipient-b`, { headers: { authorization: `Bearer ${token}` } });
   assert.equal(getRes.status, 200);
@@ -225,7 +225,7 @@ test("Phase 32.5 HTTP-to-SQLite reconciliation end-to-end workflow and controls"
   });
   assert.equal(overwriteBlockedRes.status, 403);
 
-  dbHandle.prepare("INSERT OR IGNORE INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-rec-001", "records-reconciliation:tenant-rec-001:inst-recipient-b:recon-http-idem-003", "inst-recipient-b", ts, ts);
+  dbHandle.prepare("INSERT OR IGNORE INTO resource_ownership (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'records', 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-rec-001", "records-reconciliation:tenant-rec-001:inst-recipient-b:recon-http-idem-003", "inst-recipient-b", ts, ts);
 
   const openCaseRes = await fetch(`${baseUrl}/api/v1/records/reconciliation/cases`, {
     method: "POST",
@@ -249,7 +249,7 @@ test("Phase 32.5 HTTP-to-SQLite reconciliation end-to-end workflow and controls"
   const conflictBody = await openCaseRes.json();
   assert.equal(openCaseRes.status, 201, JSON.stringify(conflictBody));
   const conflictCaseId = conflictBody.data.reconciliationCase.caseId;
-  dbHandle.prepare("INSERT OR IGNORE INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-rec-001", `records-reconciliation:tenant-rec-001:${conflictCaseId}`, "inst-recipient-b", ts, ts);
+  dbHandle.prepare("INSERT OR IGNORE INTO resource_ownership (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'records', 'institution_scoped', ?, NULL, 'active', ?, ?)").run("tenant-rec-001", `records-reconciliation:tenant-rec-001:${conflictCaseId}`, "inst-recipient-b", ts, ts);
 
   const staleRes = await fetch(`${baseUrl}/api/v1/records/reconciliation/cases/${conflictCaseId}/decisions`, {
     method: "POST",

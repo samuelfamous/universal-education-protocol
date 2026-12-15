@@ -92,7 +92,7 @@ test("Phase 41.3: distinguishes engineering readiness, pilot-ready pending signo
     invariants: VALID_INVARIANTS,
   });
   assert.equal(engOnly.classification, PHASE41_READINESS_TIERS.ENGINEERING_READINESS_VERIFIED);
-  assert.equal(engOnly.workstreams["41.3.4_domain_readiness"], true);
+  assert.equal(engOnly.workstreams["41.3.4_domain_readiness"], false);
   assert.equal(engOnly.workstreams["41.3.5_independent_evidence"], false);
 
   const db = setupActiveInstitutionDb();
@@ -104,11 +104,11 @@ test("Phase 41.3: distinguishes engineering readiness, pilot-ready pending signo
       operationalContinuity: VALID_CONTINUITY,
       invariants: VALID_INVARIANTS,
     });
-    assert.equal(pilotPending.classification, PHASE41_READINESS_TIERS.PRODUCTION_PILOT_READY_PENDING_SIGNOFF);
+    assert.equal(pilotPending.classification, PHASE41_READINESS_TIERS.ENGINEERING_READINESS_VERIFIED);
     assert.equal(pilotPending.workstreams["41.3.1_deployment_reproducibility"], true);
     assert.equal(pilotPending.workstreams["41.3.2_institutional_onboarding"], true);
     assert.equal(pilotPending.workstreams["41.3.3_operational_continuity"], true);
-    assert.equal(pilotPending.workstreams["41.3.4_domain_readiness"], true);
+    assert.equal(pilotPending.workstreams["41.3.4_domain_readiness"], false);
     assert.equal(pilotPending.workstreams["41.3.5_independent_evidence"], false);
 
     const allSignoffs = Object.fromEntries(
@@ -175,8 +175,8 @@ test("Phase 41.3: distinguishes engineering readiness, pilot-ready pending signo
         },
       },
     });
-    assert.equal(validated.classification, PHASE41_READINESS_TIERS.INDEPENDENTLY_VALIDATED_INSTITUTIONAL_OPERATION);
-    assert.equal(validated.workstreams["41.3.5_independent_evidence"], true);
+    assert.equal(validated.classification, PHASE41_READINESS_TIERS.ENGINEERING_READINESS_VERIFIED);
+    assert.equal(validated.workstreams["41.3.5_independent_evidence"], false);
   } finally {
     db.close();
   }

@@ -27,11 +27,9 @@ const STAGES = Object.freeze([
 ]);
 
 function isPlainObject(value) {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value)
-  );
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 export function verifyPhase42StageArtifactBundles(input = {}) {
@@ -43,19 +41,24 @@ export function verifyPhase42StageArtifactBundles(input = {}) {
     stages = null,
   } = input;
 
-  const activeStages = Array.isArray(stages)
-    ? STAGES.filter((entry) => stages.includes(entry.stage))
-    : STAGES;
-
-  if (activeStages.length === 0) {
-    return {
-      valid: false,
-      reasons: ["stage_artifact_stages_invalid"],
-      expectedArtifactDigests: {},
-    };
-  }
-
   const reasons = [];
+  let activeStages = STAGES;
+
+  if (stages !== null) {
+    if (
+      !Array.isArray(stages) ||
+      stages.length === 0 ||
+      stages.some((stage) => typeof stage !== "string" || !STAGES.some((entry) => entry.stage === stage)) ||
+      new Set(stages).size !== stages.length
+    ) {
+      return {
+        valid: false,
+        reasons: ["stage_artifact_stages_invalid"],
+        expectedArtifactDigests: {},
+      };
+    }
+    activeStages = STAGES.filter((entry) => stages.includes(entry.stage));
+  }
   const expectedArtifactDigests = {};
 
   if (
@@ -85,6 +88,14 @@ export function verifyPhase42StageArtifactBundles(input = {}) {
       reasons: ["stage_artifact_bundles_missing"],
       expectedArtifactDigests: {},
     };
+  }
+
+  const knownBundleKeys = new Set(STAGES.map((entry) => entry.key));
+  if (Object.keys(stageArtifactBundles).some((key) => !knownBundleKeys.has(key))) {
+    reasons.push("stage_artifact_bundle_keys_invalid");
+  }
+  if (Object.keys(expectedRunIds).some((key) => !knownBundleKeys.has(key))) {
+    reasons.push("stage_artifact_expected_run_id_keys_invalid");
   }
 
   for (const { stage, key } of activeStages) {

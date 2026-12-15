@@ -164,6 +164,7 @@ test("resolves scoped SQLite permissions, relationships, restrictions, and deleg
     },
     resource: {
       resource_ref: "res-1",
+    resource_type: "event",
       tenant_id: "tenant-a",
       record_scope: "institution_scoped",
       record_owner_institution_id: "inst-1"
@@ -239,6 +240,7 @@ test("fails closed when provider receives invalid or incomplete query context", 
     tenant_id: "tenant-a",
     record_scope: "institution_scoped",
     resource_ref: "res-1",
+    resource_type: "event",
     action: "event.submission.create",
     request_time: NOW_ISO
   });
@@ -265,6 +267,7 @@ test("fails closed when SQLite connection is closed before resolution", async (t
     institution_id: "inst-1",
     resource_owner_institution_id: "inst-1",
     resource_ref: "res-1",
+    resource_type: "event",
     action: "event.submission.create",
     request_time: NOW_ISO
   });
@@ -278,4 +281,31 @@ test("rejects invalid database connection at construction", () => {
     () => createSqlitePolicyInformationProviders(null),
     /SQLite database connection is required/
   );
+});
+
+test("Audit Item 1 adversarial: exact resource_type matching, NULL wildcard, missing type, and cross-type permission rejection", async (t) => {
+  const db = await createMigratedDb(t);
+  seedFixture(db);
+  const ts = "2026-01-01T00:00:00.000Z";
+  const future = "2027-01-01T00:00:00.000Z";
+  db.prepare("INSERT INTO authorization_permissions (permission_key, resource_type, action, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)").run("perm.grade.submit", "grade_book", "event.submission.create", ts, ts);
+  db.prepare("INSERT INTO authorization_permission_assignments (assignment_ref, permission_key, tenant_id, actor_ref, scope_type, institution_id, platform_system_scope, resource_ref, purpose, status, valid_from, valid_until, granted_by_actor_ref, authority_ref, reason, created_at, updated_at) VALUES (?, ?, 'tenant-a', 'actor-1', 'institution', 'inst-1', NULL, NULL, NULL, 'active', ?, ?, 'actor-delegator', 'auth-1', 'Grade perm', ?, ?)").run("pa-grade-1", "perm.grade.submit", ts, future, ts, ts);
+  db.prepare("INSERT INTO authorization_restrictions (restriction_ref, tenant_id, scope_type, institution_id, platform_system_scope, subject_actor_ref, resource_type, resource_ref, action, effect, restriction_key, obligation_json, status, valid_from, valid_until, authority_ref, provenance_ref, reason, created_at, updated_at) VALUES (?, ?, 'institution', 'inst-1', NULL, NULL, ?, NULL, 'event.submission.create', 'obligation', ?, ?, 'active', ?, ?, 'auth-1', ?, ?, ?, ?)").run("rest-typed-event", "tenant-a", "event", "event_only_obligation", JSON.stringify({ scope: "event" }), ts, future, "prov-ev", "Event-only restriction", ts, ts);
+  db.prepare("INSERT INTO authorization_restrictions (restriction_ref, tenant_id, scope_type, institution_id, platform_system_scope, subject_actor_ref, resource_type, resource_ref, action, effect, restriction_key, obligation_json, status, valid_from, valid_until, authority_ref, provenance_ref, reason, created_at, updated_at) VALUES (?, ?, 'institution', 'inst-1', NULL, NULL, NULL, NULL, 'event.submission.create', 'obligation', ?, ?, 'active', ?, ?, 'auth-1', ?, ?, ?, ?)").run("rest-wildcard-type", "tenant-a", "wildcard_obligation", JSON.stringify({ scope: "all" }), ts, future, "prov-wc", "Wildcard restriction", ts, ts);
+  const providers = createSqlitePolicyInformationProviders(db, { now: NOW });
+  const eventPerms = await providers.permissions({ actor_ref: "actor-1", actor_type: "person", tenant_id: "tenant-a", record_scope: "institution_scoped", institution_id: "inst-1", resource_owner_institution_id: "inst-1", resource_type: "event", resource_ref: "res-1", action: "event.submission.create", request_time: NOW_ISO });
+  assert.equal(eventPerms.verified, true);
+  assert.equal(eventPerms.value.some((r) => r.permission_key === "perm.event.create"), true);
+  assert.equal(eventPerms.value.some((r) => r.permission_key === "perm.grade.submit"), false);
+  const eventRestrictions = await providers.restrictions({ actor_ref: "actor-1", actor_type: "person", tenant_id: "tenant-a", record_scope: "institution_scoped", institution_id: "inst-1", resource_owner_institution_id: "inst-1", resource_type: "event", resource_ref: "res-1", action: "event.submission.create", request_time: NOW_ISO });
+  assert.equal(eventRestrictions.verified, true);
+  assert.equal(eventRestrictions.value.some((r) => r.restriction_key === "event_only_obligation"), true);
+  assert.equal(eventRestrictions.value.some((r) => r.restriction_key === "wildcard_obligation"), true);
+  const gradeRestrictions = await providers.restrictions({ actor_ref: "actor-1", actor_type: "person", tenant_id: "tenant-a", record_scope: "institution_scoped", institution_id: "inst-1", resource_owner_institution_id: "inst-1", resource_type: "grade_book", resource_ref: "res-1", action: "event.submission.create", request_time: NOW_ISO });
+  assert.equal(gradeRestrictions.verified, true);
+  assert.equal(gradeRestrictions.value.some((r) => r.restriction_key === "event_only_obligation"), false);
+  assert.equal(gradeRestrictions.value.some((r) => r.restriction_key === "wildcard_obligation"), true);
+  const missingType = await providers.restrictions({ actor_ref: "actor-1", actor_type: "person", tenant_id: "tenant-a", record_scope: "institution_scoped", institution_id: "inst-1", resource_owner_institution_id: "inst-1", resource_ref: "res-1", action: "event.submission.create", request_time: NOW_ISO });
+  assert.equal(missingType.verified, false);
+  assert.equal(missingType.reason, "invalid_query_context");
 });

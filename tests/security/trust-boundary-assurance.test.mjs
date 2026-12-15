@@ -207,7 +207,7 @@ test("runtime distinguishes provider exceptions from authorization denials and e
         .run("tmem-001", "tenant-001", "actor-001", ts, ts, ts);
       database.prepare("INSERT INTO institution_memberships (membership_ref, tenant_id, institution_id, actor_ref, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?)")
         .run("mem-001", "tenant-001", "inst-001", "actor-001", ts, ts);
-      database.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)")
+      database.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'event', 'institution_scoped', ?, NULL, 'active', ?, ?)")
         .run("tenant-001", "resource-001", "inst-001", ts, ts);
       const future = "2027-01-01T00:00:00.000Z";
       database.prepare("INSERT INTO actors (actor_ref, actor_type, status, created_at, updated_at) VALUES (?, 'person', 'active', ?, ?)")
@@ -419,7 +419,7 @@ test("runtime degrades readiness during OIDC JWKS outage, recovers after verifie
         .run("tmem-001", "tenant-001", "actor-001", ts, ts, ts);
       database.prepare("INSERT INTO institution_memberships (membership_ref, tenant_id, institution_id, actor_ref, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?)")
         .run("mem-001", "tenant-001", "inst-001", "actor-001", ts, ts);
-      database.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)")
+      database.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (?, ?, 'event', 'institution_scoped', ?, NULL, 'active', ?, ?)")
         .run("tenant-001", "resource-001", "inst-001", ts, ts);
       const future = "2027-01-01T00:00:00.000Z";
       database.prepare("INSERT INTO actors (actor_ref, actor_type, status, created_at, updated_at) VALUES (?, 'person', 'active', ?, ?)")

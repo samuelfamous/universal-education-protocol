@@ -1,5 +1,6 @@
 
 import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -9,14 +10,27 @@ import {
 
 import {
   verifyPhase42EvidenceAttestation,
+  isPhase42EvidenceTrustStoreJsonSafe,
 } from "./phase42-evidence-attestation.mjs";
 import {
   verifyPhase42StageArtifactBundles,
 } from "./verify-phase42-stage-artifact-bundles.mjs";
+import {
+  verifyPhase42InstitutionalJourneyEvidence,
+} from "./verify-phase42-institutional-journey.mjs";
 
 import {
   verifyPhase42PartnerHandoffPacket,
 } from "./verify-phase42-partner-handoff.mjs";
+import { createDatabaseLifecycle } from "../src/persistence/database-lifecycle.mjs";
+import { SQLITE_MIGRATIONS } from "../src/persistence/migrations.mjs";
+import { createSqliteKeyLifecycleRepository } from "../src/persistence/sqlite-key-lifecycle.mjs";
+import {
+  createSqliteInstitutionalEvidenceAuthorizationRepository,
+} from "../src/persistence/sqlite-institutional-evidence-authorization.mjs";
+import {
+  resolvePhase42InstitutionalEvidenceTrustStore,
+} from "../src/security/phase42-institutional-evidence-trust-store.mjs";
 
 const REQUIRED_DOMAIN_COUNT = 15;
 const REQUIRED_CAPABILITY_AREA_COUNT = 12;
@@ -70,6 +84,42 @@ const EVIDENCE_STAGES = Object.freeze([
 
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+function snapshotEvidenceTrustStore(trustStore) {
+  if (trustStore === null) return null;
+
+  if (!isPhase42EvidenceTrustStoreJsonSafe(trustStore)) {
+    throw new TypeError("acceptance_evidence_trust_store_invalid");
+  }
+
+  let snapshot;
+
+  try {
+    const serialized = JSON.stringify(trustStore);
+
+    if (typeof serialized !== "string") {
+      throw new TypeError("trust_store_not_serializable");
+    }
+
+    snapshot = JSON.parse(serialized);
+  } catch {
+    throw new TypeError("acceptance_evidence_trust_store_invalid");
+  }
+
+  function freezeRecursively(value) {
+    if (!value || typeof value !== "object" || Object.isFrozen(value)) {
+      return value;
+    }
+
+    for (const child of Object.values(value)) {
+      freezeRecursively(child);
+    }
+
+    return Object.freeze(value);
+  }
+
+  return freezeRecursively(snapshot);
 }
 
 function addPrefixedReasons(reasons, prefix, verificationReasons) {
@@ -136,54 +186,145 @@ function validateEvidenceRunUniqueness(records, reasons) {
   }
 }
 
-export async function evaluatePhase42Acceptance(
+
+export function computePhase42AcceptanceEvidenceDigest({
+  input,
+  tenantId,
+  institutionId,
+  evidenceTrustStore = null,
+  handoffTrustAuthority = null,
+} = {}) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new TypeError("acceptance_evidence_input_invalid");
+  }
+  if (!isNonEmptyString(tenantId) || !isNonEmptyString(institutionId)) {
+    throw new TypeError("acceptance_evidence_scope_invalid");
+  }
+
+  const artifactBundles = {};
+  const suppliedBundles = input.stageArtifactBundles ?? {};
+  for (const definition of EVIDENCE_STAGES) {
+    const bundle = suppliedBundles?.[definition.digestKey];
+    const contents = bundle?.artifactContents;
+    const contentDigests = {};
+    if (contents && typeof contents === "object" && !Array.isArray(contents)) {
+      for (const artifactId of Object.keys(contents).sort()) {
+        const content = contents[artifactId];
+        if (Buffer.isBuffer(content) || content instanceof Uint8Array) {
+          const bytes = Buffer.from(content);
+          contentDigests[artifactId] = {
+            sizeBytes: bytes.byteLength,
+            sha256: sha256Hex(bytes.toString("base64")),
+          };
+        } else {
+          contentDigests[artifactId] = null;
+        }
+      }
+    }
+    artifactBundles[definition.digestKey] = {
+      manifest: bundle?.manifest ?? null,
+      contentDigests,
+    };
+  }
+
+  const evidence = {
+    schemaVersion: "omnied.phase42-acceptance-evidence.v1",
+    tenantId,
+    institutionId,
+    trustStoreDigest: evidenceTrustStore === null
+      ? null
+      : sha256Hex(canonicalJson(evidenceTrustStore)),
+    handoffTrustAuthorityDigest: handoffTrustAuthority === null
+      ? null
+      : sha256Hex(canonicalJson(handoffTrustAuthority)),
+    stageEvidence: {
+      engineeringEvidenceRecord: input.engineeringEvidenceRecord ?? null,
+      deploymentEvidenceRecord: input.deploymentEvidenceRecord ?? null,
+      liveConnectivityRecord: input.liveConnectivityRecord ?? null,
+      operationalResilienceRecord: input.operationalResilienceRecord ?? null,
+    },
+    stageArtifactBundles: artifactBundles,
+    institutionalJourneyEvidence: input.institutionalJourneyEvidence ?? null,
+    reviewPackage: input.reviewPackage ?? {},
+    workflowAcceptance: input.workflowAcceptance ?? {},
+    securityAndGovernanceAcceptance: input.securityAndGovernanceAcceptance ?? {},
+    offlineAndLowDataAcceptance: input.offlineAndLowDataAcceptance ?? {},
+    readinessDecision: input.readinessDecision ?? {},
+  };
+
+  if (
+    !isPhase42EvidenceTrustStoreJsonSafe(evidence) ||
+    (evidenceTrustStore !== null && !isPhase42EvidenceTrustStoreJsonSafe(evidenceTrustStore)) ||
+    (handoffTrustAuthority !== null && !isPhase42EvidenceTrustStoreJsonSafe(handoffTrustAuthority))
+  ) {
+    throw new TypeError("acceptance_evidence_not_canonical_json_safe");
+  }
+
+  return sha256Hex(canonicalJson(evidence));
+}
+
+async function evaluatePhase42AcceptanceWithContext(
   input = {},
-  dependencies = {},
+  trustedContext = {},
 ) {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new TypeError("acceptance_input_invalid");
   }
 
-  if (!dependencies || typeof dependencies !== "object") {
-    throw new TypeError("acceptance_dependencies_invalid");
+  if (
+    !trustedContext ||
+    typeof trustedContext !== "object" ||
+    Array.isArray(trustedContext)
+  ) {
+    throw new TypeError("acceptance_trusted_context_invalid");
   }
 
   const {
     tenantId,
     institutionId,
-
-    engineeringEvidenceRecord = null,
-    deploymentEvidenceRecord = null,
-    liveConnectivityRecord = null,
-    operationalResilienceRecord = null,
-
-    stageArtifactBundles = {},
-
-    handoffPacketDir = null,
-    handoffVerifyOptions = {},
-
-    reviewPackage = {},
-    workflowAcceptance = {},
-    securityAndGovernanceAcceptance = {},
-    offlineAndLowDataAcceptance = {},
-    readinessDecision = {},
-
-    nowMs = Date.now(),
-  } = input;
-
-  const {
+    nowMs,
     evidenceTrustStore = null,
-  } = dependencies;
+    handoffPacketDir = null,
+    handoffVerificationOptions = Object.freeze({}),
+  } = trustedContext;
 
   if (!isNonEmptyString(tenantId) || !isNonEmptyString(institutionId)) {
-    throw new TypeError("tenantId and institutionId are required");
+    throw new TypeError("authorized_tenant_and_institution_scope_required");
   }
 
   if (!Number.isFinite(nowMs) || nowMs < 0) {
     throw new TypeError("acceptance_evaluation_time_invalid");
   }
 
+  const {
+    engineeringEvidenceRecord = null,
+    deploymentEvidenceRecord = null,
+    liveConnectivityRecord = null,
+    operationalResilienceRecord = null,
+
+    stageArtifactBundles = {},
+    institutionalJourneyEvidence = null,
+
+    reviewPackage = {},
+    workflowAcceptance = {},
+    securityAndGovernanceAcceptance = {},
+    offlineAndLowDataAcceptance = {},
+    readinessDecision = {},
+  } = input;
+
   const reasons = [];
+  let acceptanceEvidenceDigest = null;
+  try {
+    acceptanceEvidenceDigest = computePhase42AcceptanceEvidenceDigest({
+      input,
+      tenantId,
+      institutionId,
+      evidenceTrustStore,
+      handoffTrustAuthority: handoffVerificationOptions?.trustedAuthority ?? null,
+    });
+  } catch {
+    reasons.push("42_7_6_acceptance_evidence_digest_invalid");
+  }
 
   // 42.7.1 — Required institutional review documentation.
   for (const key of REQUIRED_REVIEW_DOCUMENTS) {
@@ -202,12 +343,13 @@ export async function evaluatePhase42Acceptance(
     handoffResult = await verifyPhase42PartnerHandoffPacket(
       handoffPacketDir,
       {
-        ...handoffVerifyOptions,
+        ...handoffVerificationOptions,
+        expectedAcceptanceEvidenceDigest: acceptanceEvidenceDigest,
         nowMs,
       },
     );
 
-    if (handoffResult.promoted !== true) {
+    if (handoffResult.valid !== true) {
       addPrefixedReasons(
         reasons,
         "42_7_6_signoff",
@@ -286,6 +428,15 @@ export async function evaluatePhase42Acceptance(
   // Bind each supplied stage artifact manifest to the verification run
   // recorded in its corresponding signed stage attestation.
   const expectedArtifactDigests = {};
+  const allowedArtifactBundleKeys = new Set(EVIDENCE_STAGES.map((entry) => entry.digestKey));
+  if (
+    !stageArtifactBundles ||
+    typeof stageArtifactBundles !== "object" ||
+    Array.isArray(stageArtifactBundles) ||
+    Object.keys(stageArtifactBundles).some((key) => !allowedArtifactBundleKeys.has(key))
+  ) {
+    reasons.push("42_8_artifact_bundle:stage_artifact_bundle_keys_invalid");
+  }
 
   for (const definition of EVIDENCE_STAGES) {
     const record = input[definition.inputKey] ?? null;
@@ -380,6 +531,23 @@ export async function evaluatePhase42Acceptance(
     reasons.push("evidence_ladder_operational_unverified");
   }
 
+  const institutionalJourneyVerification =
+    verifyPhase42InstitutionalJourneyEvidence({
+      record: institutionalJourneyEvidence,
+      tenantId,
+      institutionId,
+      trustStore: evidenceTrustStore,
+      nowMs,
+    });
+
+  if (!institutionalJourneyVerification.valid) {
+    reasons.push(
+      ...institutionalJourneyVerification.reasons.map(
+        (reason) => `42_7_3_institutional_journey:${reason}`,
+      ),
+    );
+  }
+
   // Independent acceptance requires every evidence stage and every
   // institutional, governance, safeguarding and operational condition.
   const independentlyAccepted =
@@ -426,6 +594,17 @@ export async function evaluatePhase42Acceptance(
 
     evidenceLadder,
 
+    institutionalJourney: Object.freeze({
+      valid: institutionalJourneyVerification.valid,
+      evidenceDigest: institutionalJourneyVerification.evidenceDigest,
+      verifiedDomainCount: institutionalJourneyVerification.verifiedDomainCount,
+      verifiedCapabilityAreaCount:
+        institutionalJourneyVerification.verifiedCapabilityAreaCount,
+      verifiedWorkflowCount:
+        institutionalJourneyVerification.verifiedWorkflowCount,
+      signatureVerified: institutionalJourneyVerification.signatureVerified,
+    }),
+
     releaseClassification,
 
     independentAcceptanceStatus: independentlyAccepted
@@ -452,11 +631,196 @@ export async function evaluatePhase42Acceptance(
   return Object.freeze(record);
 }
 
+/**
+ * Creates an evaluator bound to an authorized institutional scope.
+ *
+ * Call this only from a trusted application composition root after
+ * authentication and authorization have established the scope.
+ * Evidence input cannot override the bound scope or evaluation clock.
+ */
+export function createPhase42AcceptanceEvaluator({
+  authorizedScope,
+  clock = () => Date.now(),
+  evidenceTrustStore = null,
+  handoffPacketDir = null,
+  handoffVerificationOptions = {},
+} = {}) {
+  if (
+    !authorizedScope ||
+    typeof authorizedScope !== "object" ||
+    Array.isArray(authorizedScope) ||
+    !isNonEmptyString(authorizedScope.tenantId) ||
+    !isNonEmptyString(authorizedScope.institutionId)
+  ) {
+    throw new TypeError("authorized_tenant_and_institution_scope_required");
+  }
+
+  if (typeof clock !== "function") {
+    throw new TypeError("trusted_acceptance_clock_required");
+  }
+
+  const boundScope = Object.freeze({
+    tenantId: authorizedScope.tenantId.trim(),
+    institutionId: authorizedScope.institutionId.trim(),
+  });
+
+  const boundEvidenceTrustStore =
+    snapshotEvidenceTrustStore(evidenceTrustStore);
+
+  if (handoffPacketDir !== null && !isNonEmptyString(handoffPacketDir)) {
+    throw new TypeError("acceptance_handoff_packet_path_invalid");
+  }
+  if (!handoffVerificationOptions || typeof handoffVerificationOptions !== "object" || Array.isArray(handoffVerificationOptions)) {
+    throw new TypeError("acceptance_handoff_verification_context_invalid");
+  }
+  const allowedHandoffOptionKeys = new Set([
+    "trustedAuthority",
+    "consumeChallenge",
+    "oidcVerifier",
+  ]);
+  if (Object.keys(handoffVerificationOptions).some((key) => !allowedHandoffOptionKeys.has(key))) {
+    throw new TypeError("acceptance_handoff_verification_context_invalid");
+  }
+  const trustedHandoffAuthority = handoffVerificationOptions.trustedAuthority ?? null;
+  const boundHandoffAuthority = trustedHandoffAuthority === null
+    ? null
+    : snapshotEvidenceTrustStore(trustedHandoffAuthority);
+  const consumeChallenge = handoffVerificationOptions.consumeChallenge ?? null;
+  const oidcVerifier = handoffVerificationOptions.oidcVerifier ?? null;
+  if (consumeChallenge !== null && typeof consumeChallenge !== "function") {
+    throw new TypeError("acceptance_handoff_replay_store_invalid");
+  }
+  if (oidcVerifier !== null && typeof oidcVerifier !== "function") {
+    throw new TypeError("acceptance_handoff_oidc_verifier_invalid");
+  }
+  if (handoffPacketDir !== null && (!boundHandoffAuthority || !consumeChallenge || !oidcVerifier)) {
+    throw new TypeError("acceptance_handoff_trusted_verification_dependencies_required");
+  }
+  const boundHandoffVerificationOptions = Object.freeze({
+    trustedAuthority: boundHandoffAuthority,
+    consumeChallenge,
+    oidcVerifier,
+  });
+
+  return async function evaluate(input = {}) {
+    const nowMs = clock();
+
+    if (!Number.isFinite(nowMs) || nowMs < 0) {
+      throw new TypeError("acceptance_evaluation_time_invalid");
+    }
+
+    return evaluatePhase42AcceptanceWithContext(input, {
+      ...boundScope,
+      nowMs,
+      evidenceTrustStore: boundEvidenceTrustStore,
+      handoffPacketDir,
+      handoffVerificationOptions: boundHandoffVerificationOptions,
+    });
+  };
+}
+
+export function createPhase42InstitutionalAcceptanceEvaluator({
+  authorizedScope,
+  authorizationRepository,
+  keyRepository,
+  clock = () => Date.now(),
+  handoffPacketDir = null,
+  handoffVerificationOptions = {},
+} = {}) {
+  if (
+    !authorizedScope ||
+    typeof authorizedScope !== "object" ||
+    Array.isArray(authorizedScope) ||
+    !isNonEmptyString(authorizedScope.tenantId) ||
+    !isNonEmptyString(authorizedScope.institutionId)
+  ) {
+    throw new TypeError("authorized_tenant_and_institution_scope_required");
+  }
+
+  if (
+    !authorizationRepository ||
+    typeof authorizationRepository.listAuthorizations !== "function" ||
+    !keyRepository ||
+    typeof keyRepository.getSigningKey !== "function"
+  ) {
+    throw new TypeError("institutional_evidence_trust_repositories_required");
+  }
+
+  if (typeof clock !== "function") {
+    throw new TypeError("trusted_acceptance_clock_required");
+  }
+
+  const boundScope = Object.freeze({
+    tenantId: authorizedScope.tenantId.trim(),
+    institutionId: authorizedScope.institutionId.trim(),
+  });
+
+  if (handoffPacketDir !== null && !isNonEmptyString(handoffPacketDir)) {
+    throw new TypeError("acceptance_handoff_packet_path_invalid");
+  }
+  if (!handoffVerificationOptions || typeof handoffVerificationOptions !== "object" || Array.isArray(handoffVerificationOptions)) {
+    throw new TypeError("acceptance_handoff_verification_context_invalid");
+  }
+  const allowedHandoffOptionKeys = new Set([
+    "trustedAuthority",
+    "consumeChallenge",
+    "oidcVerifier",
+  ]);
+  if (Object.keys(handoffVerificationOptions).some((key) => !allowedHandoffOptionKeys.has(key))) {
+    throw new TypeError("acceptance_handoff_verification_context_invalid");
+  }
+  const trustedHandoffAuthority = handoffVerificationOptions.trustedAuthority ?? null;
+  const boundHandoffAuthority = trustedHandoffAuthority === null
+    ? null
+    : snapshotEvidenceTrustStore(trustedHandoffAuthority);
+  const consumeChallenge = handoffVerificationOptions.consumeChallenge ?? null;
+  const oidcVerifier = handoffVerificationOptions.oidcVerifier ?? null;
+  if (consumeChallenge !== null && typeof consumeChallenge !== "function") {
+    throw new TypeError("acceptance_handoff_replay_store_invalid");
+  }
+  if (oidcVerifier !== null && typeof oidcVerifier !== "function") {
+    throw new TypeError("acceptance_handoff_oidc_verifier_invalid");
+  }
+  if (handoffPacketDir !== null && (!boundHandoffAuthority || !consumeChallenge || !oidcVerifier)) {
+    throw new TypeError("acceptance_handoff_trusted_verification_dependencies_required");
+  }
+  const boundHandoffVerificationOptions = Object.freeze({
+    trustedAuthority: boundHandoffAuthority,
+    consumeChallenge,
+    oidcVerifier,
+  });
+
+  return async function evaluate(input = {}) {
+    const nowMs = clock();
+
+    if (!Number.isFinite(nowMs) || nowMs < 0) {
+      throw new TypeError("acceptance_evaluation_time_invalid");
+    }
+
+    const evidenceTrustStore =
+      await resolvePhase42InstitutionalEvidenceTrustStore({
+        ...boundScope,
+        authorizationRepository,
+        keyRepository,
+        now: () => new Date(nowMs),
+      });
+
+    return evaluatePhase42AcceptanceWithContext(input, {
+      ...boundScope,
+      nowMs,
+      evidenceTrustStore,
+      handoffPacketDir,
+      handoffVerificationOptions: boundHandoffVerificationOptions,
+    });
+  };
+}
+
 // Single guarded CLI entry point.
 if (
   process.argv[1] &&
-  process.argv[1] === fileURLToPath(import.meta.url)
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
 ) {
+  let databaseLifecycle = null;
   try {
     const args = process.argv.slice(2);
     const inputIdx = args.indexOf("--input");
@@ -470,21 +834,41 @@ if (
         ? JSON.parse(
             fs.readFileSync(args[inputIdx + 1], "utf8"),
           )
-        : {
-            tenantId: "pending-tenant",
-            institutionId: "pending-institution",
-          };
+        : {};
 
-    const trustPath = process.env.PHASE42_EVIDENCE_TRUST_STORE;
+    const tenantId = process.env.PHASE42_TENANT_ID;
+    const institutionId = process.env.PHASE42_INSTITUTION_ID;
 
-    const evidenceTrustStore = trustPath
-      ? JSON.parse(fs.readFileSync(trustPath, "utf8"))
-      : null;
+    if (!isNonEmptyString(tenantId) || !isNonEmptyString(institutionId)) {
+      throw new TypeError("authorized_tenant_and_institution_scope_required");
+    }
 
-    const result = await evaluatePhase42Acceptance(
-      payload,
-      { evidenceTrustStore },
-    );
+    databaseLifecycle = createDatabaseLifecycle({
+      env: process.env,
+      migrations: SQLITE_MIGRATIONS,
+    });
+
+    const lifecycleState = await databaseLifecycle.start();
+    if (lifecycleState?.state !== "ready" || lifecycleState.ready !== true) {
+      throw new Error("acceptance_database_lifecycle_not_ready");
+    }
+
+    const database = databaseLifecycle.getDatabase();
+    const keyRepository = createSqliteKeyLifecycleRepository(database);
+    const authorizationRepository =
+      createSqliteInstitutionalEvidenceAuthorizationRepository(database);
+
+    const evaluate = createPhase42InstitutionalAcceptanceEvaluator({
+      authorizedScope: {
+        tenantId,
+        institutionId,
+      },
+      authorizationRepository,
+      keyRepository,
+      clock: () => Date.now(),
+    });
+
+    const result = await evaluate(payload);
 
     console.log(JSON.stringify(result, null, 2));
 
@@ -505,5 +889,13 @@ if (
     );
 
     process.exitCode = 1;
+  } finally {
+    if (databaseLifecycle !== null) {
+      try {
+        await databaseLifecycle.close();
+      } catch {
+        // Preserve evaluation outcome or primary error on cleanup.
+      }
+    }
   }
 }

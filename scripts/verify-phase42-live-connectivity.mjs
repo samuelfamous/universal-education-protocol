@@ -515,6 +515,7 @@ export function createTestKeyPairAndJwt({ issuerUrl, audience, nonce, sub, nowMs
       aud: audience,
       sub,
       nonce,
+      iat: Math.floor(nowMs / 1000),
       exp: Math.floor((nowMs + expiresInSec * 1000) / 1000),
     })
   ).toString("base64url");

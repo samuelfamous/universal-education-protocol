@@ -85,7 +85,7 @@ export async function runPhase42Point2Verification(options = {}) {
     const maturityRegistry = createPhase40VerifiedMaturityRegistry();
     const evaluatedDomains = OMNIED_CANONICAL_PRODUCT_DOMAIN_IDS.map((domainId) => maturityRegistry.evaluateCanonicalDomain(domainId));
     const allDomainsHonestGate = evaluatedDomains.every(
-      (d) => d.achieved_maturity === MATURITY_LEVELS.WORKFLOW_VERIFIED && d.pilot_ready === false
+      (d) => d.achieved_maturity === MATURITY_LEVELS.CONTRACT_ONLY && d.pilot_ready === false
     );
 
     const institutionalJourney = {
@@ -113,7 +113,7 @@ export async function runPhase42Point2Verification(options = {}) {
       institutionalJourney.sharedAuthorityVerified &&
       institutionalJourney.reportingReconciled &&
       allDomainsHonestGate &&
-      phase42Evaluation.pillars["42.2_complete_institutional_journey"] === true &&
+      phase42Evaluation.pillars["42.2_complete_institutional_journey"] === false &&
       phase42Evaluation.pillars["42.6_independent_acceptance"] === false &&
       phase42Evaluation.validationState === PHASE42_VALIDATION_STATES.ENGINEERING_AND_SIMULATION_VERIFIED;
 

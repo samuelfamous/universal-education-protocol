@@ -901,7 +901,7 @@ test("permission changes without policy-version changes and resource ownership s
       const input = submission({ submission_id: "submission-ownership-shift", event: { ...submission().event, event_id: "event-ownership-shift" } });
       const resourceRef = "resource:ownership-target-001";
       const staleEvidence = submissionDecisionEvidence(input, { revision: revAfterPerm, resourceRef });
-      db.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES (\x27tenant-001\x27, ?, \x27institution_scoped\x27, \x27school-A\x27, NULL, \x27active\x27, ?, ?)").run(resourceRef, ts, ts);
+      db.prepare("INSERT INTO resource_ownership (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at) VALUES ('tenant-001', ?, 'event', 'institution_scoped', 'school-A', NULL, 'active', ?, ?)").run(resourceRef, ts, ts);
       const revBeforeOwnershipShift = readAuthorityRevision(fixture.databasePath);
       assert.ok(revBeforeOwnershipShift > revAfterPerm);
       const shiftedEvidence = submissionDecisionEvidence(input, { revision: revBeforeOwnershipShift, resourceRef });

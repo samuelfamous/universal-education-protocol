@@ -38,7 +38,7 @@ test("Phase 40 Wave 4: Reconciles all 15 canonical domains against implementatio
     const mappedRuntime = catalog.listRuntimeDomainsForCanonical(canonicalId);
     assert.ok(mappedRuntime.length >= 1, `Canonical domain ${canonicalId} must map to at least one runtime module`);
     const domainEval = maturity.evaluateCanonicalDomain(canonicalId);
-    assert.equal(domainEval.achieved_maturity, "WORKFLOW_VERIFIED");
+    assert.equal(domainEval.achieved_maturity, "CONTRACT_ONLY");
     assert.equal(domainEval.pilot_ready, false);
   }
 

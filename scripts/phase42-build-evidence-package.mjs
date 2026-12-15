@@ -46,6 +46,8 @@ if (existsSync(runbookSource)) {
 }
 
 const cleanInstallTemplate = {
+  evidenceClassification: "TEMPLATE_ONLY_NOT_EXECUTED_EVIDENCE",
+  acceptanceEligible: false,
   schemaVersion: "phase42-evidence-v1",
   institutionId,
   tenantId,
@@ -59,6 +61,8 @@ const cleanInstallTemplate = {
 };
 
 const liveIntegrationTemplate = {
+  evidenceClassification: "TEMPLATE_ONLY_NOT_EXECUTED_EVIDENCE",
+  acceptanceEligible: false,
   schemaVersion: "phase42-evidence-v1",
   institutionId,
   tenantId,
@@ -71,6 +75,8 @@ const liveIntegrationTemplate = {
 };
 
 const deviceHardwareTemplate = {
+  evidenceClassification: "TEMPLATE_ONLY_NOT_EXECUTED_EVIDENCE",
+  acceptanceEligible: false,
   schemaVersion: "phase42-evidence-v1",
   institutionId,
   tenantId,
@@ -91,6 +97,8 @@ const deviceHardwareTemplate = {
 };
 
 const institutionalJourneyTemplate = {
+  evidenceClassification: "TEMPLATE_ONLY_NOT_EXECUTED_EVIDENCE",
+  acceptanceEligible: false,
   schemaVersion: "phase42-evidence-v1",
   institutionId,
   tenantId,
@@ -106,6 +114,8 @@ const institutionalJourneyTemplate = {
 };
 
 const resilienceAndSignoffTemplate = {
+  evidenceClassification: "TEMPLATE_ONLY_NOT_EXECUTED_EVIDENCE",
+  acceptanceEligible: false,
   schemaVersion: "phase42-evidence-v1",
   institutionId,
   tenantId,
@@ -151,6 +161,8 @@ if (existsSync(runbookSource)) {
 }
 
 const manifest = {
+  packageClassification: "GENERATED_TEMPLATES_NOT_VERIFIED_EVIDENCE",
+  acceptanceEligible: false,
   packageId: `phase42-evidence-${stamp}`,
   createdAt: new Date().toISOString(),
   gitCommit: headCommit,
@@ -165,7 +177,9 @@ const manifest = {
 writeFileSync(join(outDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
 
 console.log(JSON.stringify({
-  status: "PASS",
+  status: "GENERATED_NOT_VERIFIED",
+  packageClassification: "GENERATED_TEMPLATES_NOT_VERIFIED_EVIDENCE",
+  acceptanceEligible: false,
   packageDir: outDir,
   manifest,
 }, null, 2));

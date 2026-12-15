@@ -33,7 +33,7 @@ test("Phase 20.1: createAssuredSqliteBackup writes verified manifest with SHA-25
     assert.equal(manifest.status, "verified");
     assert.equal(manifest.recoverable, true);
     assert.equal(manifest.applicationVersion, "0.1.0");
-    assert.equal(manifest.schemaVersion, 17);
+    assert.equal(manifest.schemaVersion, 21);
     assert.equal(manifest.integrityCheck, "ok");
     assert.equal(manifest.foreignKeyCheck, "ok");
     assert.match(manifest.sha256Checksum, /^[0-9a-f]{64}$/);

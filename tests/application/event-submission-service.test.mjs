@@ -150,6 +150,7 @@ function makeService(overrides = {}) {
     resolveResource: async () => ({
       verified: true,
       resource_ref: "resource-001",
+          resource_type: "event",
       tenant_id: "tenant-001",
       record_scope: "institution_scoped",
       record_owner_institution_id: "institution-002"
@@ -183,6 +184,7 @@ function makeService(overrides = {}) {
     })),
     resolveSubmissionContext: overrides.resolveSubmissionContext ?? (async () => ({
       resource_ref: "resource-001",
+          resource_type: "event",
       tenant_context: "tenant-001",
       institution_context: "institution-001",
       purpose: "instruction",
@@ -337,9 +339,9 @@ test("concurrent submissions resolve each verified identity to its own SQLite ac
         ('membership-second', 'tenant-001', 'institution-001', 'actor-second', 'active', '${timestamp}', '${timestamp}');
 
       INSERT INTO resource_ownership
-        (tenant_id, resource_ref, record_scope, record_owner_institution_id, status, created_at, updated_at)
+        (tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, status, created_at, updated_at)
       VALUES
-        ('tenant-001', 'resource-001', 'institution_scoped', 'institution-002', 'active', '${timestamp}', '${timestamp}');
+        ('tenant-001', 'resource-001', 'event', 'institution_scoped', 'institution-002', 'active', '${timestamp}', '${timestamp}');
     `);
 
     const identityRepository = createSqliteIdentityAuthorityRepository(

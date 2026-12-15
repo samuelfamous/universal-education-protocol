@@ -175,7 +175,7 @@ test("Phase 37.1 & 37.2: end-to-end offline capture -> authenticated HTTP batch 
     captured_at: "2026-12-13T14:00:00Z",
     authority_revision: 12,
     authority_expires_at: "2026-12-14T14:00:00Z"
-  });
+  }, { nowMs: Date.parse("2026-12-13T12:00:00Z") });
   assert.equal(captured.authoritative_acceptance, false);
 
   const syncBatch = await runtime.orchestrateCrossDomainSync({
@@ -217,7 +217,7 @@ test("Phase 37.1 & 37.2: end-to-end offline capture -> authenticated HTTP batch 
     captured_at: "2026-12-13T14:07:00Z",
     authority_revision: 12,
     authority_expires_at: "2026-12-14T14:00:00Z"
-  });
+  }, { nowMs: Date.parse("2026-12-13T12:00:00Z") });
   currentToken = "revoked-device-token";
   const deniedOutcome = await runtime.orchestrateCrossDomainSync({
     localScope: scope,

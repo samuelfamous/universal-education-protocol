@@ -141,8 +141,8 @@ function seedEndToEndAuthority(db) {
 
   db.prepare(`
     INSERT INTO resource_ownership (
-      tenant_id, resource_ref, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at
-    ) VALUES (?, ?, 'institution_scoped', ?, NULL, 'active', ?, ?)
+      tenant_id, resource_ref, resource_type, record_scope, record_owner_institution_id, platform_system_scope, status, created_at, updated_at
+    ) VALUES (?, ?, 'event', 'institution_scoped', ?, NULL, 'active', ?, ?)
   `).run("tenant-e2e-001", "resource-001", "inst-e2e-001", ts, ts);
 
   db.prepare(`

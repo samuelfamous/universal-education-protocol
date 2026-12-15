@@ -117,6 +117,7 @@ function createTestHarness() {
         },
         resolveResource: async () => ({
           verified: true,
+          resource_type: "records_exchange",
           resource_ref: resourceRef,
           tenant_id: tenantId,
           record_scope: "institution_scoped",

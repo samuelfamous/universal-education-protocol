@@ -182,3 +182,46 @@ test("rejects missing artifact contents", () => {
 
   assert.equal(result.valid, false);
 });
+
+
+test("rejects unknown, duplicate, empty, and malformed stage selections", () => {
+  for (const stages of [
+    [],
+    ["DEPLOYMENT", "DEPLOYMENT"],
+    ["DEPLOYMENT", "UNKNOWN_STAGE"],
+    "DEPLOYMENT",
+  ]) {
+    const result = verifyPhase42StageArtifactBundles({
+      tenantId,
+      institutionId,
+      expectedRunIds,
+      stageArtifactBundles: createBundles(),
+      stages,
+    });
+    assert.equal(result.valid, false);
+    assert.ok(result.reasons.includes("stage_artifact_stages_invalid"));
+  }
+});
+
+
+test("rejects unknown bundle and expected-run identifiers", () => {
+  const bundles = createBundles();
+  bundles.unrecognized = bundles.engineering;
+  const unknownBundle = verifyPhase42StageArtifactBundles({
+    tenantId,
+    institutionId,
+    expectedRunIds,
+    stageArtifactBundles: bundles,
+  });
+  assert.equal(unknownBundle.valid, false);
+  assert.ok(unknownBundle.reasons.includes("stage_artifact_bundle_keys_invalid"));
+
+  const unknownRun = verifyPhase42StageArtifactBundles({
+    tenantId,
+    institutionId,
+    expectedRunIds: { ...expectedRunIds, unrecognized: "run-unknown" },
+    stageArtifactBundles: createBundles(),
+  });
+  assert.equal(unknownRun.valid, false);
+  assert.ok(unknownRun.reasons.includes("stage_artifact_expected_run_id_keys_invalid"));
+});

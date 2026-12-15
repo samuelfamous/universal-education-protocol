@@ -72,22 +72,18 @@ async function buildTestEnvironment(dbPath = ":memory:", { permitUep = true } = 
 }
 
 test("Phase 39.1 & 39.6: implementation maturity registry distinguishes contract-only domains from verified slices and never claims pilot readiness without institutional signoff", () => {
-  const registry = createImplementationMaturityRegistry({
-    identity_and_access: [
-      "domain_owned_sqlite_persistence",
-      "versioned_api_contract",
-      "shared_services_wired",
-      "offline_sync_and_low_data_verified",
-      "domain_acceptance_tests_passing",
-    ],
-    institution_governance: [
-      "domain_owned_sqlite_persistence",
-      "versioned_api_contract",
-      "shared_services_wired",
-      "offline_sync_and_low_data_verified",
-      "domain_acceptance_tests_passing",
-    ],
-  });
+  const registry = createImplementationMaturityRegistry();
+
+  const verifiedWorkflowEvidence = [
+    "domain_owned_sqlite_persistence",
+    "versioned_api_contract",
+    "shared_services_wired",
+    "offline_sync_and_low_data_verified",
+    "domain_acceptance_tests_passing",
+  ];
+
+  registry.recordEvidence("identity_and_access", verifiedWorkflowEvidence);
+  registry.recordEvidence("institution_governance", verifiedWorkflowEvidence);
 
   const initialReport = registry.generateHonestReadinessReport();
   assert.equal(initialReport.summary.total_canonical_domains, 15);
