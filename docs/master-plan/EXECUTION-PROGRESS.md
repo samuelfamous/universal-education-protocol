@@ -83,7 +83,28 @@ Acceptance criteria:
 
 Out of scope, recorded for later Stage 5 items: workflow orchestration (5.2), communication rules and safeguarding restrictions (5.3), document versioning, classification, licensing and retention (5.4), and reporting aggregation (5.6).
 
-Status: see the commit on the branch.
+Status: closed. Committed and verified on a clean checkout; release gate PASS.
+
+## Item 6: Cross-domain workflow orchestration safety (Stage 5.2, Principles 2.6)
+
+Branch: `feat/workflow-orchestration-safety`, based on `feat/shared-capability-boundaries`
+
+Acceptance criteria:
+1. No false completion. A step whose effect is unknown (timeout, transport failure, handler failure) ends the run as `REQUIRES_RECONCILIATION`, with `authoritative_acceptance: false`, the uncertain step identified and the completed steps listed.
+2. No blind retries. An uncertain step is never retried or automatically compensated; humans reconcile it.
+3. Only a rejection known to occur before the handler runs counts as "no effect": authorization denial, authority-boundary violation, unknown domain or capability, a handler that isn't registered, or a domain that isn't running. A handler can also mark one explicitly with `definite_no_effect`. Completed steps are compensated only in those cases.
+4. Timeouts are never invented. A step has a timeout only when its definition declares a positive integer `timeout_ms`.
+5. Cancellation, through an `AbortSignal`, stops before the next step, compensates completed work, and ends as `CANCELLED`, or `COMPENSATION_FAILED` if compensation fails.
+6. A failure while building a compensation payload is recorded in the run, never lost.
+7. Regression tests pass, existing tests pass, and the release gate passes.
+
+Out of scope, recorded for later: human approval steps, escalation, durable run state and recovery across restarts, and tenant-scoped run history.
+
+Status: closed. Release gate PASS.
+
+## Governance decision recorded
+
+- 15 December 2026: Samuel selected **OM-D01 to OM-D13** as the official domain catalogue. The 15 canonical product domains are to be treated as accountability units mapped onto it. The ownership questions (safeguarding within OM-D10, the D02/D03 and D08/D09 pairs, and Security and Trust as cross-cutting) remain open for governance.
 
 ## Open governance decisions (not decided here)
 
