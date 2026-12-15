@@ -132,10 +132,45 @@ export function createUniversalExperienceOrchestrator({
     );
   }
 
+  function denyDecision(reason) {
+    return Object.freeze({ permitted: false, decision: "DENY", reason });
+  }
+
+  // Workspace authorization fails closed: an authorization error, an unavailable
+  // service, a malformed decision, or a permit that is not bound to the requested
+  // tenant and institution never exposes protected navigation or operations.
+  function classifyAuthorizationError(err) {
+    const message = String(err?.message || "");
+    if (message.includes("UEP_AUTHORIZATION_DENIED")) return message;
+    if (message.includes("IDENTITY_VERIFICATION_FAILED") || message.includes("UNVERIFIED_ACTOR_CONTEXT")) {
+      return "INSTITUTIONAL_CONTEXT_UNRESOLVED";
+    }
+    return "AUTHORIZATION_SERVICE_UNAVAILABLE";
+  }
+
+  function normalizeBoundDecision(decision, context) {
+    if (!decision || typeof decision !== "object" || decision.permitted !== true || decision.decision === "DENY") {
+      return denyDecision(decision?.reason ?? "UEP_DENIED");
+    }
+    const actor = decision.actor;
+    if (
+      !actor ||
+      actor.tenant_id !== context.tenant_id ||
+      actor.institution_id !== context.institution_id
+    ) {
+      return denyDecision("INSTITUTIONAL_CONTEXT_UNRESOLVED");
+    }
+    return decision;
+  }
+
   async function evaluateUepPermission({ context, domainId, action, resourceRef }) {
+    if (context?.authenticated === false) {
+      return denyDecision("UNAUTHENTICATED");
+    }
     if (typeof sharedServices?.authorization?.authorizeOperation === "function") {
+      let decision;
       try {
-        return await sharedServices.authorization.authorizeOperation({
+        decision = await sharedServices.authorization.authorizeOperation({
           requesting_domain_id: domainId,
           action,
           resource_ref: resourceRef,
@@ -149,21 +184,25 @@ export function createUniversalExperienceOrchestrator({
           execution_mode: "ONLINE",
         });
       } catch (err) {
-        if (String(err?.message || "").includes("UEP_AUTHORIZATION_DENIED")) {
-          return { permitted: false, decision: "DENY", reason: err.message };
-        }
-        throw err;
+        return denyDecision(classifyAuthorizationError(err));
       }
+      return normalizeBoundDecision(decision, context);
     }
     if (typeof sharedServices?.authorizeDomainAction === "function") {
-      return sharedServices.authorizeDomainAction({
-        domain_id: domainId,
-        action,
-        resource_ref: resourceRef,
-        context,
-      });
+      let decision;
+      try {
+        decision = await sharedServices.authorizeDomainAction({
+          domain_id: domainId,
+          action,
+          resource_ref: resourceRef,
+          context,
+        });
+      } catch (err) {
+        return denyDecision(classifyAuthorizationError(err));
+      }
+      return normalizeBoundDecision(decision, context);
     }
-    return { permitted: true, decision: "PERMIT_DELEGATED_TO_SLICE" };
+    return denyDecision("AUTHORIZATION_SERVICE_UNAVAILABLE");
   }
 
   return Object.freeze({
@@ -210,6 +249,11 @@ export function createUniversalExperienceOrchestrator({
         actor_ref: context.actor_ref,
         navigation: Object.freeze(authorizedNav),
         filtered_out_navigation: Object.freeze(deniedNav),
+        authorization_status: deniedNav.some((d) => d.reason === "AUTHORIZATION_SERVICE_UNAVAILABLE")
+          ? "AUTHORIZATION_SERVICE_UNAVAILABLE"
+          : deniedNav.some((d) => d.reason === "INSTITUTIONAL_CONTEXT_UNRESOLVED")
+            ? "INSTITUTIONAL_CONTEXT_UNRESOLVED"
+            : "EVALUATED",
         offline_status: Object.freeze({
           mode: isOffline ? "OFFLINE" : "ONLINE",
           is_offline: isOffline,
@@ -220,6 +264,37 @@ export function createUniversalExperienceOrchestrator({
         }),
         accessibility: foundation,
         second_authorization_system: false,
+      });
+    },
+
+    // Direct navigation (deep link, bookmarked route, typed URL) must be
+    // re-authorized server-side; it never relies on the rendered menu.
+    async authorizeNavigationTarget({ context, persona, navId }) {
+      assertNonEmptyString(context?.tenant_id, "context.tenant_id");
+      assertNonEmptyString(context?.institution_id, "context.institution_id");
+      assertNonEmptyString(context?.actor_ref, "context.actor_ref");
+      const normalizedPersona = String(persona ?? "").trim().toUpperCase();
+      const candidateNav = PERSONA_NAVIGATION_CATALOG[normalizedPersona];
+      const item = candidateNav?.find((n) => n.nav_id === navId);
+      if (!item) {
+        return Object.freeze({ permitted: false, decision: "DENY", nav_id: navId ?? null, reason: "NAVIGATION_TARGET_NOT_IN_PERSONA_SCOPE" });
+      }
+      const decision = await evaluateUepPermission({
+        context,
+        domainId: item.domain_id,
+        action: item.action,
+        resourceRef: `nav:${item.nav_id}`,
+      });
+      if (decision.permitted !== true) {
+        return Object.freeze({ permitted: false, decision: "DENY", nav_id: item.nav_id, reason: decision.reason ?? "UEP_DENIED" });
+      }
+      return Object.freeze({
+        permitted: true,
+        decision: "PERMIT",
+        nav_id: item.nav_id,
+        domain_id: item.domain_id,
+        action: item.action,
+        evidence_ref: decision.evidence_ref ?? null,
       });
     },
 
