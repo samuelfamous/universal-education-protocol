@@ -17,6 +17,20 @@
 // - Every export and import is logged as a disclosure.
 // The bundle format is OmniEd's own (format "omnied.portable-export",
 // version 1). No regulatory export format is claimed.
+//
+// Reference behaviour for UEP-ADR-016, which is PROPOSED and not approved; no
+// conformance is claimed. Following its verification scenarios:
+// - records carry record_owner_institution_id and each domain's contract
+//   version (scenario 1);
+// - an import whose bundle fails verification is quarantined, not accepted
+//   (scenario 2);
+// - a source may leave records out under a rule, and the bundle then declares
+//   the class, count, rule and basis without any of the content (scenario 3);
+// - the same record and version imported twice with the same content is
+//   accepted once; with different content it is an integrity conflict and is
+//   not written (scenario 4);
+// - imported records are marked as imported and not authoritative, so they do
+//   not become institutional truth just because they were imported (5.10).
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { isAutomatedActor } from "../authorization/human-authority.mjs";
@@ -25,6 +39,8 @@ export const PORTABLE_EXPORT_FORMAT = "omnied.portable-export";
 export const PORTABLE_EXPORT_FORMAT_VERSION = 1;
 export const EXPORT_SCOPE_KIND = Object.freeze({ INSTITUTION: "INSTITUTION", SUBJECT: "SUBJECT" });
 const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
+// A declared exclusion says what was left out and why, never what it contained.
+const EXCLUSION_KEYS = Object.freeze(["basis", "count", "domain_id", "record_class", "rule_ref"]);
 
 function requireText(value, field) {
   if (typeof value !== "string" || value.trim().length === 0) throw new Error(`INVALID_FIELD: ${field} must be a non-empty string.`);
@@ -70,7 +86,9 @@ export function verifyPortableExport(bundle) {
   for (const r of records) {
     const key = `${r.domain_id}/${r.record_ref}`;
     if (r.record_digest !== recordDigest(r)) problems.push(`RECORD_DIGEST_MISMATCH:${key}`);
-    if (typeof r.owner_institution_id !== "string" || r.owner_institution_id.length === 0) problems.push(`OWNER_MISSING:${key}`);
+    if (typeof r.record_owner_institution_id !== "string" || r.record_owner_institution_id.length === 0) problems.push(`OWNER_MISSING:${key}`);
+    if (typeof r.data_category !== "string" || r.data_category.length === 0) problems.push(`DATA_CATEGORY_MISSING:${key}`);
+    else if (Array.isArray(bundle.data_categories) && !bundle.data_categories.includes(r.data_category)) problems.push(`DATA_CATEGORY_OUT_OF_SCOPE:${key}`);
     for (const rel of r.relationships ?? []) {
       if (!rel.external && !refs.has(`${rel.target_domain_id ?? r.domain_id}/${rel.target_ref}`)) problems.push(`RELATIONSHIP_DANGLING:${key}->${rel.target_ref}`);
     }
@@ -88,6 +106,13 @@ export function verifyPortableExport(bundle) {
   const expectedCounts = {};
   for (const r of records) expectedCounts[r.domain_id] = (expectedCounts[r.domain_id] ?? 0) + 1;
   if (canonical(manifest.record_counts ?? null) !== canonical(expectedCounts)) problems.push("MANIFEST_COUNT_MISMATCH");
+  const versions = manifest.contract_versions && typeof manifest.contract_versions === "object" ? manifest.contract_versions : {};
+  for (const d of Array.isArray(bundle.domains) ? bundle.domains : []) {
+    if (typeof versions[d] !== "string" || versions[d].length === 0) problems.push(`CONTRACT_VERSION_MISSING:${d}`);
+  }
+  if (!manifest.issuer || typeof manifest.issuer.institution_id !== "string" || typeof manifest.issuer.actor_ref !== "string") problems.push("MANIFEST_ISSUER_MISSING");
+  const exclusions = manifest.declared_exclusions;
+  if (!Array.isArray(exclusions) || !exclusions.every((x) => x && typeof x === "object" && canonical(Object.keys(x).sort()) === canonical(EXCLUSION_KEYS))) problems.push("EXCLUSIONS_MALFORMED");
   const { bundle_digest: claimed, ...body } = bundle;
   if (claimed !== digestOf(body)) problems.push("BUNDLE_DIGEST_MISMATCH");
   return Object.freeze({ valid: problems.length === 0, problems: Object.freeze(problems) });
@@ -98,7 +123,7 @@ function initSchema(db) {
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS dp_exports (
       tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL, export_id TEXT NOT NULL,
-      scope_kind TEXT NOT NULL, subject_ref TEXT, domains_json TEXT NOT NULL, purpose TEXT NOT NULL, recipient_ref TEXT NOT NULL,
+      scope_kind TEXT NOT NULL, subject_ref TEXT, domains_json TEXT NOT NULL, data_categories_json TEXT NOT NULL, purpose TEXT NOT NULL, recipient_ref TEXT NOT NULL,
       status TEXT NOT NULL, requested_by TEXT NOT NULL, requested_at TEXT NOT NULL,
       decided_by TEXT, decided_at TEXT, decision_note TEXT, bundle_digest TEXT, produced_at TEXT,
       PRIMARY KEY (tenant_id, institution_id, export_id)
@@ -110,6 +135,25 @@ function initSchema(db) {
       PRIMARY KEY (tenant_id, institution_id, import_id)
     );
     CREATE UNIQUE INDEX IF NOT EXISTS ux_dp_imports_bundle ON dp_imports (tenant_id, institution_id, bundle_digest);
+    CREATE TABLE IF NOT EXISTS dp_quarantine (
+      tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL, import_id TEXT NOT NULL,
+      bundle_digest TEXT NOT NULL, problems_json TEXT NOT NULL, quarantined_by TEXT NOT NULL, quarantined_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, import_id)
+    );
+    CREATE TABLE IF NOT EXISTS dp_imported_records (
+      tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL, source_institution_id TEXT NOT NULL,
+      domain_id TEXT NOT NULL, record_ref TEXT NOT NULL, version TEXT NOT NULL, record_digest TEXT NOT NULL,
+      import_id TEXT NOT NULL, target_ref TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, source_institution_id, domain_id, record_ref, version)
+    );
+    CREATE TRIGGER IF NOT EXISTS trg_dp_quarantine_immutable BEFORE UPDATE ON dp_quarantine
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: quarantine records are immutable.'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_dp_quarantine_no_delete BEFORE DELETE ON dp_quarantine
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: quarantine records cannot be deleted.'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_dp_imported_records_immutable BEFORE UPDATE ON dp_imported_records
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: imported record entries are immutable.'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_dp_imported_records_no_delete BEFORE DELETE ON dp_imported_records
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: imported record entries cannot be deleted.'); END;
     CREATE TABLE IF NOT EXISTS dp_disclosures (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL,
       ref TEXT NOT NULL, event_type TEXT NOT NULL, actor_ref TEXT NOT NULL, detail_json TEXT NOT NULL, at TEXT NOT NULL
@@ -170,11 +214,11 @@ export function createDataPortabilityService({
   function loadExport(context, exportId) {
     const row = db.prepare("SELECT * FROM dp_exports WHERE tenant_id = ? AND institution_id = ? AND export_id = ?").get(...scope(context), requireText(exportId, "exportId"));
     if (!row) throw new Error(`EXPORT_NOT_FOUND: ${exportId}`);
-    return { ...row, domains: JSON.parse(row.domains_json) };
+    return { ...row, domains: JSON.parse(row.domains_json), data_categories: JSON.parse(row.data_categories_json) };
   }
 
   return Object.freeze({
-    async requestExport({ context, exportId, scopeKind, subjectRef = null, domains, purpose, recipientRef }) {
+    async requestExport({ context, exportId, scopeKind, subjectRef = null, domains, dataCategories, purpose, recipientRef }) {
       const [tenantId, institutionId] = scope(context);
       requireHuman(context, "export.request");
       const id = requireText(exportId, "exportId");
@@ -183,13 +227,15 @@ export function createDataPortabilityService({
       else if (subjectRef !== null) throw new Error("INVALID_FIELD: an institution export has no subjectRef.");
       if (!Array.isArray(domains) || domains.length === 0) throw new Error("INVALID_FIELD: domains must name at least one domain; there is no export-everything option.");
       const list = [...new Set(domains.map((d) => requireText(d, "domains[]")))].sort();
+      if (!Array.isArray(dataCategories) || dataCategories.length === 0) throw new Error("INVALID_FIELD: dataCategories must name the data categories the export covers.");
+      const categories = [...new Set(dataCategories.map((c) => requireText(c, "dataCategories[]")))].sort();
       const why = requireText(purpose, "purpose");
       const to = requireText(recipientRef, "recipientRef");
       await authorize(context, "export.request", `export:${id}`);
       if (db.prepare("SELECT 1 FROM dp_exports WHERE tenant_id = ? AND institution_id = ? AND export_id = ?").get(tenantId, institutionId, id)) throw new Error(`EXPORT_EXISTS: ${id}`);
-      db.prepare("INSERT INTO dp_exports (tenant_id, institution_id, export_id, scope_kind, subject_ref, domains_json, purpose, recipient_ref, status, requested_by, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'REQUESTED', ?, ?)")
-        .run(tenantId, institutionId, id, scopeKind, subjectRef, JSON.stringify(list), why, to, context.actor_ref, iso());
-      disclose(context, id, "EXPORT_REQUESTED", { scope_kind: scopeKind, subject_ref: subjectRef, domains: list, purpose: why, recipient_ref: to });
+      db.prepare("INSERT INTO dp_exports (tenant_id, institution_id, export_id, scope_kind, subject_ref, domains_json, data_categories_json, purpose, recipient_ref, status, requested_by, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'REQUESTED', ?, ?)")
+        .run(tenantId, institutionId, id, scopeKind, subjectRef, JSON.stringify(list), JSON.stringify(categories), why, to, context.actor_ref, iso());
+      disclose(context, id, "EXPORT_REQUESTED", { scope_kind: scopeKind, subject_ref: subjectRef, domains: list, data_categories: categories, purpose: why, recipient_ref: to });
       return Object.freeze({ export_id: id, status: "REQUESTED" });
     },
 
@@ -218,15 +264,27 @@ export function createDataPortabilityService({
       for (const d of e.domains) if (typeof exportSources[d] !== "function") throw new Error(`EXPORT_SOURCE_UNAVAILABLE: ${d}`);
       await authorize(context, "export.produce", `export:${exportId}`);
       const records = [];
+      const contractVersions = {};
+      const declaredExclusions = [];
       for (const d of e.domains) {
-        const res = await exportSources[d]({ context, scope_kind: e.scope_kind, subject_ref: e.subject_ref });
+        const res = await exportSources[d]({ context, scope_kind: e.scope_kind, subject_ref: e.subject_ref, data_categories: e.data_categories });
         if (res?.complete !== true) throw new Error(`EXPORT_INCOMPLETE: ${d} could not confirm its result is complete.`);
         if (!Array.isArray(res.records)) throw new Error(`EXPORT_INCOMPLETE: ${d} returned no record list.`);
+        contractVersions[d] = requireText(res.contract_version, `${d} contract_version`);
+        for (const x of res.exclusions ?? []) {
+          if (!Number.isInteger(x?.count) || x.count <= 0) throw new Error(`EXPORT_EXCLUSION_INVALID: ${d} exclusions need a positive count.`);
+          declaredExclusions.push({
+            domain_id: d, record_class: requireText(x.record_class, "exclusion record_class"), count: x.count,
+            rule_ref: requireText(x.rule_ref, "exclusion rule_ref"), basis: requireText(x.basis, "exclusion basis"),
+          });
+        }
         for (const r of res.records) {
           const recordRef = requireText(r?.record_ref, `${d} record_ref`);
-          const owner = requireText(r.owner_institution_id, `${d}/${recordRef} owner_institution_id`);
+          const owner = requireText(r.record_owner_institution_id, `${d}/${recordRef} record_owner_institution_id`);
           if (owner !== institutionId) throw new Error(`EXPORT_RECORD_OUT_OF_SCOPE: ${d}/${recordRef} is owned by ${owner}.`);
           if (e.scope_kind === "SUBJECT" && r.subject_ref !== e.subject_ref) throw new Error(`EXPORT_RECORD_OUT_OF_SCOPE: ${d}/${recordRef} is not about ${e.subject_ref}.`);
+          const category = requireText(r.data_category, `${d}/${recordRef} data_category`);
+          if (!e.data_categories.includes(category)) throw new Error(`EXPORT_RECORD_OUT_OF_SCOPE: ${d}/${recordRef} is ${category}, which this export does not cover.`);
           if (r.version === undefined || r.version === null || r.version === "") throw new Error(`EXPORT_VERSION_MISSING: ${d}/${recordRef}`);
           if (!r.provenance || typeof r.provenance !== "object") throw new Error(`EXPORT_PROVENANCE_MISSING: ${d}/${recordRef}`);
           const attachments = [];
@@ -239,7 +297,7 @@ export function createDataPortabilityService({
             attachments.push({ attachment_ref: ref, media_type: requireText(a.media_type, "media_type"), sha256: a.sha256, size_bytes: buf.length, content_base64: buf.toString("base64") });
           }
           const rec = {
-            domain_id: d, record_ref: recordRef, record_class: requireText(r.record_class, "record_class"), owner_institution_id: owner,
+            domain_id: d, record_ref: recordRef, record_class: requireText(r.record_class, "record_class"), data_category: category, record_owner_institution_id: owner,
             subject_ref: r.subject_ref ?? null, version: r.version, data: r.data ?? {}, provenance: r.provenance,
             relationships: (r.relationships ?? []).map((rel) => ({ type: requireText(rel?.type, "relationship type"), target_domain_id: rel.target_domain_id ?? d, target_ref: requireText(rel.target_ref, "relationship target_ref"), external: rel.external === true })),
             attachments,
@@ -254,8 +312,18 @@ export function createDataPortabilityService({
       const body = {
         format: PORTABLE_EXPORT_FORMAT, format_version: PORTABLE_EXPORT_FORMAT_VERSION,
         export_id: exportId, tenant_id: tenantId, source_institution_id: institutionId,
-        scope: { kind: e.scope_kind, subject_ref: e.subject_ref }, domains: e.domains, produced_at: iso(),
-        records, manifest: { record_counts: counts, record_digests: records.map((r) => ({ key: `${r.domain_id}/${r.record_ref}`, digest: r.record_digest })) },
+        scope: { kind: e.scope_kind, subject_ref: e.subject_ref }, domains: e.domains, data_categories: e.data_categories, produced_at: iso(),
+        records,
+        manifest: {
+          issuer: { institution_id: institutionId, actor_ref: context.actor_ref, approved_by: e.decided_by },
+          purpose: e.purpose, recipient_ref: e.recipient_ref,
+          contract_versions: contractVersions,
+          record_counts: counts,
+          record_digests: records.map((r) => ({ key: `${r.domain_id}/${r.record_ref}`, digest: r.record_digest })),
+          completeness: declaredExclusions.length > 0 ? "COMPLETE_EXCEPT_DECLARED_EXCLUSIONS" : "COMPLETE",
+          declared_exclusions: declaredExclusions,
+          note: "This manifest describes the bundle. It is not proof that any recipient is authorized to hold it.",
+        },
       };
       const bundle = { ...body, bundle_digest: digestOf(body) };
       const check = verifyPortableExport(bundle);
@@ -263,7 +331,7 @@ export function createDataPortabilityService({
       const res = db.prepare("UPDATE dp_exports SET status = 'PRODUCED', bundle_digest = ?, produced_at = ? WHERE tenant_id = ? AND institution_id = ? AND export_id = ? AND status = 'APPROVED'")
         .run(bundle.bundle_digest, body.produced_at, tenantId, institutionId, exportId);
       if (res.changes !== 1) throw new Error(`EXPORT_NOT_APPROVED: ${exportId}`);
-      disclose(context, exportId, "EXPORT_PRODUCED", { bundle_digest: bundle.bundle_digest, record_counts: counts, recipient_ref: e.recipient_ref });
+      disclose(context, exportId, "EXPORT_PRODUCED", { bundle_digest: bundle.bundle_digest, record_counts: counts, declared_exclusions: declaredExclusions.length, recipient_ref: e.recipient_ref });
       return bundle;
     },
 
@@ -277,33 +345,70 @@ export function createDataPortabilityService({
       return Object.freeze({ valid: problems.length === 0, problems: Object.freeze(problems) });
     },
 
-    // Imports a verified bundle once. Records keep their owner, version and
-    // provenance; the receiving institution is recorded alongside.
+    // Imports a bundle once. A bundle that fails validation is quarantined:
+    // recorded with its problems, and nothing from it is written. Records keep
+    // their owner, version and provenance; each one is imported once per
+    // source, version and content, and arrives marked as imported, not
+    // authoritative.
     async importBundle({ context, importId, bundle }) {
       const [tenantId, institutionId] = scope(context);
       requireHuman(context, "import.run");
       const id = requireText(importId, "importId");
-      const check = await this.validateImport({ context, bundle });
-      if (!check.valid) throw new Error(`IMPORT_VALIDATION_FAILED: ${check.problems.join(", ")}`);
       await authorize(context, "import.run", `import:${id}`);
-      if (db.prepare("SELECT 1 FROM dp_imports WHERE tenant_id = ? AND institution_id = ? AND import_id = ?").get(tenantId, institutionId, id)) throw new Error(`IMPORT_ID_EXISTS: ${id}`);
+      if (db.prepare("SELECT 1 FROM dp_imports WHERE tenant_id = ? AND institution_id = ? AND import_id = ?").get(tenantId, institutionId, id)
+        || db.prepare("SELECT 1 FROM dp_quarantine WHERE tenant_id = ? AND institution_id = ? AND import_id = ?").get(tenantId, institutionId, id)) {
+        throw new Error(`IMPORT_ID_EXISTS: ${id}`);
+      }
+      const check = await this.validateImport({ context, bundle });
+      if (!check.valid) {
+        const receivedDigest = digestOf(bundle ?? null);
+        db.prepare("INSERT INTO dp_quarantine (tenant_id, institution_id, import_id, bundle_digest, problems_json, quarantined_by, quarantined_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run(tenantId, institutionId, id, receivedDigest, JSON.stringify(check.problems), context.actor_ref, iso());
+        disclose(context, id, "IMPORT_QUARANTINED", { received_digest: receivedDigest, problems: check.problems });
+        return Object.freeze({ import_id: id, status: "QUARANTINED", problems: check.problems, results: Object.freeze([]) });
+      }
       const done = db.prepare("SELECT import_id FROM dp_imports WHERE tenant_id = ? AND institution_id = ? AND bundle_digest = ?").get(tenantId, institutionId, bundle.bundle_digest);
       if (done) throw new Error(`IMPORT_ALREADY_DONE: import ${done.import_id} already took this bundle.`);
       const results = [];
       for (const r of bundle.records) {
-        const receipt = { import_id: id, received_by_institution_id: institutionId, source_institution_id: bundle.source_institution_id, source_export_id: bundle.export_id, bundle_digest: bundle.bundle_digest, record_digest: r.record_digest };
+        const key = `${r.domain_id}/${r.record_ref}`;
+        const version = String(r.version);
+        const prior = db.prepare(`
+          SELECT record_digest, import_id FROM dp_imported_records
+          WHERE tenant_id = ? AND institution_id = ? AND source_institution_id = ? AND domain_id = ? AND record_ref = ? AND version = ?
+        `).get(tenantId, institutionId, bundle.source_institution_id, r.domain_id, r.record_ref, version);
+        if (prior && prior.record_digest === r.record_digest) {
+          results.push({ key, outcome: "ALREADY_PRESENT", detail: `Imported unchanged by ${prior.import_id}.` });
+          continue;
+        }
+        if (prior) {
+          results.push({ key, outcome: "INTEGRITY_CONFLICT", detail: `Version ${version} was imported by ${prior.import_id} with different content; not written.` });
+          continue;
+        }
+        const receipt = {
+          import_id: id, received_by_institution_id: institutionId, source_institution_id: bundle.source_institution_id,
+          source_export_id: bundle.export_id, bundle_digest: bundle.bundle_digest, record_digest: r.record_digest,
+          contract_version: bundle.manifest.contract_versions[r.domain_id],
+          validation_status: "VERIFIED_ON_IMPORT", authoritative: false,
+        };
         try {
           const res = await importTargets[r.domain_id]({ context, record: r, receipt });
-          results.push({ key: `${r.domain_id}/${r.record_ref}`, outcome: "IMPORTED", target_ref: requireText(res?.target_ref, "import target_ref") });
+          const targetRef = requireText(res?.target_ref, "import target_ref");
+          db.prepare(`
+            INSERT INTO dp_imported_records (tenant_id, institution_id, source_institution_id, domain_id, record_ref, version, record_digest, import_id, target_ref)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(tenantId, institutionId, bundle.source_institution_id, r.domain_id, r.record_ref, version, r.record_digest, id, targetRef);
+          results.push({ key, outcome: "IMPORTED", target_ref: targetRef });
         } catch (err) {
-          results.push({ key: `${r.domain_id}/${r.record_ref}`, outcome: "FAILED", detail: err instanceof Error ? err.message : "error" });
+          results.push({ key, outcome: "FAILED", detail: err instanceof Error ? err.message : "error" });
         }
       }
       const failed = results.filter((r) => r.outcome === "FAILED").length;
-      const status = failed === 0 ? "IMPORTED" : "IMPORTED_WITH_FAILURES";
+      const conflicts = results.filter((r) => r.outcome === "INTEGRITY_CONFLICT").length;
+      const status = conflicts > 0 ? "IMPORTED_WITH_CONFLICTS" : failed > 0 ? "IMPORTED_WITH_FAILURES" : "IMPORTED";
       db.prepare("INSERT INTO dp_imports (tenant_id, institution_id, import_id, bundle_digest, source_institution_id, source_export_id, status, imported_by, imported_at, results_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(tenantId, institutionId, id, bundle.bundle_digest, bundle.source_institution_id, bundle.export_id, status, context.actor_ref, iso(), JSON.stringify(results));
-      disclose(context, id, "IMPORT_RECEIVED", { bundle_digest: bundle.bundle_digest, source_institution_id: bundle.source_institution_id, status, failed });
+      disclose(context, id, "IMPORT_RECEIVED", { bundle_digest: bundle.bundle_digest, source_institution_id: bundle.source_institution_id, status, failed, conflicts });
       return Object.freeze({ import_id: id, status, results: Object.freeze(results.map((r) => Object.freeze(r))) });
     },
 

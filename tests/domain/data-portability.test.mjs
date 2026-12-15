@@ -17,16 +17,16 @@ function sources({ incomplete = false, foreignOwner = false, dangling = false, b
   return {
     learner_records: async ({ scope_kind, subject_ref }) => {
       const all = [
-        { record_ref: "profile:ada", record_class: "learner_profile", owner_institution_id: foreignOwner ? "i9" : "i1", subject_ref: "person:ada", version: 3,
+        { record_ref: "profile:ada", record_class: "learner_profile", data_category: "LEARNER_RECORDS", record_owner_institution_id: foreignOwner ? "i9" : "i1", subject_ref: "person:ada", version: 3,
           data: { display_name: "Ada" }, provenance: { created_by: "staff:registrar", source: "migration:sis-2027" },
           relationships: [{ type: "ENROLLED_IN", target_domain_id: "learning", target_ref: "class:7A", external: true }] },
-        { record_ref: "transcript:ada", record_class: "transcript", owner_institution_id: "i1", subject_ref: "person:ada", version: 1,
+        { record_ref: "transcript:ada", record_class: "transcript", data_category: "ACADEMIC_RECORDS", record_owner_institution_id: "i1", subject_ref: "person:ada", version: 1,
           data: { entries: 4 }, provenance: { approved_by: "staff:head" },
           relationships: [{ type: "DESCRIBES", target_ref: dangling ? "profile:nobody" : "profile:ada" }],
           attachments: [{ attachment_ref: "att:transcript-pdf", media_type: "application/pdf", sha256: badAttachment ? sha(Buffer.from("other")) : sha(pdf) }] },
-        { record_ref: "profile:ben", record_class: "learner_profile", owner_institution_id: "i1", subject_ref: "person:ben", version: 1, data: { display_name: "Ben" }, provenance: { created_by: "staff:registrar" } },
+        { record_ref: "profile:ben", record_class: "learner_profile", data_category: "LEARNER_RECORDS", record_owner_institution_id: "i1", subject_ref: "person:ben", version: 1, data: { display_name: "Ben" }, provenance: { created_by: "staff:registrar" } },
       ];
-      return { complete: !incomplete, records: scope_kind === "SUBJECT" ? all.filter((r) => r.subject_ref === subject_ref) : all };
+      return { complete: !incomplete, contract_version: "learner-records/1.2", records: scope_kind === "SUBJECT" ? all.filter((r) => r.subject_ref === subject_ref) : all };
     },
   };
 }
@@ -49,14 +49,14 @@ const receiver = { tenant_id: "t1", institution_id: "i2", actor_ref: "staff:new-
 const bot = { ...registrar, actor_ref: "bot:exporter", actor_type: "BOT" };
 
 async function approvedExport(svc, over = {}) {
-  const req = { context: registrar, exportId: "x1", scopeKind: "SUBJECT", subjectRef: "person:ada", domains: ["learner_records"], purpose: "Learner transferring schools.", recipientRef: "institution:i2", ...over };
+  const req = { context: registrar, exportId: "x1", scopeKind: "SUBJECT", subjectRef: "person:ada", domains: ["learner_records"], dataCategories: ["LEARNER_RECORDS", "ACADEMIC_RECORDS"], purpose: "Learner transferring schools.", recipientRef: "institution:i2", ...over };
   await svc.requestExport(req);
   await svc.decideExport({ context: dpo, exportId: req.exportId, approve: true, note: "Transfer request verified with guardian." });
 }
 
 test("exports are requested for a purpose and recipient, and approved by a second person before anything is read", async () => {
   const { svc } = build();
-  const base = { context: registrar, exportId: "x1", scopeKind: "INSTITUTION", domains: ["learner_records"], purpose: "Platform exit.", recipientRef: "vendor:next" };
+  const base = { context: registrar, exportId: "x1", scopeKind: "INSTITUTION", domains: ["learner_records"], dataCategories: ["LEARNER_RECORDS"], purpose: "Platform exit.", recipientRef: "vendor:next" };
   await assert.rejects(svc.requestExport({ ...base, domains: [] }), /no export-everything option/);
   await assert.rejects(svc.requestExport({ ...base, purpose: "" }), /INVALID_FIELD/);
   await assert.rejects(svc.requestExport({ ...base, scopeKind: "SUBJECT" }), /INVALID_FIELD/);
@@ -76,7 +76,7 @@ test("a bundle keeps ownership, versions, provenance, relationships and attachme
   assert.deepEqual(bundle.manifest.record_counts, { learner_records: 2 });
   assert.deepEqual(bundle.records.map((r) => r.record_ref), ["profile:ada", "transcript:ada"]);
   const t = bundle.records.find((r) => r.record_ref === "transcript:ada");
-  assert.equal(t.owner_institution_id, "i1");
+  assert.equal(t.record_owner_institution_id, "i1");
   assert.equal(t.version, 1);
   assert.deepEqual(t.provenance, { approved_by: "staff:head" });
   assert.equal(t.relationships[0].target_ref, "profile:ada");
@@ -122,9 +122,10 @@ test("imports are validated first, keep the original owner and provenance, and r
 
   const { svc, imported } = build();
   const tampered = structuredClone(bundle);
-  tampered.records[0].owner_institution_id = "i2";
+  tampered.records[0].record_owner_institution_id = "i2";
   assert.equal((await svc.validateImport({ context: receiver, bundle: tampered })).valid, false);
-  await assert.rejects(svc.importBundle({ context: receiver, importId: "in-1", bundle: tampered }), /IMPORT_VALIDATION_FAILED/);
+  const quarantined = await svc.importBundle({ context: receiver, importId: "in-0", bundle: tampered });
+  assert.equal(quarantined.status, "QUARANTINED");
   assert.equal(imported.length, 0);
   const noTarget = build({ targets: {} });
   assert.ok((await noTarget.svc.validateImport({ context: receiver, bundle })).problems.includes("IMPORT_TARGET_UNAVAILABLE:learner_records"));
@@ -134,7 +135,7 @@ test("imports are validated first, keep the original owner and provenance, and r
   assert.equal(res.status, "IMPORTED");
   assert.equal(imported.length, 2);
   for (const { record, receipt } of imported) {
-    assert.equal(record.owner_institution_id, "i1");
+    assert.equal(record.record_owner_institution_id, "i1");
     assert.equal(receipt.received_by_institution_id, "i2");
     assert.equal(receipt.source_institution_id, "i1");
     assert.equal(receipt.bundle_digest, bundle.bundle_digest);
@@ -172,7 +173,7 @@ test("disclosures and imports are append-only, and authorization fails closed", 
   fs.rmSync(dir, { recursive: true, force: true });
 
   const none = createDataPortabilityService({});
-  await assert.rejects(none.requestExport({ context: registrar, exportId: "x", scopeKind: "INSTITUTION", domains: ["d"], purpose: "p", recipientRef: "r" }), /AUTHORIZATION_SERVICE_UNAVAILABLE/);
+  await assert.rejects(none.requestExport({ context: registrar, exportId: "x", scopeKind: "INSTITUTION", domains: ["d"], dataCategories: ["C"], purpose: "p", recipientRef: "r" }), /AUTHORIZATION_SERVICE_UNAVAILABLE/);
   const denied = build({ permit: (r) => r.action !== "export.produce" });
   await approvedExport(denied.svc);
   await assert.rejects(denied.svc.produceExport({ context: registrar, exportId: "x1" }), /UEP_AUTHORIZATION_DENIED/);

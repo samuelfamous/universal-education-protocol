@@ -937,6 +937,39 @@ Not covered yet by Stage 10.5: cache leakage, search leakage, offline abuse and 
 
 Status: closed. Release gate PASS.
 
+## Item 38: Align data portability with UEP-ADR-016 (Stage 9.4 / 10.3)
+
+Branch: `feat/portability-adr016`, based on `feat/adversarial-boundaries`
+
+UEP-ADR-016 (data portability, export and institutional migration) is PROPOSED and not approved. Item 35 was built before I checked it. This item brings the portability service in line with its verification scenarios. No conformance is claimed.
+
+Acceptance criteria:
+1. Scenario 1:
+   - Records carry `record_owner_institution_id` (renamed from `owner_institution_id`).
+   - The manifest names each domain's contract version and the issuer (institution, exporter and approver), plus the scope, purpose and recipient. A source that cannot name its contract version stops the export.
+   - The manifest says it is not proof of authorization.
+2. Section 5.1:
+   - Export requests now name their data categories.
+   - Every record carries one, and a record outside the requested categories stops the export.
+3. Scenario 2: an import whose bundle fails verification is quarantined. It is recorded with its problems and disclosed, and nothing is written. Before this change, the import threw an error and left no record.
+4. Scenario 3:
+   - A source can leave records out under a rule. The bundle then declares the domain, record class, count, rule and basis, and is labelled `COMPLETE_EXCEPT_DECLARED_EXCLUSIONS`.
+   - An exclusion that carries any other field is malformed.
+5. Scenario 4:
+   - Importing the same record and version again with the same content is reported as `ALREADY_PRESENT` and not rewritten.
+   - Different content is an `INTEGRITY_CONFLICT` and is not written.
+   - A newer version imports normally.
+6. Section 5.10: every import receipt says `authoritative: false` and `validation_status: VERIFIED_ON_IMPORT`, and names the source institution and contract version.
+7. Updated tests:
+   - The item 35 and item 37 fixtures now include data categories and contract versions.
+   - The tampered-import assertions now expect quarantine instead of an error.
+   - No assertion was weakened.
+8. New tests (`tests/domain/data-portability-adr016.test.mjs`, 6 tests): all 6 fail on the old code. Domain, offline and pilot suites: 426 pass.
+
+Not built here: ADR-016 5.8 secure delivery (encryption, recipient authentication, expiry). The bundle is returned to the caller, and the delivery channel and expiry values are governance decisions.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.

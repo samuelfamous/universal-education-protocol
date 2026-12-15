@@ -120,10 +120,10 @@ async function exportWorld() {
   const imports = [];
   const svc = createDataPortabilityService({
     sharedServices: permitAll,
-    exportSources: { d: async () => ({ complete: true, records: [{ record_ref: "r1", record_class: "c", owner_institution_id: "i1", subject_ref: "p1", version: 1, data: {}, provenance: { by: "x" } }] }) },
+    exportSources: { d: async () => ({ complete: true, contract_version: "d/1", records: [{ record_ref: "r1", record_class: "c", data_category: "C", record_owner_institution_id: "i1", subject_ref: "p1", version: 1, data: {}, provenance: { by: "x" } }] }) },
     importTargets: { d: async ({ record }) => { imports.push(record); return { target_ref: `t:${record.record_ref}` }; } },
   });
-  await svc.requestExport({ context: A("staff:a"), exportId: "x1", scopeKind: "SUBJECT", subjectRef: "p1", domains: ["d"], purpose: "transfer", recipientRef: "school:2" });
+  await svc.requestExport({ context: A("staff:a"), exportId: "x1", scopeKind: "SUBJECT", subjectRef: "p1", domains: ["d"], dataCategories: ["C"], purpose: "transfer", recipientRef: "school:2" });
   return { svc, imports };
 }
 
@@ -139,7 +139,7 @@ test("portability: exports cannot be approved, produced or read from another ten
   await rejectsCoded(svc.produceExport({ context: A("staff:a"), exportId: "x1" }), /EXPORT_NOT_APPROVED/);
 });
 
-test("portability: malformed or replayed bundles are refused without a crash and without writing", async () => {
+test("portability: malformed bundles are quarantined without a crash or a write, and replays are refused", async () => {
   const { svc, imports } = await exportWorld();
   await svc.decideExport({ context: A("staff:b"), exportId: "x1", approve: true, note: "ok" });
   const bundle = await svc.produceExport({ context: A("staff:a"), exportId: "x1" });
@@ -148,7 +148,8 @@ test("portability: malformed or replayed bundles are refused without a crash and
   for (const b of malformed) {
     const v = verifyPortableExport(b);
     assert.equal(v.valid, false);
-    await rejectsCoded(svc.importBundle({ context: receiver, importId: `bad-${imports.length}-${Math.random()}`, bundle: b }), /IMPORT_VALIDATION_FAILED/);
+    const res = await svc.importBundle({ context: receiver, importId: `bad-${malformed.indexOf(b)}`, bundle: b });
+    assert.equal(res.status, "QUARANTINED");
   }
   assert.equal(imports.length, 0);
   await svc.importBundle({ context: receiver, importId: "in-1", bundle });
