@@ -1471,6 +1471,20 @@ Note: refusing retroactive effective dates is an integrity rule, not a threshold
 
 Status: closed. Release gate PASS.
 
+## Item 66: The workspace shell escapes everything it writes (Stage 6.1, 6.6)
+
+Branch: `feat/experience-shell-escaping`, based on `feat/governance-record-times`
+
+The universal workspace shell wrote navigation labels, domain ids, the persona and the user's locale preference into HTML without escaping. A crafted locale or label could break out of an attribute and inject markup or script.
+
+Acceptance criteria:
+1. A locale preference must be a language tag such as `en`, `yo-NG` or `zh-Hant-TW`. Anything else is refused with INVALID_EXPERIENCE_INPUT instead of being written into the page.
+2. Every value written into the shell is HTML-escaped, and navigation anchors are URL-encoded.
+3. The existing shell checks (landmarks, live regions, contrast and bandwidth flags) still pass.
+4. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
