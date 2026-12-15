@@ -110,12 +110,14 @@ export function createInstitutionalConsole({ sharedServices = null, dataSources 
     });
   }
 
-  async function loadData(section, scope) {
+  // Providers receive the session scope and the session actor, so the owning
+  // domain can apply its own authorization as well.
+  async function loadData(section, scope, session) {
     const provider = sources[section.section_id];
     if (typeof provider !== "function") return { status: CONSOLE_SECTION_STATUS.NOT_IMPLEMENTED };
     let data;
     try {
-      data = await provider(Object.freeze({ ...scope }));
+      data = await provider(Object.freeze({ ...scope }), session);
     } catch {
       return { status: CONSOLE_SECTION_STATUS.UNAVAILABLE, reason: "DATA_SOURCE_UNAVAILABLE" };
     }
@@ -140,7 +142,13 @@ export function createInstitutionalConsole({ sharedServices = null, dataSources 
     if (!decision.permitted) {
       return sectionResult(section, CONSOLE_SECTION_STATUS.DENIED, { reason: decision.reason });
     }
-    const loaded = await loadData(section, scope);
+    const loaded = await loadData(section, scope, Object.freeze({
+      actor_ref: session.actor_ref,
+      tenant_id: session.tenant_id,
+      institution_id: session.institution_id,
+      roles: Object.freeze(Array.isArray(session.roles) ? session.roles.slice() : []),
+      authenticated: true,
+    }));
     if (loaded.status !== CONSOLE_SECTION_STATUS.AVAILABLE) {
       return sectionResult(section, loaded.status, { reason: loaded.reason ?? null, evidence_ref: decision.evidence_ref });
     }

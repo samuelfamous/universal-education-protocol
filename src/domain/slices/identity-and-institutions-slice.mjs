@@ -115,6 +115,20 @@ export function createIdentityAndInstitutionsSlice({
       authority_evidence_ref = excluded.authority_evidence_ref
   `);
 
+  const listMembershipsStmt = db.prepare(`
+    SELECT actor_id, role, status, updated_at
+    FROM identity_memberships
+    WHERE tenant_id = ? AND institution_id = ?
+    ORDER BY actor_id
+  `);
+
+  const listTermsStmt = db.prepare(`
+    SELECT term_id, label, starts_on, ends_on, status, updated_at
+    FROM governance_academic_terms
+    WHERE tenant_id = ? AND institution_id = ?
+    ORDER BY starts_on, term_id
+  `);
+
   const getTermStmt = db.prepare(`
     SELECT tenant_id, institution_id, term_id, label, starts_on, ends_on, status, updated_at, authority_evidence_ref
     FROM governance_academic_terms
@@ -494,8 +508,40 @@ export function createIdentityAndInstitutionsSlice({
     db.close();
   }
 
+  // Read-only listings for the Institutional Console. Authorized and scoped like
+  // every other read; they never cross tenant or institution boundaries.
+  async function listMemberships({ actor, tenant_id, institution_id }) {
+    await authorizeAndGuardAccess({
+      accessMode: "READ",
+      domainId: "identity_and_access",
+      namespace: "identity.memberships",
+      action: "list_memberships",
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `memberships:${institution_id}`,
+    });
+    return Object.freeze(listMembershipsStmt.all(tenant_id, institution_id).map((row) => Object.freeze({ ...row })));
+  }
+
+  async function listAcademicTerms({ actor, tenant_id, institution_id }) {
+    await authorizeAndGuardAccess({
+      accessMode: "READ",
+      domainId: "institution_governance",
+      namespace: "governance.policies",
+      action: "list_academic_terms",
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `terms:${institution_id}`,
+    });
+    return Object.freeze(listTermsStmt.all(tenant_id, institution_id).map((row) => Object.freeze({ ...row })));
+  }
+
   return Object.freeze({
     api_version: IDENTITY_INSTITUTIONS_SLICE_API_VERSION,
+    listMemberships,
+    listAcademicTerms,
     registerMembership,
     getActorMembership,
     publishPolicyRevision,

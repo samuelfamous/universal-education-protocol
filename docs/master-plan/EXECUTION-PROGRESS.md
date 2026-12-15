@@ -138,6 +138,19 @@ Not decided here, because it needs governance: safeguarding-specific communicati
 
 Status: closed. Release gate PASS.
 
+## Item 9: Institutional Console real data sources (Stage 6.3)
+
+Branch: `feat/console-data-sources`, based on `feat/communication-safeguards`
+
+Acceptance criteria:
+1. Console sections with a real source in the codebase show real data. People and membership come from identity memberships, organizational structure from academic terms, and security and audit from the shared audit trail.
+2. Each provider reads through the owning domain's own authorized API, using the session actor, so the domain's authorization still applies. A domain denial makes the section `UNAVAILABLE` with no data.
+3. Data is limited to the session's tenant and institution. Other institutions' members and audit entries never appear.
+4. Sections without a real source stay `NOT_IMPLEMENTED`: overview, governance and policy, domain configuration, operational status, reporting, integrations, and safeguarding.
+5. Regression tests pass, existing tests pass, and the release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
