@@ -77,6 +77,7 @@ export * from "./ai-data-governance.mjs";
 export * from "./data-migration-service.mjs";
 export * from "./data-portability-service.mjs";
 export * from "./data-subject-requests.mjs";
+export * from "./cross-border-transfer-controls.mjs";
 export * from "./slices/wave2-academic-finance-collab-slice.mjs";
 export * from "./slices/wave3-ai-and-integrations-slice.mjs";
 export * from "./institutional-console.mjs";

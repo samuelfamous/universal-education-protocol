@@ -128,6 +128,10 @@ function initSchema(db) {
       decided_by TEXT, decided_at TEXT, decision_note TEXT, bundle_digest TEXT, produced_at TEXT,
       PRIMARY KEY (tenant_id, institution_id, export_id)
     );
+    CREATE TABLE IF NOT EXISTS dp_export_transfers (
+      tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL, export_id TEXT NOT NULL, recipient_jurisdiction TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, export_id)
+    );
     CREATE TABLE IF NOT EXISTS dp_imports (
       tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL, import_id TEXT NOT NULL,
       bundle_digest TEXT NOT NULL, source_institution_id TEXT NOT NULL, source_export_id TEXT NOT NULL,
@@ -171,6 +175,10 @@ function initSchema(db) {
 
 export function createDataPortabilityService({
   dbPath = ":memory:", sharedServices = null, exportSources = {}, attachmentReader = null, importTargets = {}, now = () => Date.now(),
+  // Optional cross-border transfer controls (UEP-PRIVACY-001 section 12).
+  // When configured, every export names the recipient's jurisdiction and is
+  // produced only if the transfer is assessed as permitted.
+  transferControls = null,
 } = {}) {
   const db = new DatabaseSync(dbPath);
   initSchema(db);
@@ -218,7 +226,7 @@ export function createDataPortabilityService({
   }
 
   return Object.freeze({
-    async requestExport({ context, exportId, scopeKind, subjectRef = null, domains, dataCategories, purpose, recipientRef }) {
+    async requestExport({ context, exportId, scopeKind, subjectRef = null, domains, dataCategories, purpose, recipientRef, recipientJurisdiction = null }) {
       const [tenantId, institutionId] = scope(context);
       requireHuman(context, "export.request");
       const id = requireText(exportId, "exportId");
@@ -231,10 +239,12 @@ export function createDataPortabilityService({
       const categories = [...new Set(dataCategories.map((c) => requireText(c, "dataCategories[]")))].sort();
       const why = requireText(purpose, "purpose");
       const to = requireText(recipientRef, "recipientRef");
+      const jurisdiction = transferControls ? requireText(recipientJurisdiction, "recipientJurisdiction (transfer controls are configured)") : null;
       await authorize(context, "export.request", `export:${id}`);
       if (db.prepare("SELECT 1 FROM dp_exports WHERE tenant_id = ? AND institution_id = ? AND export_id = ?").get(tenantId, institutionId, id)) throw new Error(`EXPORT_EXISTS: ${id}`);
       db.prepare("INSERT INTO dp_exports (tenant_id, institution_id, export_id, scope_kind, subject_ref, domains_json, data_categories_json, purpose, recipient_ref, status, requested_by, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'REQUESTED', ?, ?)")
         .run(tenantId, institutionId, id, scopeKind, subjectRef, JSON.stringify(list), JSON.stringify(categories), why, to, context.actor_ref, iso());
+      if (jurisdiction) db.prepare("INSERT INTO dp_export_transfers (tenant_id, institution_id, export_id, recipient_jurisdiction) VALUES (?, ?, ?, ?)").run(tenantId, institutionId, id, jurisdiction);
       disclose(context, id, "EXPORT_REQUESTED", { scope_kind: scopeKind, subject_ref: subjectRef, domains: list, data_categories: categories, purpose: why, recipient_ref: to });
       return Object.freeze({ export_id: id, status: "REQUESTED" });
     },
@@ -264,6 +274,13 @@ export function createDataPortabilityService({
       if (e.status !== "APPROVED") throw new Error(`EXPORT_NOT_APPROVED: ${exportId} is ${e.status}.`);
       for (const d of e.domains) if (typeof exportSources[d] !== "function") throw new Error(`EXPORT_SOURCE_UNAVAILABLE: ${d}`);
       await authorize(context, "export.produce", `export:${exportId}`);
+      if (transferControls) {
+        const tr = db.prepare("SELECT recipient_jurisdiction FROM dp_export_transfers WHERE tenant_id = ? AND institution_id = ? AND export_id = ?").get(tenantId, institutionId, exportId);
+        if (!tr) throw new Error(`EXPORT_TRANSFER_NOT_AUTHORIZED: ${exportId} has no recipient jurisdiction to assess.`);
+        const assessment = await transferControls.assessTransfer({ context, transfer: { source_institution_id: institutionId, destination_jurisdiction: tr.recipient_jurisdiction, recipient_ref: e.recipient_ref, purpose: e.purpose, data_categories: e.data_categories } });
+        disclose(context, exportId, "EXPORT_TRANSFER_ASSESSED", { decision: assessment.decision, reasons: assessment.reasons, authority_ids: assessment.authority_ids, destination_jurisdiction: tr.recipient_jurisdiction });
+        if (assessment.decision === "REFUSED") throw new Error(`EXPORT_TRANSFER_NOT_AUTHORIZED: ${assessment.reasons.join(", ")}`);
+      }
       const records = [];
       const contractVersions = {};
       const declaredExclusions = [];

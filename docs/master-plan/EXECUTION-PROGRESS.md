@@ -1254,6 +1254,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 52: Cross-border transfers need an approved transfer authority (Stage 10.3)
+
+Branch: `feat/cross-border-transfers`, based on `feat/data-subject-requests`
+
+UEP-PRIVACY-001 section 12 and UEP-ADR-009 5.14 (both proposed) require jurisdiction-aware transfer controls, with the verification scenario "a cross-border transfer is rejected when required transfer authority is absent". Nothing checked this.
+
+Acceptance criteria:
+1. No law is built in. Each institution's jurisdiction is configured from its own records. Transfer authorities and residency rules are proposed by one person, approved by another, and can be revoked. Automated actors can do neither.
+2. A transfer authority names its two jurisdictions, data categories, recipients, purposes, mechanism, legal basis and an end date. Wildcards are refused.
+3. A transfer to another jurisdiction is permitted only if an approved, unexpired, unrevoked authority covers every category, the recipient and the purpose, and no residency rule keeps a category in place. An unknown source or destination jurisdiction is refused. Every assessment is recorded.
+4. When the data portability service is given transfer controls, every export names the recipient's jurisdiction, and the bundle is produced only if the transfer is permitted. The assessment is in the export's disclosure log. Without transfer controls configured, exports behave as before, so a deployment must configure them to get this protection.
+5. The new tests fail on the previous code and pass on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
@@ -1271,3 +1286,4 @@ Status: closed. Release gate PASS.
 - Who holds evidence checkpoints outside the data store (the anchoring authority), and how often checkpoints are taken (threat model G-03).
 - An offline classification for each catalogue workflow, proposed and approved by its responsible domain (UEP-OFFLINE-001 section 3). Until then every workflow is treated as online-required.
 - Which data subject rights apply in each institution's jurisdiction, and any response deadline policy (UEP-PRIVACY-001 section 11).
+- Each institution's jurisdiction, any residency rules, and the transfer authorities (agreements or other mechanisms) for moving data between jurisdictions (UEP-PRIVACY-001 section 12).
