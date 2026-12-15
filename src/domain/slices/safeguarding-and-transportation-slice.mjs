@@ -287,8 +287,24 @@ export function createSafeguardingAndTransportationSlice({
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const nowIso = () => new Date(now()).toISOString();
-  // Times that make up the custody and release record are the server's. A
-  // caller-supplied time could backdate an authorization or a release.
+  // Online safeguarding records are timed by the server. An offline capture may
+  // carry the device's time, which must be a real time and stays provisional.
+  function checkCallerTime(record, field, mode, label) {
+    const supplied = record?.[field];
+    if (supplied === undefined || supplied === null) return;
+    if (mode === "ONLINE") {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server for an online write.`);
+    }
+    if (typeof supplied !== "string" || !Number.isFinite(Date.parse(supplied))) {
+      throw new Error(`INVALID_SLICE_INPUT: ${label}.${field} is not a valid time.`);
+    }
+  }
+  function writeTime(record, field, mode, label) {
+    checkCallerTime(record, field, mode, label);
+    return record?.[field] ?? nowIso();
+  }
+  // Times that make up the custody, release and manifest records are always the
+  // server's. A caller-supplied time could backdate an authorization or a release.
   function refuseCallerTimestamp(record, field, label) {
     if (record?.[field] !== undefined && record?.[field] !== null) {
       throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server and cannot be supplied.`);
@@ -364,6 +380,7 @@ export function createSafeguardingAndTransportationSlice({
     dataBoundary,
     guardWrite: (args) => authorizeAndGuardWrite({ sharedServices, dataBoundary, ...args }),
     assertHuman: assertHumanAccountableActor,
+    clock: now,
   });
 
   return Object.freeze({
@@ -555,6 +572,7 @@ export function createSafeguardingAndTransportationSlice({
 
     // Welfare Holds & Dual-Reviewer Clearance
     async placeWelfareHold({ context, hold, mode = "ONLINE" }) {
+      checkCallerTime(hold, "placed_at", mode, "hold");
       assertNonEmptyString(hold?.hold_id, "hold.hold_id");
       assertNonEmptyString(hold?.learner_ref, "hold.learner_ref");
       assertNonEmptyString(hold?.reason, "hold.reason");
@@ -576,7 +594,7 @@ export function createSafeguardingAndTransportationSlice({
         payload,
       });
 
-      const placedAt = hold.placed_at ?? new Date().toISOString();
+      const placedAt = writeTime(hold, "placed_at", mode, "hold");
       db.prepare(`
         INSERT INTO safeguarding_welfare_holds (
           hold_id, tenant_id, institution_id, learner_ref, reason, status, placed_by, placed_at, cleared_by_json
@@ -647,6 +665,7 @@ export function createSafeguardingAndTransportationSlice({
     // 39.5.4 — CST enrollment and health live in safeguarding-terminal-coverage.mjs.
 
     async raiseSafeguardingAlert({ context, alert, mode = "ONLINE" }) {
+      checkCallerTime(alert, "raised_at", mode, "alert");
       assertNonEmptyString(alert?.alert_id, "alert.alert_id");
       assertNonEmptyString(alert?.alert_type, "alert.alert_type");
       assertNonEmptyString(alert?.details, "alert.details");
@@ -673,7 +692,7 @@ export function createSafeguardingAndTransportationSlice({
         payload,
       });
 
-      const raisedAt = alert.raised_at ?? new Date().toISOString();
+      const raisedAt = writeTime(alert, "raised_at", mode, "alert");
       // An alert is always recorded, so a safety signal is never dropped. An alert
       // naming a terminal that is unknown, revoked, awaiting review, out of
       // service or bound to another room is recorded as not terminal-verified.
@@ -756,7 +775,7 @@ export function createSafeguardingAndTransportationSlice({
         payload: { alert_id: alertId, note },
       });
 
-      const ackAt = new Date().toISOString();
+      const ackAt = nowIso();
       db.prepare(`
         UPDATE safeguarding_alerts
         SET status = 'ACKNOWLEDGED_IN_PROGRESS', acknowledged_by = ?, acknowledged_at = ?
@@ -779,6 +798,7 @@ export function createSafeguardingAndTransportationSlice({
       }
       assertHumanAccountableActor(context, "safeguarding.create_manifest");
       assertNonEmptyString(manifest?.manifest_id, "manifest.manifest_id");
+      refuseCallerTimestamp(manifest, "created_at", "manifest");
       assertNonEmptyString(manifest?.route_id, "manifest.route_id");
       assertNonEmptyString(manifest?.vehicle_ref, "manifest.vehicle_ref");
       assertNonEmptyString(manifest?.service_date, "manifest.service_date");
@@ -803,7 +823,7 @@ export function createSafeguardingAndTransportationSlice({
         payload,
       });
 
-      const createdAt = manifest.created_at ?? new Date().toISOString();
+      const createdAt = nowIso();
       db.prepare(`
         INSERT INTO transport_manifests (
           manifest_id, tenant_id, institution_id, route_id, vehicle_ref, service_date,
@@ -832,6 +852,7 @@ export function createSafeguardingAndTransportationSlice({
     },
 
     async recordTransportRouteEvent({ context, event, mode = "ONLINE" }) {
+      checkCallerTime(event, "recorded_at", mode, "event");
       assertNonEmptyString(event?.event_id, "event.event_id");
       assertNonEmptyString(event?.route_id, "event.route_id");
       assertNonEmptyString(event?.event_type, "event.event_type");
@@ -858,7 +879,7 @@ export function createSafeguardingAndTransportationSlice({
         payload,
       });
 
-      const recordedAt = event.recorded_at ?? new Date().toISOString();
+      const recordedAt = writeTime(event, "recorded_at", mode, "event");
       db.prepare(`
         INSERT INTO transport_route_events (
           event_id, tenant_id, institution_id, manifest_id, route_id, learner_ref,

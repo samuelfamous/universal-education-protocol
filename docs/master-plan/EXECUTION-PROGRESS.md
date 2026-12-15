@@ -1439,6 +1439,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 64: Safeguarding and transport records are timed by the server (Stage 7)
+
+Branch: `feat/safeguarding-record-times`, based on `feat/teaching-record-times`
+
+The safeguarding slice stored the caller's time for welfare holds, safeguarding alerts, transport manifests, route events and terminal enrolment. Case management and terminal coverage used the machine clock instead of the slice's clock, so their times could not be tested or controlled.
+
+Acceptance criteria:
+1. An online hold, alert or route event that supplies its own time is refused with CALLER_TIMESTAMP_REFUSED. Manifests and terminal enrolment are online only and always refuse it.
+2. An offline hold, alert or route event may carry the device's time. A device time that cannot be read is refused.
+3. Alert acknowledgment, case management and terminal coverage use the slice's clock.
+4. No existing test supplied these times, so no existing test changed.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

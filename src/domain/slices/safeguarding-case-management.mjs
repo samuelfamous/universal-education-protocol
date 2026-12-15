@@ -172,6 +172,7 @@ export const BREAK_GLASS_REVIEW_OUTCOME = Object.freeze({ JUSTIFIED: "JUSTIFIED"
 
 export function createSafeguardingCaseManagement({ db, sharedServices, dataBoundary, offlineBridge = null, guardWrite, assertHuman, breakGlassPolicy = null, now = () => Date.now() }) {
   initSafeguardingCaseSchema(db);
+  const nowIso = () => new Date(now()).toISOString();
 
   function activeBreakGlass(context, caseId, actorRef) {
     return db.prepare(`
@@ -226,7 +227,7 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
     `).get(context.tenant_id, context.institution_id, caseId);
     const sequence = last ? last.sequence + 1 : 1;
     const prevHash = last ? last.event_hash : GENESIS_HASH;
-    const recordedAt = new Date().toISOString();
+    const recordedAt = nowIso();
     const body = { case_id: caseId, sequence, event_type: eventType, actor_ref: context.actor_ref, recorded_at: recordedAt, detail, evidence_ref: evidenceRef ?? null };
     db.prepare(`
       INSERT INTO safeguarding_case_events (
@@ -301,7 +302,7 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
         const exists = db.prepare(`SELECT 1 FROM safeguarding_cases WHERE tenant_id = ? AND institution_id = ? AND case_id = ?`)
           .get(context.tenant_id, context.institution_id, caseId);
         if (exists) throw new Error(`SAFEGUARDING_CASE_ID_CONFLICT: ${caseId} already exists.`);
-        const at = new Date().toISOString();
+        const at = nowIso();
         db.prepare(`
           INSERT INTO safeguarding_cases (tenant_id, institution_id, case_id, learner_ref, category, status, reported_by, reported_at, subject_refs_json)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -349,7 +350,7 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
         db.prepare(`
           INSERT OR IGNORE INTO safeguarding_case_members (tenant_id, institution_id, case_id, member_ref, purpose, added_by, added_at)
           VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(context.tenant_id, context.institution_id, caseId, member, why, context.actor_ref, new Date().toISOString());
+        `).run(context.tenant_id, context.institution_id, caseId, member, why, context.actor_ref, nowIso());
         appendEvent(context, caseId, "MEMBER_ADDED", { member_ref: member, purpose: why }, authz?.evidence_ref);
       });
       return Object.freeze({ case_id: caseId, member_ref: member, purpose: why });
@@ -414,7 +415,7 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
         db.prepare(`
           INSERT OR IGNORE INTO safeguarding_case_members (tenant_id, institution_id, case_id, member_ref, purpose, added_by, added_at)
           VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(context.tenant_id, context.institution_id, caseId, target, `escalation: ${why}`, context.actor_ref, new Date().toISOString());
+        `).run(context.tenant_id, context.institution_id, caseId, target, `escalation: ${why}`, context.actor_ref, nowIso());
         appendEvent(context, caseId, "ESCALATED", { escalated_to: target, reason: why }, authz?.evidence_ref);
       });
       return Object.freeze({ case_id: caseId, escalated_to: target });
@@ -447,7 +448,7 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
       if (typeof approve !== "boolean") throw new Error("INVALID_FIELD: approve must be true or false.");
       const text = requireText(note, "note");
       const authz = await authorizeCaseWrite({ context, action: "safeguarding.review_case_closure", caseId, payload: { case_id: caseId, approve, note: text }, mode });
-      const now = new Date().toISOString();
+      const now = nowIso();
       inTransaction(() => {
         if (approve) {
           db.prepare(`UPDATE safeguarding_cases SET status = ?, closed_by_reviewer = ?, closed_at = ? WHERE tenant_id = ? AND institution_id = ? AND case_id = ?`)

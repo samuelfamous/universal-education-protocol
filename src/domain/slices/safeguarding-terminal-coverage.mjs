@@ -127,7 +127,8 @@ export function initTerminalSchema(db) {
   `);
 }
 
-export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBoundary, guardWrite, assertHuman }) {
+export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBoundary, guardWrite, assertHuman, clock = () => Date.now() }) {
+  const clockIso = () => new Date(clock()).toISOString();
   initTerminalSchema(db);
 
   const scope = (context) => [context.tenant_id, context.institution_id];
@@ -241,7 +242,10 @@ export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBou
         const roomId = requireText(terminal?.room_id, "terminal.room_id");
         const deviceId = requireText(terminal?.device_id, "terminal.device_id");
         const authz = await write(context, "safeguarding.enroll_terminal", `terminal:${terminalId}`, { terminal_id: terminalId, room_id: roomId, device_id: deviceId });
-        const now = terminal.enrolled_at ?? new Date().toISOString();
+        if (terminal.enrolled_at !== undefined && terminal.enrolled_at !== null) {
+          throw new Error("CALLER_TIMESTAMP_REFUSED: terminal.enrolled_at is set by the server.");
+        }
+        const now = clockIso();
         inTransaction(() => {
           const existing = db.prepare("SELECT * FROM safeguarding_room_terminals WHERE tenant_id = ? AND institution_id = ? AND terminal_id = ?")
             .get(...scope(context), terminalId);
@@ -282,7 +286,7 @@ export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBou
         if (existing.health_status === T.REVOKED) throw new Error(`TERMINAL_REVOKED: ${terminalId} must be re-enrolled first.`);
         if (existing.room_id === room) throw new Error(`INVALID_FIELD: ${terminalId} is already bound to ${room}.`);
         const authz = await write(context, "safeguarding.reassign_terminal", `terminal:${terminalId}`, { terminal_id: terminalId, to_room_id: room, reason: why });
-        const now = new Date().toISOString();
+        const now = clockIso();
         inTransaction(() => {
           closeBinding(context, terminalId, now);
           openBinding(context, terminalId, room, existing.device_id, why, now);
@@ -308,7 +312,7 @@ export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBou
         }
         const text = requireText(note, "note");
         const authz = await write(context, "safeguarding.approve_terminal_resumption", `terminal:${terminalId}`, { terminal_id: terminalId, note: text });
-        const now = new Date().toISOString();
+        const now = clockIso();
         inTransaction(() => {
           setStatus(context, terminalId, T.OPERATIONAL, now, null);
           appendEvent(context, terminalId, "RESUMPTION_APPROVED", T.REVIEW_REQUIRED, T.OPERATIONAL, { note: text }, authz?.evidence_ref, now);
@@ -323,7 +327,7 @@ export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBou
         if (existing.health_status === T.REVOKED) throw new Error(`TERMINAL_REVOKED: ${terminalId} is already revoked.`);
         const why = requireText(reason, "reason");
         const authz = await write(context, "safeguarding.revoke_terminal", `terminal:${terminalId}`, { terminal_id: terminalId, reason: why });
-        const now = new Date().toISOString();
+        const now = clockIso();
         inTransaction(() => {
           setStatus(context, terminalId, T.REVOKED, now, null);
           appendEvent(context, terminalId, "REVOKED", existing.health_status, T.REVOKED, { reason: why }, authz?.evidence_ref, now);
@@ -344,7 +348,7 @@ export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBou
         }
         const existing = loadTerminal(context, terminalId);
         const authz = await write(context, "safeguarding.report_terminal_health", `terminal:${terminalId}`, { terminal_id: terminalId, device_id: device, health_status: healthStatus, diagnostics }, mode);
-        const now = new Date().toISOString();
+        const now = clockIso();
         if (existing.device_id !== device) {
           inTransaction(() => {
             if (existing.health_status !== T.REVOKED) setStatus(context, terminalId, T.REVIEW_REQUIRED, now, context.actor_ref);
@@ -375,7 +379,7 @@ export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBou
         const plan = requireText(fallbackPlan, "fallbackPlan");
         const why = requireText(reason, "reason");
         const authz = await write(context, "safeguarding.declare_room_fallback", `room:${room}`, { fallback_id: id, room_id: room, fallback_plan: plan, reason: why });
-        const now = new Date().toISOString();
+        const now = clockIso();
         inTransaction(() => {
           const exists = db.prepare("SELECT 1 FROM safeguarding_room_fallbacks WHERE tenant_id = ? AND institution_id = ? AND fallback_id = ?").get(...scope(context), id);
           if (exists) throw new Error(`FALLBACK_ID_CONFLICT: ${id} already exists.`);
@@ -393,7 +397,7 @@ export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBou
         const id = requireText(fallbackId, "fallbackId");
         const why = requireText(reason, "reason");
         await write(context, "safeguarding.end_room_fallback", `fallback:${id}`, { fallback_id: id, reason: why });
-        const now = new Date().toISOString();
+        const now = clockIso();
         const res = db.prepare(`
           UPDATE safeguarding_room_fallbacks SET ended_by = ?, ended_at = ?, end_reason = ?
           WHERE tenant_id = ? AND institution_id = ? AND fallback_id = ? AND ended_at IS NULL
@@ -412,7 +416,7 @@ export function createSafeguardingTerminalCoverage({ db, sharedServices, dataBou
         if (!Number.isSafeInteger(staleAfterMs) || staleAfterMs <= 0) {
           throw new Error("INVALID_FIELD: staleAfterMs is required from the institution's profile; no default is assumed.");
         }
-        const now = asOf === null ? Date.now() : Date.parse(asOf);
+        const now = asOf === null ? clock() : Date.parse(asOf);
         if (Number.isNaN(now)) throw new Error("INVALID_FIELD: asOf must be a timestamp.");
         await authorizeSliceRead({
           sharedServices, dataBoundary, context,
