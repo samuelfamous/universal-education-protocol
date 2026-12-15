@@ -799,6 +799,36 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 33: Purpose-bound AI access to educational data (Stage 8.2, with Stage 8.4)
+
+Branch: `feat/ai-data-governance`, based on `feat/human-authority-boundaries`
+
+Acceptance criteria:
+1. AI purposes (`src/domain/ai-data-governance.mjs`):
+   - A purpose names its use case, lawful basis, one data category, the exact fields allowed and the AI systems allowed. Wildcards are refused (`AI_PURPOSE_TOO_BROAD`).
+   - A person proposes it, and a different person approves or rejects it (`AI_PURPOSE_INDEPENDENT_APPROVAL_REQUIRED`). Automated actors cannot do either.
+   - Purposes are not edited. A changed purpose is a new proposal. An approved purpose can be withdrawn with a reason.
+2. Data access by an AI system:
+   - Refused unless the purpose is approved, names that AI system, and covers that data category (`AI_PURPOSE_NOT_APPROVED`, `AI_SYSTEM_NOT_PERMITTED`, `AI_PURPOSE_CATEGORY_MISMATCH`).
+   - Fields outside the purpose are removed before the AI sees them, and the removed field names are recorded.
+   - Each access records a sha256 digest of exactly what the AI received for each record, plus the authorization evidence.
+   - The authorization request carries the purpose and data category.
+3. AI outputs:
+   - Each output needs a written uncertainty statement, a real sha256 digest and the accesses it was built from.
+   - Those accesses must belong to the same AI system (`AI_PROVENANCE_MISMATCH`) and one purpose (`AI_PURPOSE_MIXING_FORBIDDEN`), and the purpose must still be approved.
+   - Outputs are always returned as AI-generated and non-authoritative.
+4. Human decisions on AI output:
+   - Only a named person can adopt, modify or reject an output, once, with a reason.
+   - Adopting or modifying must name the human decision it fed into.
+5. Accesses, outputs and human decisions are append-only in storage. Authorization fails closed.
+6. Nothing here sets purposes, fields, confidence thresholds or retention periods. Those belong to the institution's AI governance.
+7. Regression tests (`tests/domain/ai-data-governance.test.mjs`, 7 tests) fail on the old code because the module did not exist. Domain, offline and pilot suites: 394 pass.
+
+Not built here:
+- Stage 8.1 AI governance artefacts that need an AI governance owner's decisions: the use-case register contents, evaluation criteria, monitoring thresholds, provider due diligence and incident response.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.

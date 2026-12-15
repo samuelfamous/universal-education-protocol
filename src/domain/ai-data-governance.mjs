@@ -1,0 +1,294 @@
+// Stage 8.2 AI interaction with educational data, and Stage 8.4 "AI
+// recommendations must be distinguishable from authoritative decisions" and
+// "human overrides must be attributable and auditable".
+//
+// - Purpose-bound access: an AI system sees data only for an approved purpose
+//   that names the AI systems, the data category and the exact fields allowed.
+// - Minimization: everything outside those fields is removed before the AI
+//   sees it.
+// - Provenance: every access records which records were used (with a digest of
+//   what the AI saw); every output records which accesses it was built from.
+// - Uncertainty: every output carries a written uncertainty statement.
+// - Authority: outputs are always labelled AI-generated and non-authoritative.
+//   Only a named person can adopt, modify or reject one, with a reason.
+// No purposes, fields, confidence thresholds or retention periods are set here.
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { isAutomatedActor } from "../authorization/human-authority.mjs";
+
+export const AI_OUTPUT_KINDS = Object.freeze(["RECOMMENDATION", "SUMMARY", "DRAFT", "ANALYSIS", "FORECAST", "SEARCH_RESULT"]);
+export const AI_OUTPUT_DISPOSITIONS = Object.freeze(["ADOPTED", "MODIFIED", "REJECTED"]);
+const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
+
+function requireText(value, field) {
+  if (typeof value !== "string" || value.trim().length === 0) throw new Error(`INVALID_FIELD: ${field} must be a non-empty string.`);
+  return value.trim();
+}
+
+function requireTextList(list, field) {
+  if (!Array.isArray(list) || list.length === 0) throw new Error(`INVALID_FIELD: ${field} must be a non-empty list.`);
+  return [...new Set(list.map((v) => requireText(v, `${field}[]`)))].sort();
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`;
+  return JSON.stringify(value ?? null);
+}
+
+function initSchema(db) {
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS ai_purposes (
+      tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL, purpose_id TEXT NOT NULL,
+      description TEXT NOT NULL, use_case TEXT NOT NULL, lawful_basis TEXT NOT NULL,
+      data_category TEXT NOT NULL, allowed_fields_json TEXT NOT NULL, ai_systems_json TEXT NOT NULL,
+      status TEXT NOT NULL, proposed_by TEXT NOT NULL, proposed_at TEXT NOT NULL,
+      decided_by TEXT, decided_at TEXT, decision_note TEXT,
+      PRIMARY KEY (tenant_id, institution_id, purpose_id)
+    );
+    CREATE TABLE IF NOT EXISTS ai_data_accesses (
+      tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL, access_id TEXT NOT NULL,
+      purpose_id TEXT NOT NULL, ai_system_ref TEXT NOT NULL, data_category TEXT NOT NULL,
+      inputs_json TEXT NOT NULL, removed_fields_json TEXT NOT NULL, accessed_at TEXT NOT NULL, evidence_ref TEXT,
+      PRIMARY KEY (tenant_id, institution_id, access_id)
+    );
+    CREATE TABLE IF NOT EXISTS ai_outputs (
+      tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL, output_id TEXT NOT NULL,
+      ai_system_ref TEXT NOT NULL, purpose_id TEXT NOT NULL, output_kind TEXT NOT NULL,
+      output_digest TEXT NOT NULL, access_ids_json TEXT NOT NULL, uncertainty_statement TEXT NOT NULL,
+      known_limitations TEXT, created_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, output_id)
+    );
+    CREATE TABLE IF NOT EXISTS ai_output_dispositions (
+      tenant_id TEXT NOT NULL, institution_id TEXT NOT NULL, output_id TEXT NOT NULL,
+      disposition TEXT NOT NULL, decided_by TEXT NOT NULL, decision_ref TEXT, reason TEXT NOT NULL, decided_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, output_id)
+    );
+    CREATE TRIGGER IF NOT EXISTS trg_ai_accesses_immutable BEFORE UPDATE ON ai_data_accesses
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: AI data accesses are immutable.'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_ai_accesses_no_delete BEFORE DELETE ON ai_data_accesses
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: AI data accesses cannot be deleted.'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_ai_outputs_immutable BEFORE UPDATE ON ai_outputs
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: AI outputs are immutable.'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_ai_outputs_no_delete BEFORE DELETE ON ai_outputs
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: AI outputs cannot be deleted.'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_ai_dispositions_immutable BEFORE UPDATE ON ai_output_dispositions
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: human dispositions are immutable.'); END;
+    CREATE TRIGGER IF NOT EXISTS trg_ai_dispositions_no_delete BEFORE DELETE ON ai_output_dispositions
+    BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: human dispositions cannot be deleted.'); END;
+  `);
+}
+
+export function createAiDataGovernance({ dbPath = ":memory:", sharedServices = null, now = () => Date.now() } = {}) {
+  const db = new DatabaseSync(dbPath);
+  initSchema(db);
+  const iso = () => new Date(now()).toISOString();
+
+  function scope(context) {
+    return [requireText(context?.tenant_id, "context.tenant_id"), requireText(context?.institution_id, "context.institution_id")];
+  }
+
+  async function authorize(context, action, resourceRef, extra = {}) {
+    requireText(context?.actor_ref, "context.actor_ref");
+    if (context?.authenticated === false) throw new Error(`UEP_AUTHORIZATION_DENIED: ${action} denied (UNAUTHENTICATED).`);
+    if (typeof sharedServices?.authorization?.authorizeOperation !== "function") {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: ${action} denied (AUTHORIZATION_SERVICE_UNAVAILABLE).`);
+    }
+    let decision;
+    try {
+      decision = await sharedServices.authorization.authorizeOperation({
+        requesting_domain_id: "ai_learning_companion",
+        action,
+        resource_ref: resourceRef,
+        actor_context: { actor_ref: context.actor_ref, actor_type: context.actor_type ?? null, tenant_id: context.tenant_id, institution_id: context.institution_id, roles: Array.isArray(context.roles) ? context.roles : [], authenticated: true, ...extra },
+        execution_mode: "ONLINE",
+      });
+    } catch (err) {
+      throw new Error(`UEP_AUTHORIZATION_DENIED: ${action} denied (${err instanceof Error ? err.message : "provider_error"}).`);
+    }
+    if (!decision || decision.permitted !== true) throw new Error(`UEP_AUTHORIZATION_DENIED: ${action} denied (${decision?.reason ?? "DENY"}).`);
+    return decision;
+  }
+
+  function requireHuman(context, label) {
+    if (isAutomatedActor(context)) throw new Error(`HUMAN_AUTHORITY_REQUIRED: ${label} must be decided by an accountable person.`);
+  }
+
+  function loadPurpose(context, purposeId) {
+    const row = db.prepare("SELECT * FROM ai_purposes WHERE tenant_id = ? AND institution_id = ? AND purpose_id = ?").get(...scope(context), purposeId);
+    if (!row) throw new Error(`AI_PURPOSE_NOT_FOUND: ${purposeId}`);
+    return { ...row, allowed_fields: JSON.parse(row.allowed_fields_json), ai_systems: JSON.parse(row.ai_systems_json) };
+  }
+
+  return Object.freeze({
+    // A purpose names its use case, lawful basis, one data category, the exact
+    // fields allowed and the AI systems that may use it.
+    async proposeAiPurpose({ context, purpose }) {
+      const [tenantId, institutionId] = scope(context);
+      requireHuman(context, "ai.propose_purpose");
+      const id = requireText(purpose?.purpose_id, "purpose.purpose_id");
+      const fields = requireTextList(purpose.allowed_fields, "purpose.allowed_fields");
+      if (fields.some((f) => /[*%?]/.test(f))) throw new Error("AI_PURPOSE_TOO_BROAD: allowed_fields must name exact fields.");
+      const systems = requireTextList(purpose.ai_systems, "purpose.ai_systems");
+      if (systems.some((s) => /[*%?]/.test(s))) throw new Error("AI_PURPOSE_TOO_BROAD: ai_systems must name exact systems.");
+      const row = {
+        description: requireText(purpose.description, "purpose.description"),
+        use_case: requireText(purpose.use_case, "purpose.use_case"),
+        lawful_basis: requireText(purpose.lawful_basis, "purpose.lawful_basis"),
+        data_category: requireText(purpose.data_category, "purpose.data_category"),
+      };
+      await authorize(context, "ai.propose_purpose", `ai_purpose:${id}`);
+      if (db.prepare("SELECT 1 FROM ai_purposes WHERE tenant_id = ? AND institution_id = ? AND purpose_id = ?").get(tenantId, institutionId, id)) {
+        throw new Error(`AI_PURPOSE_EXISTS: ${id}; purposes are not edited, propose a new one.`);
+      }
+      db.prepare(`
+        INSERT INTO ai_purposes (tenant_id, institution_id, purpose_id, description, use_case, lawful_basis, data_category, allowed_fields_json, ai_systems_json, status, proposed_by, proposed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PROPOSED', ?, ?)
+      `).run(tenantId, institutionId, id, row.description, row.use_case, row.lawful_basis, row.data_category, JSON.stringify(fields), JSON.stringify(systems), context.actor_ref, iso());
+      return Object.freeze({ purpose_id: id, status: "PROPOSED", allowed_fields: Object.freeze(fields), ai_systems: Object.freeze(systems) });
+    },
+
+    async decideAiPurpose({ context, purposeId, approve, note }) {
+      const [tenantId, institutionId] = scope(context);
+      requireHuman(context, "ai.decide_purpose");
+      const p = loadPurpose(context, requireText(purposeId, "purposeId"));
+      if (p.status !== "PROPOSED") throw new Error(`AI_PURPOSE_NOT_PENDING: ${purposeId} is ${p.status}.`);
+      if (p.proposed_by === context.actor_ref) throw new Error("AI_PURPOSE_INDEPENDENT_APPROVAL_REQUIRED: the proposer cannot approve their own purpose.");
+      if (typeof approve !== "boolean") throw new Error("INVALID_FIELD: approve must be true or false.");
+      const text = requireText(note, "note");
+      await authorize(context, "ai.decide_purpose", `ai_purpose:${purposeId}`);
+      db.prepare("UPDATE ai_purposes SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE tenant_id = ? AND institution_id = ? AND purpose_id = ? AND status = 'PROPOSED'")
+        .run(approve ? "APPROVED" : "REJECTED", context.actor_ref, iso(), text, tenantId, institutionId, purposeId);
+      return Object.freeze({ purpose_id: purposeId, status: approve ? "APPROVED" : "REJECTED" });
+    },
+
+    async withdrawAiPurpose({ context, purposeId, reason }) {
+      const [tenantId, institutionId] = scope(context);
+      requireHuman(context, "ai.withdraw_purpose");
+      const why = requireText(reason, "reason");
+      await authorize(context, "ai.withdraw_purpose", `ai_purpose:${purposeId}`);
+      const res = db.prepare("UPDATE ai_purposes SET status = 'WITHDRAWN', decision_note = ? WHERE tenant_id = ? AND institution_id = ? AND purpose_id = ? AND status = 'APPROVED'")
+        .run(why, tenantId, institutionId, requireText(purposeId, "purposeId"));
+      if (res.changes !== 1) throw new Error(`AI_PURPOSE_NOT_ACTIVE: ${purposeId}`);
+      return Object.freeze({ purpose_id: purposeId, status: "WITHDRAWN" });
+    },
+
+    // Data an authorized domain read returned, handed to an AI system for one
+    // purpose. Only the purpose's fields pass; the access is recorded with a
+    // digest of exactly what the AI received.
+    async prepareAiInput({ context, accessId, purposeId, dataCategory, records }) {
+      const [tenantId, institutionId] = scope(context);
+      const aiSystem = requireText(context?.actor_ref, "context.actor_ref");
+      const id = requireText(accessId, "accessId");
+      const p = loadPurpose(context, requireText(purposeId, "purposeId"));
+      if (p.status !== "APPROVED") throw new Error(`AI_PURPOSE_NOT_APPROVED: ${purposeId} is ${p.status}.`);
+      if (!p.ai_systems.includes(aiSystem)) throw new Error(`AI_SYSTEM_NOT_PERMITTED: ${aiSystem} is not named by purpose ${purposeId}.`);
+      if (requireText(dataCategory, "dataCategory") !== p.data_category) {
+        throw new Error(`AI_PURPOSE_CATEGORY_MISMATCH: purpose ${purposeId} covers ${p.data_category}, not ${dataCategory}.`);
+      }
+      if (!Array.isArray(records) || records.length === 0) throw new Error("INVALID_FIELD: records must be a non-empty list.");
+      const decision = await authorize(context, "ai.access_data", `ai_purpose:${purposeId}`, { purpose_id: purposeId, data_category: dataCategory });
+      if (db.prepare("SELECT 1 FROM ai_data_accesses WHERE tenant_id = ? AND institution_id = ? AND access_id = ?").get(tenantId, institutionId, id)) {
+        throw new Error(`AI_ACCESS_ID_EXISTS: ${id}`);
+      }
+      const removed = new Set();
+      const minimized = records.map((r) => {
+        const recordRef = requireText(r?.record_ref, "records[].record_ref");
+        const fields = r.fields && typeof r.fields === "object" ? r.fields : {};
+        const kept = {};
+        for (const [k, v] of Object.entries(fields)) {
+          if (p.allowed_fields.includes(k)) kept[k] = v;
+          else removed.add(k);
+        }
+        return { record_ref: recordRef, fields: kept };
+      });
+      const inputs = minimized.map((m) => ({ record_ref: m.record_ref, digest: `sha256:${createHash("sha256").update(canonical(m.fields)).digest("hex")}` }));
+      db.prepare(`
+        INSERT INTO ai_data_accesses (tenant_id, institution_id, access_id, purpose_id, ai_system_ref, data_category, inputs_json, removed_fields_json, accessed_at, evidence_ref)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(tenantId, institutionId, id, purposeId, aiSystem, dataCategory, JSON.stringify(inputs), JSON.stringify([...removed].sort()), iso(), decision?.evidence_ref ?? null);
+      return Object.freeze({
+        access_id: id,
+        purpose_id: purposeId,
+        records: Object.freeze(minimized.map((m) => Object.freeze({ record_ref: m.record_ref, fields: Object.freeze({ ...m.fields }) }))),
+        removed_fields: Object.freeze([...removed].sort()),
+        input_provenance: Object.freeze(inputs.map((i) => Object.freeze(i))),
+      });
+    },
+
+    // What an AI system produced, from which accesses, with its uncertainty.
+    // Always AI-generated and never authoritative.
+    async recordAiOutput({ context, outputId, accessIds, outputKind, outputDigest, uncertaintyStatement, knownLimitations = null }) {
+      const [tenantId, institutionId] = scope(context);
+      const aiSystem = requireText(context?.actor_ref, "context.actor_ref");
+      const id = requireText(outputId, "outputId");
+      if (!AI_OUTPUT_KINDS.includes(outputKind)) throw new Error(`INVALID_FIELD: outputKind must be one of ${AI_OUTPUT_KINDS.join(", ")}.`);
+      if (typeof outputDigest !== "string" || !SHA256_DIGEST.test(outputDigest)) throw new Error("INVALID_FIELD: outputDigest must be sha256: followed by 64 lowercase hex characters.");
+      const uncertainty = requireText(uncertaintyStatement, "uncertaintyStatement");
+      const ids = requireTextList(accessIds, "accessIds");
+      const accesses = ids.map((a) => {
+        const row = db.prepare("SELECT * FROM ai_data_accesses WHERE tenant_id = ? AND institution_id = ? AND access_id = ?").get(tenantId, institutionId, a);
+        if (!row) throw new Error(`AI_ACCESS_NOT_FOUND: ${a}`);
+        if (row.ai_system_ref !== aiSystem) throw new Error(`AI_PROVENANCE_MISMATCH: ${a} was made by ${row.ai_system_ref}.`);
+        return row;
+      });
+      const purposes = [...new Set(accesses.map((a) => a.purpose_id))];
+      if (purposes.length !== 1) throw new Error("AI_PURPOSE_MIXING_FORBIDDEN: one output cannot combine data accessed for different purposes.");
+      const purpose = loadPurpose(context, purposes[0]);
+      if (purpose.status !== "APPROVED") throw new Error(`AI_PURPOSE_NOT_APPROVED: ${purposes[0]} is ${purpose.status}.`);
+      await authorize(context, "ai.record_output", `ai_output:${id}`, { purpose_id: purposes[0] });
+      if (db.prepare("SELECT 1 FROM ai_outputs WHERE tenant_id = ? AND institution_id = ? AND output_id = ?").get(tenantId, institutionId, id)) {
+        throw new Error(`AI_OUTPUT_ID_EXISTS: ${id}`);
+      }
+      db.prepare(`
+        INSERT INTO ai_outputs (tenant_id, institution_id, output_id, ai_system_ref, purpose_id, output_kind, output_digest, access_ids_json, uncertainty_statement, known_limitations, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(tenantId, institutionId, id, aiSystem, purposes[0], outputKind, outputDigest, JSON.stringify(ids), uncertainty, knownLimitations, iso());
+      return Object.freeze({
+        output_id: id, ai_system_ref: aiSystem, purpose_id: purposes[0], output_kind: outputKind,
+        ai_generated: true, authoritative: false, uncertainty_statement: uncertainty, access_ids: Object.freeze(ids),
+      });
+    },
+
+    // A named person adopts, modifies or rejects an AI output, with a reason.
+    async decideOnAiOutput({ context, outputId, disposition, reason, decisionRef = null }) {
+      const [tenantId, institutionId] = scope(context);
+      requireHuman(context, "ai.decide_on_output");
+      if (!AI_OUTPUT_DISPOSITIONS.includes(disposition)) throw new Error(`INVALID_FIELD: disposition must be one of ${AI_OUTPUT_DISPOSITIONS.join(", ")}.`);
+      const why = requireText(reason, "reason");
+      if (disposition !== "REJECTED") requireText(decisionRef, "decisionRef (the human decision the output fed into)");
+      const out = db.prepare("SELECT output_id FROM ai_outputs WHERE tenant_id = ? AND institution_id = ? AND output_id = ?").get(tenantId, institutionId, requireText(outputId, "outputId"));
+      if (!out) throw new Error(`AI_OUTPUT_NOT_FOUND: ${outputId}`);
+      await authorize(context, "ai.decide_on_output", `ai_output:${outputId}`);
+      if (db.prepare("SELECT 1 FROM ai_output_dispositions WHERE tenant_id = ? AND institution_id = ? AND output_id = ?").get(tenantId, institutionId, outputId)) {
+        throw new Error(`AI_OUTPUT_ALREADY_DECIDED: ${outputId}`);
+      }
+      db.prepare("INSERT INTO ai_output_dispositions (tenant_id, institution_id, output_id, disposition, decided_by, decision_ref, reason, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(tenantId, institutionId, outputId, disposition, context.actor_ref, decisionRef, why, iso());
+      return Object.freeze({ output_id: outputId, disposition, decided_by: context.actor_ref, decision_ref: decisionRef });
+    },
+
+    // The output with its inputs' provenance and any human decision on it.
+    async getAiOutput({ context, outputId }) {
+      const [tenantId, institutionId] = scope(context);
+      await authorize(context, "ai.read_output", `ai_output:${outputId}`);
+      const out = db.prepare("SELECT * FROM ai_outputs WHERE tenant_id = ? AND institution_id = ? AND output_id = ?").get(tenantId, institutionId, requireText(outputId, "outputId"));
+      if (!out) return null;
+      const accessIds = JSON.parse(out.access_ids_json);
+      const inputs = accessIds.flatMap((a) => JSON.parse(db.prepare("SELECT inputs_json FROM ai_data_accesses WHERE tenant_id = ? AND institution_id = ? AND access_id = ?").get(tenantId, institutionId, a).inputs_json));
+      const disp = db.prepare("SELECT disposition, decided_by, decision_ref, reason, decided_at FROM ai_output_dispositions WHERE tenant_id = ? AND institution_id = ? AND output_id = ?").get(tenantId, institutionId, outputId);
+      return Object.freeze({
+        output_id: out.output_id, ai_system_ref: out.ai_system_ref, purpose_id: out.purpose_id, output_kind: out.output_kind,
+        output_digest: out.output_digest, ai_generated: true, authoritative: false,
+        uncertainty_statement: out.uncertainty_statement, known_limitations: out.known_limitations,
+        input_provenance: Object.freeze(inputs.map((i) => Object.freeze(i))),
+        human_disposition: disp ? Object.freeze({ ...disp }) : null,
+      });
+    },
+
+    close() {
+      db.close();
+    },
+  });
+}

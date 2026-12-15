@@ -73,6 +73,7 @@ export * from "./slices/wave1-school-operations-slice.mjs";
 export * from "./slices/extension-governance-slice.mjs";
 export * from "./configuration-service.mjs";
 export * from "./data-governance-service.mjs";
+export * from "./ai-data-governance.mjs";
 export * from "./slices/wave2-academic-finance-collab-slice.mjs";
 export * from "./slices/wave3-ai-and-integrations-slice.mjs";
 export * from "./institutional-console.mjs";
