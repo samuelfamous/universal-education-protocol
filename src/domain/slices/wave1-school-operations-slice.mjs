@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { assertHumanAuthority } from "../../authorization/human-authority.mjs";
 
 export const MAX_LOW_DATA_MANIFEST_BYTES = 4096;
 
@@ -515,6 +516,9 @@ export function createWave1SchoolOperationsSlice({
     // revision; a change must name the current revision and give a reason.
     async recordContentLicense({ context, bundleId, license, mode = "ONLINE" }) {
       assertScope(context);
+      // Whether content may be used and shared is a rights decision made by an
+      // accountable person (Stage 8.4), never by an AI or automated actor.
+      assertHumanAuthority(context, "resources.record_content_license");
       assertNonEmptyString(bundleId, "bundleId");
       if (String(mode).toUpperCase() !== "ONLINE") {
         throw new Error("OFFLINE_LICENSE_CHANGE_FORBIDDEN: licence records must be made online.");

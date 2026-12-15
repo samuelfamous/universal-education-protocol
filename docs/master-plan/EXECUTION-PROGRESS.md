@@ -1653,6 +1653,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 78: Only an accountable person can record a content licence (Stage 8.4, OM-D12)
+
+Branch: `feat/content-license-human-authority`, based on `feat/fee-schedule-revisions`
+
+A content licence decides whether material may be used and shared, and by whom. Stage 8.4 says AI cannot independently make institutional decisions that need human authority. Item 75's report showed OM-D12 had no human-authority check.
+
+Acceptance criteria:
+1. An AI model (by reference or declared type), a system process or an extension cannot record or change a content licence. The call is refused with HUMAN_AUTHORITY_REQUIRED and no licence is stored.
+2. A person can still record a licence, and the record names them.
+3. Registering a content bundle is unchanged. It records material, not a rights decision, and a bundle without a licence cannot be distributed (item 27).
+4. The domain conformance report is regenerated. OM-D12 now shows one human-authority module. The signal is per module, so OM-D08 and OM-D10 also count it because they share the module. The report already says its signals are not completeness evidence.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
