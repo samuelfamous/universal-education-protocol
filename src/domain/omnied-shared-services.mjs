@@ -38,6 +38,9 @@ export function createOmniEdSharedServices({
   authorizeUepAction,
   resolveVerifiedActor = null,
   deliverNotification = null,
+  // Optional server-side recipient resolver: ({ recipient_ref, tenant_id, institution_id })
+  // -> { verified, tenant_id, institution_id }. Without it recipients are labelled UNVERIFIED.
+  resolveRecipient = null,
   executeScopedSearch = null,
   storeFileObject = null,
   readFileObject = null,
@@ -254,29 +257,98 @@ export function createOmniEdSharedServices({
     template_code,
     payload = {}
   }) {
+    const cleanRecipient = requireNonEmptyString(recipient_ref, "recipient_ref");
     const auth = await authorizeOperation({
       requesting_domain_id,
       action: `notify:${requireNonEmptyString(template_code, "template_code")}`,
-      resource_ref: requireNonEmptyString(recipient_ref, "recipient_ref"),
+      resource_ref: cleanRecipient,
       actor_context
     });
 
+    // Recipient resolution: a recipient outside the sender's tenant or institution
+    // is refused. Without a resolver the recipient is explicitly UNVERIFIED.
+    let recipientScope = "UNVERIFIED";
+    if (typeof resolveRecipient === "function") {
+      let resolved = null;
+      try {
+        resolved = await resolveRecipient({
+          recipient_ref: cleanRecipient,
+          tenant_id: auth.actor.tenant_id,
+          institution_id: auth.actor.institution_id
+        });
+      } catch {
+        resolved = null;
+      }
+      const inScope =
+        resolved &&
+        resolved.verified === true &&
+        resolved.tenant_id === auth.actor.tenant_id &&
+        (auth.actor.institution_id === null || auth.actor.institution_id === undefined ||
+          resolved.institution_id === auth.actor.institution_id);
+      if (!inScope) {
+        recordAuditEntry({
+          domain_id: requesting_domain_id,
+          service_name: "notifications",
+          action: "send_notification",
+          tenant_id: auth.actor.tenant_id,
+          institution_id: auth.actor.institution_id,
+          actor_ref: auth.actor.actor_ref,
+          resource_ref: cleanRecipient,
+          outcome: "RECIPIENT_REFUSED",
+          evidence_ref: auth.evidence_ref
+        });
+        throw new Error(`RECIPIENT_OUT_OF_SCOPE: Recipient "${cleanRecipient}" is not a verified recipient in the sender's tenant and institution.`);
+      }
+      recipientScope = "VERIFIED";
+    }
+
+    const notificationId = `ntf-${randomUUID()}`;
+    const queuedAt = nowFn();
+
+    // Delivery status is reported as it actually is: QUEUED when no channel adapter
+    // is configured, DELIVERED_TO_CHANNEL when the adapter accepted it, and
+    // DELIVERY_FAILED when it did not. Failures are recorded, never retried blindly.
+    let deliveryStatus = "QUEUED";
+    let deliveryError = null;
+    if (typeof deliverNotification === "function") {
+      const draft = deepFreeze({
+        notification_id: notificationId,
+        domain_id: requesting_domain_id,
+        tenant_id: auth.actor.tenant_id,
+        institution_id: auth.actor.institution_id,
+        recipient_ref: cleanRecipient,
+        recipient_scope: recipientScope,
+        channel: requireNonEmptyString(channel, "channel"),
+        template_code: template_code.trim(),
+        payload,
+        authorization_evidence_ref: auth.evidence_ref,
+        queued_at: queuedAt
+      });
+      try {
+        await deliverNotification(draft);
+        deliveryStatus = "DELIVERED_TO_CHANNEL";
+      } catch (err) {
+        deliveryStatus = "DELIVERY_FAILED";
+        deliveryError = err instanceof Error ? err.message : "delivery_failed";
+      }
+    }
+
     const message = deepFreeze({
-      notification_id: `ntf-${randomUUID()}`,
+      notification_id: notificationId,
       domain_id: requesting_domain_id,
       tenant_id: auth.actor.tenant_id,
       institution_id: auth.actor.institution_id,
-      recipient_ref: recipient_ref.trim(),
+      recipient_ref: cleanRecipient,
+      recipient_scope: recipientScope,
       channel: requireNonEmptyString(channel, "channel"),
       template_code: template_code.trim(),
       payload,
       authorization_evidence_ref: auth.evidence_ref,
-      queued_at: nowFn()
+      queued_at: queuedAt,
+      delivery_status: deliveryStatus,
+      delivery_error: deliveryError,
+      automatic_retry: false
     });
-
-    if (typeof deliverNotification === "function") {
-      await deliverNotification(message);
-    }
     notificationOutbox.push(message);
 
     recordAuditEntry({
@@ -287,8 +359,9 @@ export function createOmniEdSharedServices({
       institution_id: auth.actor.institution_id,
       actor_ref: auth.actor.actor_ref,
       resource_ref: message.notification_id,
-      outcome: "DISPATCHED",
-      evidence_ref: auth.evidence_ref
+      outcome: deliveryStatus,
+      evidence_ref: auth.evidence_ref,
+      metadata: { recipient_scope: recipientScope }
     });
 
     return message;
@@ -499,7 +572,8 @@ export function createOmniEdSharedServices({
     authorization: Object.freeze({ authorizeOperation }),
     notifications: Object.freeze({
       sendNotification,
-      listOutbox: () => Object.freeze(notificationOutbox.slice())
+      listOutbox: ({ tenant_id = null } = {}) =>
+        Object.freeze(tenant_id ? notificationOutbox.filter((m) => m.tenant_id === tenant_id) : notificationOutbox.slice())
     }),
     search: Object.freeze({ querySearch }),
     files: Object.freeze({ registerFile, readFile }),

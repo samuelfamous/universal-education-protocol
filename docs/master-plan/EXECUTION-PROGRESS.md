@@ -123,6 +123,21 @@ Not changed, by design: `docs/acceptance/MATURITY_CLASSIFICATION_LEDGER.md` and 
 
 Status: closed. Release gate PASS.
 
+## Item 8: Communication infrastructure safeguards (Stage 5.3)
+
+Branch: `feat/communication-safeguards`, based on `feat/domain-catalogue-reconciliation`
+
+Acceptance criteria:
+1. Delivery status is reported as it actually is. A notification is `QUEUED` when no channel adapter is configured, `DELIVERED_TO_CHANNEL` when the adapter accepts it, and `DELIVERY_FAILED` when it does not. Previously every send was audited as `DISPATCHED`, and a failing adapter lost the message and its audit record.
+2. No blind retries. A failed delivery is recorded with `automatic_retry: false`.
+3. Recipient resolution. With a configured `resolveRecipient`, a recipient that is unverified or outside the sender's tenant or institution is refused and audited as `RECIPIENT_REFUSED`. A resolver failure also refuses. Without a resolver, the recipient is labelled `UNVERIFIED`.
+4. The outbox can be reviewed per tenant.
+5. Regression tests pass, existing tests pass, and the release gate passes.
+
+Not decided here, because it needs governance: safeguarding-specific communication rules (which channels may carry safeguarding content, quiet hours, retention periods). Section 3.4 says these must not be invented.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
