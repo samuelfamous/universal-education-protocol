@@ -61,6 +61,10 @@ export function createOmniEdSharedServices({
   restrictedSearchNamespaces = [],
   storeFileObject = null,
   readFileObject = null,
+  // Obligation verifier: ({ obligations, decision, domain_id, action, resource_ref, actor })
+  // -> { satisfied: true, verified: true } only when every obligation attached to a
+  // PERMIT has been met. A PERMIT that carries obligations is refused without it.
+  verifyObligations = null,
   nowFn = () => new Date().toISOString(),
   // Production must verify identity server-side. Without a resolver, caller
   // claims are accepted only outside production and are labelled CALLER_ASSERTED.
@@ -241,7 +245,46 @@ export function createOmniEdSharedServices({
       actor_context: identity
     });
 
-    const permitted = Boolean(decision && decision.permitted === true);
+    let permitted = Boolean(decision && decision.permitted === true);
+    let denialReason = decision?.reason ?? "DENY";
+    const obligations = decision?.obligations;
+    const hasObligations =
+      obligations !== undefined && obligations !== null &&
+      !(Array.isArray(obligations) && obligations.length === 0);
+    let obligationStatus = hasObligations ? "UNVERIFIED" : "NONE";
+    if (permitted && hasObligations) {
+      if (!Array.isArray(obligations)) {
+        permitted = false;
+        denialReason = "OBLIGATIONS_MALFORMED";
+      } else if (typeof verifyObligations !== "function") {
+        permitted = false;
+        denialReason = "OBLIGATIONS_UNSATISFIED: OBLIGATION_VERIFIER_UNAVAILABLE";
+      } else {
+        let result;
+        try {
+          result = await verifyObligations({
+            obligations: deepFreeze(structuredClone(obligations)),
+            decision: deepFreeze(structuredClone(decision)),
+            domain_id: domainId,
+            action: cleanAction,
+            resource_ref,
+            actor: identity
+          });
+        } catch {
+          result = null;
+        }
+        if (!result || result.satisfied !== true || result.verified !== true) {
+          permitted = false;
+          denialReason = "OBLIGATIONS_UNSATISFIED: OBLIGATION_VERIFICATION_FAILED";
+        } else {
+          obligationStatus = "SATISFIED";
+        }
+      }
+    }
+    const evidenceRef =
+      typeof decision?.evidence_ref === "string" && decision.evidence_ref.trim() !== ""
+        ? decision.evidence_ref
+        : null;
     recordAuditEntry({
       domain_id: domainId,
       service_name: "authorization",
@@ -251,12 +294,13 @@ export function createOmniEdSharedServices({
       actor_ref: identity.actor_ref,
       resource_ref,
       outcome: permitted ? "PERMIT" : "DENY",
-      evidence_ref: decision?.evidence_ref ?? null
+      evidence_ref: evidenceRef,
+      metadata: { obligation_status: obligationStatus, decision_evidence: evidenceRef ? "PROVIDED" : "NOT_PROVIDED" }
     });
 
     if (!permitted) {
       throw new Error(
-        `UEP_AUTHORIZATION_DENIED: Shared authorization denied "${domainId}.${cleanAction}" (${decision?.reason ?? "DENY"}).`
+        `UEP_AUTHORIZATION_DENIED: Shared authorization denied "${domainId}.${cleanAction}" (${denialReason}).`
       );
     }
 
@@ -265,7 +309,10 @@ export function createOmniEdSharedServices({
       decision: "PERMIT",
       domain_id: domainId,
       policy_scope: domain.authority.policy_scope,
-      evidence_ref: decision.evidence_ref ?? `uep-shared-${randomUUID()}`,
+      // No evidence is invented: when the decision carried none, this is null.
+      evidence_ref: evidenceRef,
+      decision_evidence: evidenceRef ? "PROVIDED" : "NOT_PROVIDED",
+      obligation_status: obligationStatus,
       actor: identity
     });
   }

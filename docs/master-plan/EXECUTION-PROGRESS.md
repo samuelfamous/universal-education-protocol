@@ -1361,6 +1361,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 59: Shared authorization enforces obligations and invents no evidence (Stage 2.7)
+
+Branch: `feat/authorization-obligations`, based on `feat/sensitive-search-audit`
+
+Stage 2.7 says obligations must be satisfied before protected execution. The shared authorization service dropped any obligations on a PERMIT. When the decision carried no evidence reference, it also made one up (`uep-shared-<uuid>`), which is synthetic evidence.
+
+Acceptance criteria:
+1. A PERMIT that carries obligations is refused when no obligation verifier is configured, and the audit records the obligations as unverified.
+2. It is also refused when the verifier says the obligations are not satisfied, gives an ambiguous answer or fails. Obligations that are not a list are refused.
+3. Only an answer of satisfied and verified permits the operation. The verifier receives frozen copies of the obligations and the decision, with the action, resource and actor.
+4. A decision with no obligations behaves as before. A DENY stays a DENY and the verifier is never called.
+5. When the decision carries no evidence reference, the result and the audit entry record null and say the evidence was not provided. Nothing is invented.
+6. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
