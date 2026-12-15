@@ -144,11 +144,30 @@ export function createAssessmentAndRecordsSlice({
   sharedServices,
   dataBoundary,
   offlineBridge = null,
+  now = () => Date.now(),
 } = {}) {
   if (!sharedServices || !dataBoundary) {
     throw new Error("SLICE_DEPENDENCY_MISSING: sharedServices and dataBoundary are required.");
   }
   const db = openSliceDb(dbPath);
+  // Authoritative (online) records are timed by the server; a caller-supplied
+  // time could backdate a submission, a grade, a transcript entry or a
+  // credential. An offline capture may carry the device's time, which stays
+  // provisional until it is synchronized.
+  function checkCallerTime(record, field, mode, label) {
+    const supplied = record?.[field];
+    if (supplied === undefined || supplied === null) return;
+    if (mode === "ONLINE") {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server for an online write.`);
+    }
+    if (typeof supplied !== "string" || !Number.isFinite(Date.parse(supplied))) {
+      throw new Error(`INVALID_SLICE_INPUT: ${label}.${field} is not a valid time.`);
+    }
+  }
+  function writeTime(record, field, mode, label) {
+    checkCallerTime(record, field, mode, label);
+    return record?.[field] ?? new Date(now()).toISOString();
+  }
   db.exec(`
     CREATE TABLE IF NOT EXISTS assessment_definitions (
       assessment_id TEXT NOT NULL,
@@ -349,6 +368,7 @@ export function createAssessmentAndRecordsSlice({
   return Object.freeze({
     // 39.4.1 — Assessment Design, Rubrics, Grading Criteria & Versioning
     async defineAssessment({ context, assessment, mode = "ONLINE" }) {
+      checkCallerTime(assessment, "updated_at", mode, "assessment");
       assertNonEmptyString(assessment?.assessment_id, "assessment.assessment_id");
       assertNonEmptyString(assessment?.course_code, "assessment.course_code");
       assertNonEmptyString(assessment?.title, "assessment.title");
@@ -399,7 +419,7 @@ export function createAssessmentAndRecordsSlice({
       });
 
       const status = mode === "ONLINE" ? "PUBLISHED" : "PROVISIONAL_OFFLINE";
-      const now = assessment.updated_at ?? new Date().toISOString();
+      const now = writeTime(assessment, "updated_at", mode, "assessment");
 
       db.prepare(`
         INSERT INTO assessment_definitions (
@@ -455,6 +475,7 @@ export function createAssessmentAndRecordsSlice({
 
     // 39.4.1 & 39.4.5 — Learner Assessment Attempt & Submission Capture (retains exact assessment_version)
     async submitAssessmentAttempt({ context, attempt, mode = "ONLINE" }) {
+      checkCallerTime(attempt, "submitted_at", mode, "attempt");
       assertNonEmptyString(attempt?.attempt_id, "attempt.attempt_id");
       assertNonEmptyString(attempt?.assessment_id, "attempt.assessment_id");
       assertNonEmptyString(attempt?.learner_ref, "attempt.learner_ref");
@@ -490,7 +511,7 @@ export function createAssessmentAndRecordsSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "SUBMITTED" : "PROVISIONAL_OFFLINE";
-      const submittedAt = attempt.submitted_at ?? new Date().toISOString();
+      const submittedAt = writeTime(attempt, "submitted_at", mode, "attempt");
 
       db.prepare(`
         INSERT INTO assessment_attempts (
@@ -531,6 +552,7 @@ export function createAssessmentAndRecordsSlice({
 
     // 39.4.2 & 39.4.5 — Educator Marking & Scoring (optimistic concurrency; never overwrites silently; not yet official transcript)
     async recordAssessmentEvaluation({ context, evaluation, mode = "ONLINE" }) {
+      checkCallerTime(evaluation, "graded_at", mode, "evaluation");
       assertNonEmptyString(evaluation?.evaluation_id, "evaluation.evaluation_id");
       assertNonEmptyString(evaluation?.learner_ref, "evaluation.learner_ref");
       assertNonEmptyString(evaluation?.course_code, "evaluation.course_code");
@@ -597,7 +619,7 @@ export function createAssessmentAndRecordsSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const gradedAt = evaluation.graded_at ?? new Date().toISOString();
+      const gradedAt = writeTime(evaluation, "graded_at", mode, "evaluation");
 
       db.prepare(`
         INSERT INTO assessment_evaluations (
@@ -713,7 +735,7 @@ export function createAssessmentAndRecordsSlice({
         );
       }
 
-      const approvedAt = new Date().toISOString();
+      const approvedAt = new Date(now()).toISOString();
       const updated = db.prepare(`
         UPDATE assessment_evaluations
         SET approval_status = ?,
@@ -741,6 +763,7 @@ export function createAssessmentAndRecordsSlice({
 
     // 39.4.3 & 39.4.4 — Official Academic Transcript Entry (Online + Human-Accountable Only)
     async appendTranscriptEntry({ context, entry, mode = "ONLINE" }) {
+      checkCallerTime(entry, "recorded_at", mode, "entry");
       if (mode !== "ONLINE") {
         throw new Error("OFFLINE_TRANSCRIPT_FINALIZATION_FORBIDDEN: Official transcript entries require ONLINE UEP authority.");
       }
@@ -785,7 +808,7 @@ export function createAssessmentAndRecordsSlice({
         payload,
       });
 
-      const recordedAt = entry.recorded_at ?? new Date().toISOString();
+      const recordedAt = writeTime(entry, "recorded_at", "ONLINE", "entry");
       insertTranscript.run(
         entry.entry_id,
         context.tenant_id,
@@ -818,6 +841,7 @@ export function createAssessmentAndRecordsSlice({
 
     // 39.4.4 & 39.4.6 — Append-Only Academic Record Correction (No Silent Overwrites)
     async correctTranscriptEntry({ context, correction, mode = "ONLINE" }) {
+      checkCallerTime(correction, "recorded_at", mode, "correction");
       if (mode !== "ONLINE") {
         throw new Error("OFFLINE_TRANSCRIPT_CORRECTION_FORBIDDEN: Official academic record corrections require ONLINE UEP authority.");
       }
@@ -866,7 +890,7 @@ export function createAssessmentAndRecordsSlice({
       }
 
       const credits = typeof correction.credits === "number" ? correction.credits : prior.credits;
-      const recordedAt = correction.recorded_at ?? new Date().toISOString();
+      const recordedAt = writeTime(correction, "recorded_at", "ONLINE", "correction");
 
       // Superseding the old entry and inserting its replacement happen together.
       // If the insert fails (for example a reused entry id), the old entry stays
@@ -920,6 +944,7 @@ export function createAssessmentAndRecordsSlice({
 
     // 39.4.3 & 39.4.4 — Verifiable Credential Issuance & Revocation (Course Completion != Qualification; Explicit Award)
     async issueCredential({ context, credential, mode = "ONLINE" }) {
+      checkCallerTime(credential, "issued_at", mode, "credential");
       if (mode !== "ONLINE") {
         throw new Error("OFFLINE_CREDENTIAL_ISSUANCE_FORBIDDEN: Verifiable credentials require ONLINE UEP authority.");
       }
@@ -957,7 +982,7 @@ export function createAssessmentAndRecordsSlice({
         },
       });
 
-      const issuedAt = credential.issued_at ?? new Date().toISOString();
+      const issuedAt = writeTime(credential, "issued_at", "ONLINE", "credential");
       insertCredential.run(
         credential.credential_id,
         context.tenant_id,
@@ -1093,7 +1118,7 @@ export function createAssessmentAndRecordsSlice({
         payload,
       });
 
-      const ingestedAt = new Date().toISOString();
+      const ingestedAt = new Date(now()).toISOString();
       db.prepare(`
         INSERT INTO learning_evidence_handoffs (
           handoff_id, tenant_id, institution_id, learner_ref, contract_type,

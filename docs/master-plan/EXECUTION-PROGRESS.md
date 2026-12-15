@@ -1409,6 +1409,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 62: Academic records are timed by the server (Stage 5, academic integrity)
+
+Branch: `feat/academic-record-times`, based on `feat/membership-change-times`
+
+The assessment and records slice stored the caller's time for assessment definitions, submissions, grades, transcript entries, transcript corrections and credentials. A late submission could be recorded as on time, and a transcript entry or credential could be backdated.
+
+Acceptance criteria:
+1. An online write of any of those six records that supplies its own time is refused with CALLER_TIMESTAMP_REFUSED, before anything is authorized or written.
+2. Online records carry the slice's clock. Approval and handoff intake times also use the slice's clock instead of the machine clock.
+3. An offline submission, definition or grade may carry the device's time. It stays PROVISIONAL_OFFLINE and non-authoritative, and a device time that cannot be read is refused.
+4. No existing test supplied these times, so no existing test changed.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
