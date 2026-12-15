@@ -21,6 +21,19 @@ function assertScope(context, requiredTenantId = null, requiredInstitutionId = n
   }
 }
 
+// Booking times must carry an explicit offset (Z or +hh:mm) so that two
+// devices in different time zones cannot disagree about whether slots overlap.
+const EXPLICIT_OFFSET_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+
+function normalizeBookingTime(value, fieldName) {
+  if (typeof value !== "string" || !EXPLICIT_OFFSET_TIMESTAMP.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new Error(`INVALID_FIELD: ${fieldName} must be an ISO 8601 timestamp with an explicit offset.`);
+  }
+  return new Date(value).toISOString();
+}
+
+export const RESOURCE_BOOKING_STATUS = Object.freeze({ CONFIRMED: "CONFIRMED", CANCELLED: "CANCELLED" });
+
 function computeManifestDigest(obj) {
   return crypto.createHash("sha256").update(JSON.stringify(obj)).digest("hex");
 }
@@ -133,6 +146,35 @@ function initSchema(db) {
       evidence_ref TEXT,
       PRIMARY KEY (tenant_id, institution_id, entity_type, entity_id, revision)
     );
+
+    CREATE TABLE IF NOT EXISTS operations_resource_bookings (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      booking_id TEXT NOT NULL,
+      resource_ref TEXT NOT NULL,
+      facility_ref TEXT NOT NULL,
+      purpose TEXT NOT NULL,
+      starts_at TEXT NOT NULL,
+      ends_at TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('CONFIRMED', 'CANCELLED')),
+      booked_by TEXT NOT NULL,
+      booked_at TEXT NOT NULL,
+      evidence_ref TEXT,
+      cancelled_by TEXT,
+      cancelled_at TEXT,
+      cancellation_reason TEXT,
+      PRIMARY KEY (tenant_id, institution_id, booking_id),
+      CHECK (starts_at < ends_at)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_resource_bookings_slot
+      ON operations_resource_bookings (tenant_id, institution_id, resource_ref, status, starts_at);
+
+    CREATE TRIGGER IF NOT EXISTS trg_resource_bookings_no_delete
+    BEFORE DELETE ON operations_resource_bookings
+    BEGIN
+      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: bookings are cancelled, never deleted.");
+    END;
 
     CREATE TRIGGER IF NOT EXISTS trg_operations_history_no_update
     BEFORE UPDATE ON operations_change_history
@@ -586,6 +628,140 @@ export function createWave1SchoolOperationsSlice({
       return Object.freeze(
         rows.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))
       );
+    },
+
+    // Stage 7.6 resource allocation: a room or piece of equipment can hold only
+    // one confirmed booking at a time. Booking is online only, because only the
+    // authoritative store can see every other booking; an offline device could
+    // not prove the slot is free.
+    async bookResource({ context, booking, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(booking?.booking_id, "booking.booking_id");
+      assertNonEmptyString(booking?.resource_ref, "booking.resource_ref");
+      assertNonEmptyString(booking?.facility_ref, "booking.facility_ref");
+      assertNonEmptyString(booking?.purpose, "booking.purpose");
+      const startsAt = normalizeBookingTime(booking.starts_at, "booking.starts_at");
+      const endsAt = normalizeBookingTime(booking.ends_at, "booking.ends_at");
+      if (!(startsAt < endsAt)) {
+        throw new Error("INVALID_FIELD: booking.ends_at must be after booking.starts_at.");
+      }
+      if (String(mode).toUpperCase() === "OFFLINE") {
+        throw new Error("OFFLINE_BOOKING_FORBIDDEN: resource bookings need the authoritative store to check for conflicts.");
+      }
+      const decision = await authorize({
+        domainId: "institutional_operations",
+        action: "operations.book_resource",
+        resourceRef: `resource:${booking.resource_ref}`,
+        context,
+        mode: "ONLINE",
+      });
+
+      db.exec("BEGIN IMMEDIATE");
+      let inTransaction = true;
+      try {
+        const existing = db.prepare(`
+          SELECT * FROM operations_resource_bookings WHERE tenant_id = ? AND institution_id = ? AND booking_id = ?
+        `).get(context.tenant_id, context.institution_id, booking.booking_id);
+        if (existing) {
+          const same = existing.resource_ref === booking.resource_ref && existing.facility_ref === booking.facility_ref
+            && existing.purpose === booking.purpose && existing.starts_at === startsAt && existing.ends_at === endsAt
+            && existing.status === RESOURCE_BOOKING_STATUS.CONFIRMED;
+          if (!same) {
+            throw new Error(`BOOKING_ID_CONFLICT: ${booking.booking_id} already exists with different details or is cancelled.`);
+          }
+          db.exec("COMMIT");
+          inTransaction = false;
+          return Object.freeze({ ...existing, replayed: true });
+        }
+        // Half-open intervals: a booking ending at 10:00 does not clash with one starting at 10:00.
+        const clash = db.prepare(`
+          SELECT booking_id, starts_at, ends_at FROM operations_resource_bookings
+          WHERE tenant_id = ? AND institution_id = ? AND resource_ref = ? AND status = 'CONFIRMED'
+            AND starts_at < ? AND ? < ends_at
+          ORDER BY starts_at LIMIT 1
+        `).get(context.tenant_id, context.institution_id, booking.resource_ref, endsAt, startsAt);
+        if (clash) {
+          throw new Error(
+            `RESOURCE_BOOKING_CONFLICT: ${booking.resource_ref} is already booked by ${clash.booking_id} from ${clash.starts_at} to ${clash.ends_at}.`
+          );
+        }
+        const row = {
+          tenant_id: context.tenant_id,
+          institution_id: context.institution_id,
+          booking_id: booking.booking_id,
+          resource_ref: booking.resource_ref,
+          facility_ref: booking.facility_ref,
+          purpose: booking.purpose,
+          starts_at: startsAt,
+          ends_at: endsAt,
+          status: RESOURCE_BOOKING_STATUS.CONFIRMED,
+          booked_by: context.actor_ref,
+          booked_at: new Date().toISOString(),
+          evidence_ref: decision?.evidence_ref ?? null,
+        };
+        db.prepare(`
+          INSERT INTO operations_resource_bookings (
+            tenant_id, institution_id, booking_id, resource_ref, facility_ref, purpose,
+            starts_at, ends_at, status, booked_by, booked_at, evidence_ref
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(...Object.values(row));
+        db.exec("COMMIT");
+        inTransaction = false;
+        return Object.freeze({ ...row, cancelled_by: null, cancelled_at: null, cancellation_reason: null, replayed: false });
+      } catch (err) {
+        if (inTransaction) db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+
+    // Cancelling frees the slot but keeps the booking, with who cancelled it and why.
+    async cancelResourceBooking({ context, bookingId, reason, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(bookingId, "bookingId");
+      assertNonEmptyString(reason, "reason");
+      if (String(mode).toUpperCase() === "OFFLINE") {
+        throw new Error("OFFLINE_BOOKING_FORBIDDEN: resource bookings are changed online only.");
+      }
+      await authorize({
+        domainId: "institutional_operations",
+        action: "operations.cancel_resource_booking",
+        resourceRef: `booking:${bookingId}`,
+        context,
+        mode: "ONLINE",
+      });
+      const now = new Date().toISOString();
+      const result = db.prepare(`
+        UPDATE operations_resource_bookings
+        SET status = 'CANCELLED', cancelled_by = ?, cancelled_at = ?, cancellation_reason = ?
+        WHERE tenant_id = ? AND institution_id = ? AND booking_id = ? AND status = 'CONFIRMED'
+      `).run(context.actor_ref, now, reason, context.tenant_id, context.institution_id, bookingId);
+      if (result.changes !== 1) {
+        const exists = db.prepare(`
+          SELECT status FROM operations_resource_bookings WHERE tenant_id = ? AND institution_id = ? AND booking_id = ?
+        `).get(context.tenant_id, context.institution_id, bookingId);
+        throw new Error(exists
+          ? `BOOKING_NOT_ACTIVE: ${bookingId} is ${exists.status}.`
+          : `BOOKING_NOT_FOUND: ${bookingId}.`);
+      }
+      return Object.freeze({ booking_id: bookingId, status: RESOURCE_BOOKING_STATUS.CANCELLED, cancelled_by: context.actor_ref, cancelled_at: now, cancellation_reason: reason });
+    },
+
+    // Authorized read of a resource's bookings, optionally limited to a window.
+    async listResourceBookings({ context, resourceRef, from = null, to = null, includeCancelled = false }) {
+      assertScope(context);
+      assertNonEmptyString(resourceRef, "resourceRef");
+      const fromAt = from === null ? null : normalizeBookingTime(from, "from");
+      const toAt = to === null ? null : normalizeBookingTime(to, "to");
+      await authorize({ domainId: "institutional_operations", action: "operations.list_resource_bookings", resourceRef: `resource:${resourceRef}`, context, mode: "ONLINE" });
+      const rows = db.prepare(`
+        SELECT * FROM operations_resource_bookings
+        WHERE tenant_id = ? AND institution_id = ? AND resource_ref = ?
+          AND (? = 1 OR status = 'CONFIRMED')
+          AND (? IS NULL OR ends_at > ?)
+          AND (? IS NULL OR starts_at < ?)
+        ORDER BY starts_at, booking_id
+      `).all(context.tenant_id, context.institution_id, resourceRef, includeCancelled ? 1 : 0, fromAt, fromAt, toAt, toAt);
+      return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
     },
 
     async recordFamilyNotice({ context, notice, mode = "ONLINE" }) {

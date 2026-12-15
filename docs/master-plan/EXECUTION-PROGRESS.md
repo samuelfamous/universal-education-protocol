@@ -404,6 +404,24 @@ Not built here (needs an operations owner): approval workflows for operations ta
 
 Status: closed. Release gate PASS.
 
+## Item 23: Room and equipment bookings with conflict detection (Stage 7.6, OM-D10)
+
+Branch: `feat/resource-bookings`, based on `feat/operations-integrity`
+
+Acceptance criteria:
+1. `bookResource` books a room or piece of equipment (`resource_ref`) for a time slot. A resource can hold only one confirmed booking at a time. An overlapping booking is refused (`RESOURCE_BOOKING_CONFLICT`), and the error names the booking it clashes with. The check and the insert happen in one transaction.
+2. Slots are half-open, so a booking that ends at 10:00 does not clash with one that starts at 10:00. Different resources and different institutions never clash.
+3. Times must be ISO 8601 with an explicit offset (`Z` or `+hh:mm`). They are stored in UTC, so devices in different time zones agree on overlaps. The end must be after the start. No maximum length or booking window is set, because the plan gives no value for either.
+4. Booking and cancelling are online only (`OFFLINE_BOOKING_FORBIDDEN`), because only the authoritative store can see every other booking.
+5. Replaying the same booking returns it unchanged. Reusing a booking id with different details, or the id of a cancelled booking, is refused (`BOOKING_ID_CONFLICT`).
+6. `cancelResourceBooking` requires a reason and frees the slot. The record stays, with who cancelled it, when, and why. Bookings cannot be deleted.
+7. Booking (`operations.book_resource`), cancelling (`operations.cancel_resource_booking`) and listing (`operations.list_resource_bookings`) are authorized and fail closed. Listing is institution-scoped and can be limited to a time window.
+8. Regression tests (`tests/domain/resource-bookings.test.mjs`): all 8 fail on the old code and pass on the new one. Existing tests pass, and the release gate passes.
+
+Not built here: timetable generation, recurring bookings, room capacity, and booking approval rules. These need values and rules from an operations owner.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
