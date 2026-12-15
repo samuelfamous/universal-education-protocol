@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EXECUTION_MODES } from "./domain-registration-contract.mjs";
 import { createUniversalDomainRegistry } from "./universal-domain-registry.mjs";
 import { createDomainLifecycleManager } from "./domain-lifecycle-manager.mjs";
@@ -535,13 +536,17 @@ export function createWave5CrossDomainPlatformSuite({
   }
 
   async function runInstitutionalOperationsFlow({ learnerRef = "learner-w5-4" } = {}) {
+    // The demo bundle's content is its manifest, so its digest and size are real.
+    const manifest = { title: "Offline Science Pack v1", version: "1.0.0" };
+    const manifestBytes = Buffer.from(JSON.stringify(manifest), "utf8");
     const bundle = await wave1.registerContentBundle({
       context: ctx,
       bundle: {
         bundle_id: `bundle-${learnerRef}`,
         subject_code: "STEM-101",
-        content_digest: "sha256-w5-bundle-01",
-        manifest: { title: "Offline Science Pack v1", version: "1.0.0" },
+        content_digest: `sha256:${createHash("sha256").update(manifestBytes).digest("hex")}`,
+        size_bytes: manifestBytes.length,
+        manifest,
       },
     });
 

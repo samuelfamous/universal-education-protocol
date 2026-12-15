@@ -32,6 +32,16 @@ function normalizeBookingTime(value, fieldName) {
   return new Date(value).toISOString();
 }
 
+// Stage 7.9 content distribution scopes. These are the only scopes a licence
+// record can grant; anything else is refused.
+export const CONTENT_DISTRIBUTION_SCOPE = Object.freeze({
+  INSTITUTION_ONLY: "INSTITUTION_ONLY",
+  TENANT: "TENANT",
+  OPEN: "OPEN",
+});
+
+const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
+
 export const RESOURCE_BOOKING_STATUS = Object.freeze({ CONFIRMED: "CONFIRMED", CANCELLED: "CANCELLED" });
 
 function computeManifestDigest(obj) {
@@ -204,6 +214,42 @@ function initSchema(db) {
   addColumn("family_notices", "acknowledged_by", "TEXT");
   addColumn("family_notices", "acknowledged_at", "TEXT");
   addColumn("parental_consents", "guardian_verification", "TEXT NOT NULL DEFAULT 'UNVERIFIED'");
+  // Stage 7.9 content versioning: a bundle may name the bundle it replaces.
+  addColumn("content_bundles", "supersedes_bundle_id", "TEXT");
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_content_bundles_single_successor
+      ON content_bundles (tenant_id, institution_id, supersedes_bundle_id) WHERE supersedes_bundle_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS content_licenses (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      bundle_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      license_id TEXT NOT NULL,
+      rights_holder TEXT NOT NULL,
+      attribution_text TEXT NOT NULL,
+      source_ref TEXT NOT NULL,
+      distribution_scope TEXT NOT NULL CHECK (distribution_scope IN ('INSTITUTION_ONLY', 'TENANT', 'OPEN')),
+      valid_until TEXT,
+      change_reason TEXT,
+      recorded_by TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      evidence_ref TEXT,
+      PRIMARY KEY (tenant_id, institution_id, bundle_id, revision)
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_content_licenses_no_update
+    BEFORE UPDATE ON content_licenses
+    BEGIN
+      SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: licence records are immutable; record a new revision.');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_content_licenses_no_delete
+    BEFORE DELETE ON content_licenses
+    BEGIN
+      SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: licence records cannot be deleted.');
+    END;
+  `);
   // One successor per consent record. Older data that already forked keeps
   // working: the index is skipped and those chains read as ambiguous (not consent).
   try {
@@ -244,6 +290,16 @@ export function createWave1SchoolOperationsSlice({
       throw new Error(`GUARDIAN_AUTHORITY_REFUSED: ${guardianRef} has no verified authority for ${learnerRef}.`);
     }
     return "VERIFIED";
+  }
+
+  function readCurrentLicense(context, bundleId) {
+    const row = db.prepare(`
+      SELECT revision, license_id, rights_holder, attribution_text, source_ref, distribution_scope, valid_until,
+             change_reason, recorded_by, recorded_at, evidence_ref
+      FROM content_licenses WHERE tenant_id = ? AND institution_id = ? AND bundle_id = ?
+      ORDER BY revision DESC LIMIT 1
+    `).get(context.tenant_id, context.institution_id, bundleId);
+    return row ? Object.freeze({ ...row }) : null;
   }
 
   // The current consent records for a learner, guardian and scope: those no
@@ -354,8 +410,18 @@ export function createWave1SchoolOperationsSlice({
       assertNonEmptyString(bundle?.bundle_id, "bundle.bundle_id");
       assertNonEmptyString(bundle?.subject_code, "bundle.subject_code");
       assertNonEmptyString(bundle?.content_digest, "bundle.content_digest");
+      if (!SHA256_DIGEST.test(bundle.content_digest)) {
+        throw new Error("INVALID_FIELD: bundle.content_digest must be sha256: followed by 64 lowercase hex characters.");
+      }
       const title = typeof bundle.title === "string" && bundle.title.trim() ? bundle.title.trim() : bundle.bundle_id;
-      const sizeBytes = Number.isFinite(Number(bundle.size_bytes)) ? Number(bundle.size_bytes) : 1024;
+      // The size is the real size of the content; no default is assumed.
+      if (typeof bundle.size_bytes !== "number" || !Number.isSafeInteger(bundle.size_bytes) || bundle.size_bytes < 0) {
+        throw new Error("INVALID_FIELD: bundle.size_bytes must be a non-negative integer.");
+      }
+      const sizeBytes = bundle.size_bytes;
+      const supersedesBundleId = typeof bundle.supersedes_bundle_id === "string" && bundle.supersedes_bundle_id.trim()
+        ? bundle.supersedes_bundle_id.trim()
+        : null;
       const manifestBytes = Buffer.byteLength(JSON.stringify(bundle), "utf8");
       if (manifestBytes > MAX_LOW_DATA_MANIFEST_BYTES) {
         throw new Error(`LOW_DATA_MANIFEST_EXCEEDED: Bundle manifest (${manifestBytes}B) exceeds 4096B low-data limit.`);
@@ -375,6 +441,22 @@ export function createWave1SchoolOperationsSlice({
       `).get(context.tenant_id, context.institution_id, bundle.bundle_id);
       if (existing) {
         throw new Error(`CONFLICT_ALREADY_EXISTS: Content bundle ${bundle.bundle_id} already exists.`);
+      }
+      // A new version names the bundle it replaces: same subject, and only the
+      // current version can be replaced, so there is one line of versions.
+      if (supersedesBundleId) {
+        const prior = db.prepare(`
+          SELECT subject_code FROM content_bundles WHERE tenant_id = ? AND institution_id = ? AND bundle_id = ?
+        `).get(context.tenant_id, context.institution_id, supersedesBundleId);
+        if (!prior || prior.subject_code !== bundle.subject_code) {
+          throw new Error(`CONTENT_VERSION_INVALID: ${supersedesBundleId} is not a bundle for subject ${bundle.subject_code}.`);
+        }
+        const successor = db.prepare(`
+          SELECT bundle_id FROM content_bundles WHERE tenant_id = ? AND institution_id = ? AND supersedes_bundle_id = ?
+        `).get(context.tenant_id, context.institution_id, supersedesBundleId);
+        if (successor) {
+          throw new Error(`CONTENT_VERSION_ALREADY_SUPERSEDED: ${supersedesBundleId} was already replaced by ${successor.bundle_id}.`);
+        }
       }
 
       const offlineMeta = await maybeQueueOffline({
@@ -397,8 +479,8 @@ export function createWave1SchoolOperationsSlice({
         INSERT INTO content_bundles (
           tenant_id, institution_id, bundle_id, subject_code, title,
           content_digest, manifest_digest, size_bytes, authoritative_acceptance,
-          recorded_by, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          recorded_by, recorded_at, supersedes_bundle_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         context.tenant_id,
         context.institution_id,
@@ -410,7 +492,8 @@ export function createWave1SchoolOperationsSlice({
         sizeBytes,
         offlineMeta.authoritative_acceptance ? 1 : 0,
         context.actor_ref,
-        now
+        now,
+        supersedesBundleId
       );
 
       return Object.freeze({
@@ -420,9 +503,99 @@ export function createWave1SchoolOperationsSlice({
         content_digest: bundle.content_digest,
         manifest_digest: manifestDigest,
         size_bytes: sizeBytes,
+        supersedes_bundle_id: supersedesBundleId,
+        license_status: "UNLICENSED",
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
+      });
+    },
+
+    // Licence, attribution and provenance for a bundle. The first record needs no
+    // revision; a change must name the current revision and give a reason.
+    async recordContentLicense({ context, bundleId, license, mode = "ONLINE" }) {
+      assertScope(context);
+      assertNonEmptyString(bundleId, "bundleId");
+      if (String(mode).toUpperCase() !== "ONLINE") {
+        throw new Error("OFFLINE_LICENSE_CHANGE_FORBIDDEN: licence records must be made online.");
+      }
+      for (const field of ["license_id", "rights_holder", "attribution_text", "source_ref", "distribution_scope"]) {
+        assertNonEmptyString(license?.[field], `license.${field}`);
+      }
+      if (!Object.values(CONTENT_DISTRIBUTION_SCOPE).includes(license.distribution_scope)) {
+        throw new Error(`INVALID_FIELD: license.distribution_scope must be one of ${Object.values(CONTENT_DISTRIBUTION_SCOPE).join(", ")}.`);
+      }
+      const validUntil = license.valid_until ?? null;
+      if (validUntil !== null && (typeof validUntil !== "string" || Number.isNaN(Date.parse(validUntil)))) {
+        throw new Error("INVALID_FIELD: license.valid_until must be a timestamp or null.");
+      }
+      const decision = await authorize({ domainId: "resources_and_content", action: "resources.record_content_license", resourceRef: `bundle:${bundleId}`, context, mode: "ONLINE" });
+      const bundleRow = db.prepare(`SELECT bundle_id FROM content_bundles WHERE tenant_id = ? AND institution_id = ? AND bundle_id = ?`)
+        .get(context.tenant_id, context.institution_id, bundleId);
+      if (!bundleRow) throw new Error(`CONTENT_BUNDLE_NOT_FOUND: ${bundleId}`);
+      const current = readCurrentLicense(context, bundleId);
+      if (current) {
+        if (license.expected_revision !== current.revision) {
+          throw new Error(`CONTENT_LICENSE_REVISION_CONFLICT: ${bundleId} licence is at revision ${current.revision}; the change named ${license.expected_revision ?? "none"}.`);
+        }
+        assertNonEmptyString(license.change_reason, "license.change_reason");
+      }
+      const revision = current ? current.revision + 1 : 1;
+      const now = new Date().toISOString();
+      db.prepare(`
+        INSERT INTO content_licenses (
+          tenant_id, institution_id, bundle_id, revision, license_id, rights_holder, attribution_text, source_ref,
+          distribution_scope, valid_until, change_reason, recorded_by, recorded_at, evidence_ref
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(context.tenant_id, context.institution_id, bundleId, revision, license.license_id, license.rights_holder,
+        license.attribution_text, license.source_ref, license.distribution_scope, validUntil,
+        current ? license.change_reason : null, context.actor_ref, now, decision?.evidence_ref ?? null);
+      return Object.freeze({ bundle_id: bundleId, ...readCurrentLicense(context, bundleId) });
+    },
+
+    // Whether a bundle may be distributed to an institution. Refuses unless the
+    // bundle is online-accepted, intact, the current version, and licensed for
+    // that recipient now.
+    async checkContentDistribution({ context, bundleId, recipientTenantId, recipientInstitutionId, asOf = null }) {
+      assertScope(context);
+      assertNonEmptyString(bundleId, "bundleId");
+      assertNonEmptyString(recipientTenantId, "recipientTenantId");
+      assertNonEmptyString(recipientInstitutionId, "recipientInstitutionId");
+      const at = asOf === null ? Date.now() : Date.parse(asOf);
+      if (Number.isNaN(at)) throw new Error("INVALID_FIELD: asOf must be a timestamp.");
+      await authorize({ domainId: "resources_and_content", action: "resources.check_content_distribution", resourceRef: `bundle:${bundleId}`, context, mode: "ONLINE" });
+      const row = db.prepare(`SELECT * FROM content_bundles WHERE tenant_id = ? AND institution_id = ? AND bundle_id = ?`)
+        .get(context.tenant_id, context.institution_id, bundleId);
+      if (!row) throw new Error(`CONTENT_BUNDLE_NOT_FOUND: ${bundleId}`);
+      const reasons = [];
+      if (!row.authoritative_acceptance) reasons.push("BUNDLE_PROVISIONAL");
+      const expectedManifest = computeManifestDigest({
+        tenant_id: row.tenant_id, institution_id: row.institution_id, bundle_id: row.bundle_id,
+        content_digest: row.content_digest, size_bytes: row.size_bytes,
+      });
+      if (expectedManifest !== row.manifest_digest) reasons.push("MANIFEST_NOT_VERIFIED");
+      const successor = db.prepare(`SELECT bundle_id FROM content_bundles WHERE tenant_id = ? AND institution_id = ? AND supersedes_bundle_id = ?`)
+        .get(context.tenant_id, context.institution_id, bundleId);
+      if (successor) reasons.push("SUPERSEDED");
+      const license = readCurrentLicense(context, bundleId);
+      if (!license) {
+        reasons.push("LICENSE_REQUIRED");
+      } else {
+        if (license.valid_until !== null && Date.parse(license.valid_until) <= at) reasons.push("LICENSE_EXPIRED");
+        const sameTenant = recipientTenantId === context.tenant_id;
+        const sameInstitution = sameTenant && recipientInstitutionId === context.institution_id;
+        if (license.distribution_scope === CONTENT_DISTRIBUTION_SCOPE.INSTITUTION_ONLY && !sameInstitution) reasons.push("OUTSIDE_LICENSED_SCOPE");
+        if (license.distribution_scope === CONTENT_DISTRIBUTION_SCOPE.TENANT && !sameTenant) reasons.push("OUTSIDE_LICENSED_SCOPE");
+      }
+      return Object.freeze({
+        bundle_id: bundleId,
+        recipient_tenant_id: recipientTenantId,
+        recipient_institution_id: recipientInstitutionId,
+        distribution_permitted: reasons.length === 0,
+        refusal_reasons: Object.freeze(reasons),
+        superseded_by: successor?.bundle_id ?? null,
+        attribution_text: license?.attribution_text ?? null,
+        license_id: license?.license_id ?? null,
       });
     },
 
@@ -445,10 +618,16 @@ export function createWave1SchoolOperationsSlice({
         content_digest: row.content_digest,
         size_bytes: row.size_bytes,
       });
+      const license = readCurrentLicense(context, bundleId);
+      const successor = db.prepare(`SELECT bundle_id FROM content_bundles WHERE tenant_id = ? AND institution_id = ? AND supersedes_bundle_id = ?`)
+        .get(tenantId, institutionId, bundleId);
       return Object.freeze({
         ...row,
         manifest_verified: expectedManifest === row.manifest_digest,
         authoritative_acceptance: Boolean(row.authoritative_acceptance),
+        superseded_by: successor?.bundle_id ?? null,
+        license_status: license ? "LICENSED" : "UNLICENSED",
+        license,
       });
     },
 

@@ -559,6 +559,46 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 27: Content integrity, licensing and distribution (Stage 7.9, OM-D12)
+
+Branch: `feat/content-licensing`, based on `feat/family-communication-integrity`
+
+Acceptance criteria:
+1. Integrity:
+   - A content bundle's digest must be a real SHA-256 (`sha256:` plus 64 lowercase hex characters).
+   - Its size must be given as a non-negative integer. The old 1,024-byte default was an invented value, and it is gone.
+2. Licensing, attribution and provenance:
+   - `recordContentLicense` records the licence id, rights holder, attribution text, source and distribution scope. The scope is INSTITUTION_ONLY, TENANT or OPEN.
+   - An optional expiry can be set.
+   - Licence records are online only and authorized.
+   - Changes need the current revision and a reason (`CONTENT_LICENSE_REVISION_CONFLICT`). Licence history cannot be edited or deleted.
+3. Versioning:
+   - A new bundle can name the bundle it replaces (`supersedes_bundle_id`).
+   - The replaced bundle must be for the same subject (`CONTENT_VERSION_INVALID`) and must be the current version (`CONTENT_VERSION_ALREADY_SUPERSEDED`). A unique index keeps a single line of versions.
+4. Distribution restrictions:
+   - `checkContentDistribution` is authorized. It permits distribution only when all of these hold:
+     - the bundle is online-accepted;
+     - its manifest digest still verifies;
+     - it is the current version;
+     - it has a licence;
+     - the licence has not expired;
+     - the recipient is inside the licensed scope.
+   - Otherwise it returns every refusal reason: `BUNDLE_PROVISIONAL`, `MANIFEST_NOT_VERIFIED`, `SUPERSEDED`, `LICENSE_REQUIRED`, `LICENSE_EXPIRED` or `OUTSIDE_LICENSED_SCOPE`.
+   - Unlicensed content is never distributable.
+5. `getContentBundle` shows the licence status, the current licence and the newer version, if there is one.
+6. Fixture changes:
+   - The Wave 5 demo flow in `omnied-domain-platform.mjs` now registers its bundle with a real digest and size, computed from its manifest. Before, it used `sha256-w5-bundle-01` with no size.
+   - Test fixtures that used placeholder digests such as `sha256:abc`, or left out the size, now use real SHA-256 digests with matching sizes. No assertion was weakened.
+7. Regression tests (`tests/domain/content-licensing.test.mjs`): the file fails on the old code, and all 6 tests pass on the new one. Existing tests pass, and the release gate passes.
+
+Not built here:
+- Content authoring and editing workflows.
+- Discovery and search.
+- Accessibility metadata.
+- Licence compatibility rules between licences, which need a legal or content owner.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.

@@ -89,7 +89,8 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
         bundle: {
           bundle_id: "bnd-huge",
           subject_code: "SCI-101",
-          content_digest: "sha256:abc",
+          content_digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          size_bytes: 3,
           title: "X".repeat(4200),
         },
       }),
@@ -101,7 +102,8 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
     bundle: {
       bundle_id: "bnd-immutable-01",
       subject_code: "SCI-101",
-      content_digest: "sha256:1111",
+      content_digest: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      size_bytes: 4,
     },
   });
   assert.equal(
@@ -116,7 +118,8 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
         bundle: {
           bundle_id: "bnd-immutable-01",
           subject_code: "SCI-101",
-          content_digest: "sha256:2222",
+          content_digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          size_bytes: 3,
         },
       }),
     /CONFLICT_ALREADY_EXISTS/

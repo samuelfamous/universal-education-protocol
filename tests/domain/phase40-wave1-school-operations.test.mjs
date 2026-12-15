@@ -155,6 +155,7 @@ test("Phase 40 Wave 1: Offline mode records provisional items without authoritat
       bundle_id: "bnd-sci-offline",
       subject_code: "SCI-101",
       content_digest: "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      size_bytes: 0,
     },
   });
   assert.equal(offlineBundle.authoritative_acceptance, false);

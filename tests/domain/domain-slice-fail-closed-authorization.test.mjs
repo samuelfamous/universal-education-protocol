@@ -38,7 +38,7 @@ const CASES = [
     build: (sharedServices) => createWave1SchoolOperationsSlice({ sharedServices }),
     write: (slice, context) => slice.registerContentBundle({
       context,
-      bundle: { bundle_id: "bnd-1", subject_code: "MTH-101", content_digest: "sha256:abc" },
+      bundle: { bundle_id: "bnd-1", subject_code: "MTH-101", content_digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", size_bytes: 3 },
     }),
   },
   {
