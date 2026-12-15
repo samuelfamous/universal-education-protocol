@@ -112,8 +112,26 @@ export function createLearningAndTeachingSlice({
   offlineBridge = null,
   learningProgressWorkflow = null,
   classroomAttendanceWorkflow = null,
+  now = () => Date.now(),
 } = {}) {
   const db = new DatabaseSync(dbPath);
+  // Authoritative (online) teaching records are timed by the server; a
+  // caller-supplied time could backdate attendance, a submission or feedback.
+  // An offline capture may carry the device's time and stays provisional.
+  function checkCallerTime(record, field, mode, label) {
+    const supplied = record?.[field];
+    if (supplied === undefined || supplied === null) return;
+    if (mode === "ONLINE") {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server for an online write.`);
+    }
+    if (typeof supplied !== "string" || !Number.isFinite(Date.parse(supplied))) {
+      throw new Error(`INVALID_SLICE_INPUT: ${label}.${field} is not a valid time.`);
+    }
+  }
+  function writeTime(record, field, mode, label) {
+    checkCallerTime(record, field, mode, label);
+    return record?.[field] ?? new Date(now()).toISOString();
+  }
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -304,7 +322,7 @@ export function createLearningAndTeachingSlice({
     ) {
       return classroomAttendanceWorkflow.recordOfflineAttendance(localScope, {
         session_id: payload.session_id,
-        session_date: (payload.recorded_at ?? new Date().toISOString()).slice(0, 10),
+        session_date: (payload.recorded_at ?? new Date(now()).toISOString()).slice(0, 10),
         learner_ref: payload.learner_ref,
         attendance_status: String(payload.status || "present").toLowerCase(),
       });
@@ -349,6 +367,7 @@ export function createLearningAndTeachingSlice({
   return Object.freeze({
     // 39.3.1 — Learning & Curriculum Foundation
     async defineCurriculumUnit({ context, unit, mode = "ONLINE" }) {
+      checkCallerTime(unit, "updated_at", mode, "unit");
       assertNonEmptyString(unit?.unit_id, "unit.unit_id");
       assertNonEmptyString(unit?.subject_code, "unit.subject_code");
       assertNonEmptyString(unit?.grade_band, "unit.grade_band");
@@ -390,7 +409,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = unit.updated_at ?? new Date().toISOString();
+      const now = writeTime(unit, "updated_at", mode, "unit");
 
       db.prepare(`
         INSERT INTO curriculum_units (
@@ -448,6 +467,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.2 — Teaching Execution: Lesson Preparation
     async publishLessonPlan({ context, lesson, mode = "ONLINE" }) {
+      checkCallerTime(lesson, "updated_at", mode, "lesson");
       assertNonEmptyString(lesson?.lesson_id, "lesson.lesson_id");
       assertNonEmptyString(lesson?.course_code, "lesson.course_code");
       assertNonEmptyString(lesson?.title, "lesson.title");
@@ -476,7 +496,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = lesson.updated_at ?? new Date().toISOString();
+      const now = writeTime(lesson, "updated_at", mode, "lesson");
 
       db.prepare(`
         INSERT INTO teaching_lesson_plans (
@@ -533,6 +553,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.2 — Teaching Execution: Instructional Sessions
     async scheduleInstructionalSession({ context, session, mode = "ONLINE" }) {
+      checkCallerTime(session, "created_at", mode, "session");
       assertNonEmptyString(session?.session_id, "session.session_id");
       assertNonEmptyString(session?.lesson_id, "session.lesson_id");
       assertNonEmptyString(session?.cohort_id, "session.cohort_id");
@@ -559,7 +580,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = session.created_at ?? new Date().toISOString();
+      const now = writeTime(session, "created_at", mode, "session");
 
       db.prepare(`
         INSERT INTO instructional_sessions (
@@ -607,6 +628,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.2 — Teaching Execution: Assignments
     async publishAssignment({ context, assignment, mode = "ONLINE" }) {
+      checkCallerTime(assignment, "created_at", mode, "assignment");
       assertNonEmptyString(assignment?.assignment_id, "assignment.assignment_id");
       assertNonEmptyString(assignment?.lesson_id, "assignment.lesson_id");
       assertNonEmptyString(assignment?.title, "assignment.title");
@@ -633,7 +655,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = assignment.created_at ?? new Date().toISOString();
+      const now = writeTime(assignment, "created_at", mode, "assignment");
 
       db.prepare(`
         INSERT INTO instructional_assignments (
@@ -681,12 +703,13 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.2 — Classroom Attendance
     async recordAttendanceMark({ context, mark, mode = "ONLINE", localScope = null }) {
+      checkCallerTime(mark, "recorded_at", mode, "mark");
       assertNonEmptyString(mark?.mark_id, "mark.mark_id");
       assertNonEmptyString(mark?.session_id, "mark.session_id");
       assertNonEmptyString(mark?.learner_ref, "mark.learner_ref");
       assertAttendanceStatus(mark?.status, "mark.status");
 
-      const now = mark.recorded_at ?? new Date().toISOString();
+      const now = writeTime(mark, "recorded_at", mode, "mark");
       const payload = {
         mark_id: mark.mark_id,
         session_id: mark.session_id,
@@ -792,6 +815,7 @@ export function createLearningAndTeachingSlice({
     // only. The caller states the status it expects to replace, so a concurrent
     // change is refused rather than overwritten.
     async correctAttendanceMark({ context, correction }) {
+      checkCallerTime(correction, "corrected_at", "ONLINE", "correction");
       // Changing an official attendance record is a human decision (Stage 8.4).
       assertHumanAuthority(context, "attendance.correct_mark");
       assertNonEmptyString(correction?.mark_id, "correction.mark_id");
@@ -802,7 +826,7 @@ export function createLearningAndTeachingSlice({
         throw new Error("INVALID_FIELD: correction.status must differ from correction.expected_status.");
       }
 
-      const now = correction.corrected_at ?? new Date().toISOString();
+      const now = writeTime(correction, "corrected_at", "ONLINE", "correction");
       const payload = {
         mark_id: correction.mark_id,
         expected_status: correction.expected_status,
@@ -936,6 +960,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.3 — Learner Activity, Drafts & Participation Evidence
     async submitLearnerActivity({ context, submission, mode = "ONLINE" }) {
+      checkCallerTime(submission, "submitted_at", mode, "submission");
       assertNonEmptyString(submission?.submission_id, "submission.submission_id");
       assertNonEmptyString(submission?.assignment_id, "submission.assignment_id");
       assertNonEmptyString(submission?.learner_ref, "submission.learner_ref");
@@ -982,7 +1007,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = submission.submitted_at ?? new Date().toISOString();
+      const now = writeTime(submission, "submitted_at", mode, "submission");
 
       db.prepare(`
         INSERT INTO learner_activity_submissions (
@@ -1041,6 +1066,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.3 — Formative Educator Feedback (Never Official Grades)
     async recordEducatorFeedback({ context, feedback, mode = "ONLINE" }) {
+      checkCallerTime(feedback, "recorded_at", mode, "feedback");
       assertNonEmptyString(feedback?.feedback_id, "feedback.feedback_id");
       assertNonEmptyString(feedback?.submission_id, "feedback.submission_id");
       assertNonEmptyString(feedback?.learner_ref, "feedback.learner_ref");
@@ -1067,7 +1093,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = feedback.recorded_at ?? new Date().toISOString();
+      const now = writeTime(feedback, "recorded_at", mode, "feedback");
 
       db.prepare(`
         INSERT INTO educator_formative_feedback (
@@ -1116,6 +1142,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.3 & 39.3.4 — Self-Paced Mastery Checkpoints
     async recordMasteryCheckpoint({ context, checkpoint, mode = "ONLINE", localScope = null }) {
+      checkCallerTime(checkpoint, "recorded_at", mode, "checkpoint");
       assertNonEmptyString(checkpoint?.checkpoint_id, "checkpoint.checkpoint_id");
       assertNonEmptyString(checkpoint?.learner_ref, "checkpoint.learner_ref");
       assertNonEmptyString(checkpoint?.lesson_id, "checkpoint.lesson_id");
@@ -1158,7 +1185,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = checkpoint.recorded_at ?? new Date().toISOString();
+      const now = writeTime(checkpoint, "recorded_at", mode, "checkpoint");
 
       db.prepare(`
         INSERT INTO learner_progress_checkpoints (
@@ -1303,6 +1330,7 @@ export function createLearningAndTeachingSlice({
 
 
     async defineLearningPathway({ context, pathway, mode = "ONLINE" }) {
+      checkCallerTime(pathway, "created_at", mode, "pathway");
       assertNonEmptyString(pathway?.pathway_id, "pathway.pathway_id");
       assertNonEmptyString(pathway?.title, "pathway.title");
       const unitIds = Array.isArray(pathway.unit_ids) ? pathway.unit_ids : [];
@@ -1326,7 +1354,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "PUBLISHED" : "PROVISIONAL_OFFLINE";
-      const now = pathway.created_at ?? new Date().toISOString();
+      const now = writeTime(pathway, "created_at", mode, "pathway");
 
       db.prepare(`
         INSERT INTO learning_pathways (

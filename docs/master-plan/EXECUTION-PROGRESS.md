@@ -1424,6 +1424,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 63: Teaching records are timed by the server (Stage 5, classroom integrity)
+
+Branch: `feat/teaching-record-times`, based on `feat/academic-record-times`
+
+The learning and teaching slice stored the caller's time for curriculum units, lesson plans, sessions, assignments, attendance marks and corrections, learner submissions, educator feedback, mastery checkpoints and pathways. Attendance could be backdated and a late submission recorded as on time.
+
+Acceptance criteria:
+1. An online write of any of those records that supplies its own time is refused with CALLER_TIMESTAMP_REFUSED, before anything is authorized or written. Attendance corrections are online only, so they always refuse it.
+2. Online records carry the slice's clock.
+3. An offline capture may carry the device's time. It stays non-authoritative, and a device time that cannot be read is refused.
+4. No existing test supplied these times, so no existing test changed.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
