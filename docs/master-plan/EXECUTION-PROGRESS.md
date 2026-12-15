@@ -1301,6 +1301,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 55: Data inventory kept in step with the code (Stage 10.3)
+
+Branch: `feat/data-inventory`, based on `feat/processor-accountability`
+
+There was no list of what the platform stores. `scripts/data-inventory.mjs` reads every table the source creates and writes `docs/privacy/DATA-INVENTORY.md`.
+
+Acceptance criteria:
+1. Every CREATE TABLE in `src` appears once, with its owning module and columns: 167 tables in 37 modules. Table names held in constants and SQL held in ordinary strings are resolved.
+2. Columns whose names suggest they identify a person, or hold free text that may contain personal data, are flagged for review. These are hints from names only, and the document says so.
+3. Classification and retention are NOT_DECLARED for every table. They are governance decisions.
+4. A test fails if the committed inventory and the code disagree, so a new table cannot be added without appearing in it.
+5. The new tests fail on the previous code (the script did not exist) and pass on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
