@@ -829,6 +829,38 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 34: Data migration with no silent loss (Stage 9.3)
+
+Branch: `feat/data-migration`, based on `feat/ai-data-governance`
+
+Acceptance criteria:
+1. Migration plans (`src/domain/data-migration-service.mjs`):
+   - A plan names the source system, a source assessment, a recovery plan and the owning institution, which must be the institution running it (`MIGRATION_OWNERSHIP_REASSIGNMENT_FORBIDDEN`).
+   - Each source class maps to a target domain and record class, with the classification governance gave it.
+   - Every source field is either mapped or excluded with a written reason. Required target fields must come from the field map. Identity keys are named.
+   - A person proposes the plan and a different person approves it. Plans are not edited.
+2. Every source record ends in exactly one outcome, so nothing is dropped:
+   - WOULD_WRITE in a dry run, or WRITTEN in a real run.
+   - EXCLUDED, only when a person recorded why.
+   - EXCEPTION, with a code. The codes are: unmapped class, unknown owner, owner mismatch, unmapped fields, missing required field, missing identity keys, no identity match, ambiguous identity match, missing target writer, and target write failed.
+   - Duplicate source references refuse the whole batch.
+3. Ownership comes from the source record and is never reassigned. Identity matching goes through the institution's matcher, and a missing matcher fails closed.
+4. Dry runs and real runs:
+   - A dry run writes nothing.
+   - A real run needs a dry run of exactly the same source data (same digest). Every exception from that dry run must be fixed in a new dry run, or excluded by a person (`MIGRATION_EXCEPTIONS_UNRESOLVED`).
+   - The same source data cannot be applied twice (`MIGRATION_ALREADY_APPLIED`).
+   - Writes carry provenance (plan, run, source system, source reference and source record digest) and an idempotency key. Failed writes are recorded and not retried.
+   - Only people can start runs.
+5. Reconciliation:
+   - A completed run is APPLIED, not finished.
+   - Verification checks every written record in its target domain. The run is VERIFIED only if every record is present exactly as written, every source record has an outcome and no exception is left. Otherwise it is RECONCILIATION_FAILED, with the problems listed.
+6. Rollback goes through each target domain's own handler and needs evidence for each record. It refuses to start if any handler is missing. A rolled-back run can be applied again.
+7. Outcomes, exclusions and events are append-only in storage. Authorization fails closed.
+8. Nothing here sets quality thresholds, batch sizes or matching rules.
+9. Regression tests (`tests/domain/data-migration.test.mjs`, 7 tests) fail on the old code because the module did not exist. Domain, offline and pilot suites: 401 pass.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
