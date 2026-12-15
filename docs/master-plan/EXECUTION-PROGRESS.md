@@ -1394,6 +1394,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 61: Membership changes are timed by the server (Stage 8.4)
+
+Branch: `feat/membership-change-times`, based on `feat/child-release-integrity`
+
+Granting, suspending, reinstating, ending and revoking a membership recorded the caller's `occurred_at` as the change time, so access could be granted or revoked "in the past".
+
+Acceptance criteria:
+1. An online membership change that supplies `occurred_at` is refused with CALLER_TIMESTAMP_REFUSED before anything is authorized or written.
+2. Every recorded change carries the slice's clock at the moment of writing.
+3. An offline registration still keeps the device's time in its captured payload. It stays non-authoritative, as before.
+4. Three existing test calls that passed a time for an online registration no longer do. None of them checked the recorded time.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

@@ -127,7 +127,6 @@ test("Phase 39.2–39.4: Identity & Institutions slice persists memberships, pol
       institution_id: "inst-lagos-high-01",
       target_actor_id: "teacher-adebayo-07",
       role: "SENIOR_TEACHER",
-      occurred_at: "2026-12-13T16:00:00.000Z",
     });
 
     assert.equal(regRes.authoritative_acceptance, true);

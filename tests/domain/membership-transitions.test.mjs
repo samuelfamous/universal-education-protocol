@@ -29,8 +29,8 @@ const scope = { actor, tenant_id: "t-1", institution_id: "inst-1" };
 
 test("every membership change is recorded with what it was before and who changed it", async () => {
   const slice = await buildSlice();
-  await slice.registerMembership({ ...scope, target_actor_id: "teacher-07", role: "EDUCATOR", occurred_at: "2026-09-01T00:00:00Z" });
-  await slice.registerMembership({ ...scope, target_actor_id: "teacher-07", role: "HEAD_OF_DEPARTMENT", occurred_at: "2026-10-01T00:00:00Z" });
+  await slice.registerMembership({ ...scope, target_actor_id: "teacher-07", role: "EDUCATOR" });
+  await slice.registerMembership({ ...scope, target_actor_id: "teacher-07", role: "HEAD_OF_DEPARTMENT" });
   const history = await slice.listMembershipHistory({ ...scope, target_actor_id: "teacher-07" });
   assert.equal(history.length, 2);
   assert.equal(history[0].change_type, "REGISTERED");

@@ -74,12 +74,22 @@ export function createIdentityAndInstitutionsSlice({
   sharedServices,
   dataBoundary,
   offlineBridge = null,
+  now = () => Date.now(),
 }) {
   if (!sharedServices || !dataBoundary) {
     throw new Error("SLICE_DEPENDENCY_MISSING: sharedServices and dataBoundary are required.");
   }
 
   const db = new DatabaseSync(dbPath);
+  // An authoritative membership change is timed by the server. A caller-supplied
+  // time could backdate a grant or a revocation. Offline captures keep the
+  // device's time in their payload; they are not authoritative.
+  function authoritativeTime(occurred_at, action) {
+    if (occurred_at !== null && occurred_at !== undefined) {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${action} is timed by the server; occurred_at cannot be supplied for an online change.`);
+    }
+    return new Date(now()).toISOString();
+  }
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -334,7 +344,7 @@ export function createIdentityAndInstitutionsSlice({
     role,
     status = "ACTIVE",
     mode = "ONLINE",
-    occurred_at = new Date().toISOString(),
+    occurred_at = null,
   }) {
     // Granting access is a human decision (Stage 8.4).
     assertHumanAuthority(actor, "identity.register_membership");
@@ -346,7 +356,8 @@ export function createIdentityAndInstitutionsSlice({
       );
     }
 
-    const commandPayload = { target_actor_id, role, status, occurred_at };
+    if (mode !== "OFFLINE") authoritativeTime(occurred_at, "register_membership");
+    const commandPayload = { target_actor_id, role, status, occurred_at: mode === "OFFLINE" ? (occurred_at ?? new Date(now()).toISOString()) : null };
     const { authz, payloadBytes } = await authorizeAndGuardAccess({
       accessMode: "WRITE",
       domainId: "identity_and_access",
@@ -408,7 +419,7 @@ export function createIdentityAndInstitutionsSlice({
       status,
       reason: null,
       changedBy: authz.actor.actor_ref,
-      changedAt: occurred_at,
+      changedAt: new Date(now()).toISOString(),
       evidenceRef: authz.evidence_ref,
     });
 
@@ -446,7 +457,7 @@ export function createIdentityAndInstitutionsSlice({
     target_actor_id,
     reason,
     mode = "ONLINE",
-    occurred_at = new Date().toISOString(),
+    occurred_at = null,
   }) {
     assertHumanAuthority(actor, "identity.revoke_membership");
     assertNonEmptyString(target_actor_id, "target_actor_id");
@@ -454,7 +465,8 @@ export function createIdentityAndInstitutionsSlice({
     if (mode !== "ONLINE") {
       throw new Error("OFFLINE_REVOCATION_FORBIDDEN: Membership revocation requires an online, authoritative decision.");
     }
-    const commandPayload = { target_actor_id, reason, occurred_at };
+    authoritativeTime(occurred_at, "revoke_membership");
+    const commandPayload = { target_actor_id, reason };
     const { authz, payloadBytes } = await authorizeAndGuardAccess({
       accessMode: "WRITE",
       domainId: "identity_and_access",
@@ -484,7 +496,7 @@ export function createIdentityAndInstitutionsSlice({
       status: "REVOKED",
       reason,
       changedBy: authz.actor.actor_ref,
-      changedAt: occurred_at,
+      changedAt: new Date(now()).toISOString(),
       evidenceRef: authz.evidence_ref,
       changeType: "REVOKED",
     });
@@ -521,6 +533,7 @@ export function createIdentityAndInstitutionsSlice({
     if (mode !== "ONLINE") {
       throw new Error(`OFFLINE_MEMBERSHIP_CHANGE_FORBIDDEN: ${action} requires an online, authoritative decision.`);
     }
+    authoritativeTime(occurred_at, action);
     const { authz, payloadBytes } = await authorizeAndGuardAccess({
       accessMode: "WRITE",
       domainId: "identity_and_access",
@@ -530,7 +543,7 @@ export function createIdentityAndInstitutionsSlice({
       tenantId: tenant_id,
       institutionId: institution_id,
       resourceRef: `membership:${target_actor_id}`,
-      payload: { target_actor_id, reason, occurred_at },
+      payload: { target_actor_id, reason },
     });
     const existing = getMembershipStmt.get(tenant_id, institution_id, target_actor_id);
     if (!existing) {
@@ -548,7 +561,7 @@ export function createIdentityAndInstitutionsSlice({
       status: toStatus,
       reason,
       changedBy: authz.actor.actor_ref,
-      changedAt: occurred_at,
+      changedAt: new Date(now()).toISOString(),
       evidenceRef: authz.evidence_ref,
       changeType: toStatus,
     });
@@ -574,11 +587,11 @@ export function createIdentityAndInstitutionsSlice({
     });
   }
 
-  const suspendMembership = ({ mode = "ONLINE", occurred_at = new Date().toISOString(), ...rest }) =>
+  const suspendMembership = ({ mode = "ONLINE", occurred_at = null, ...rest }) =>
     changeMembershipStatus({ ...rest, mode, occurred_at, toStatus: MEMBERSHIP_STATUS.SUSPENDED, action: "suspend_membership" });
-  const reinstateMembership = ({ mode = "ONLINE", occurred_at = new Date().toISOString(), ...rest }) =>
+  const reinstateMembership = ({ mode = "ONLINE", occurred_at = null, ...rest }) =>
     changeMembershipStatus({ ...rest, mode, occurred_at, toStatus: MEMBERSHIP_STATUS.ACTIVE, action: "reinstate_membership" });
-  const endMembership = ({ mode = "ONLINE", occurred_at = new Date().toISOString(), ...rest }) =>
+  const endMembership = ({ mode = "ONLINE", occurred_at = null, ...rest }) =>
     changeMembershipStatus({ ...rest, mode, occurred_at, toStatus: MEMBERSHIP_STATUS.ENDED, action: "end_membership" });
 
   async function listMembershipHistory({ actor, tenant_id, institution_id, target_actor_id }) {
