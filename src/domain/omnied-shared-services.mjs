@@ -41,7 +41,10 @@ export function createOmniEdSharedServices({
   executeScopedSearch = null,
   storeFileObject = null,
   readFileObject = null,
-  nowFn = () => new Date().toISOString()
+  nowFn = () => new Date().toISOString(),
+  // Production must verify identity server-side. Without a resolver, caller
+  // claims are accepted only outside production and are labelled CALLER_ASSERTED.
+  requireVerifiedIdentity = process.env.NODE_ENV === "production"
 }) {
   if (!registry || typeof registry.getDomain !== "function") {
     throw new TypeError("A valid universal domain registry is required.");
@@ -51,6 +54,11 @@ export function createOmniEdSharedServices({
   }
   if (typeof authorizeUepAction !== "function") {
     throw new TypeError("authorizeUepAction function is required.");
+  }
+  if (requireVerifiedIdentity === true && typeof resolveVerifiedActor !== "function") {
+    throw new TypeError(
+      "IDENTITY_VERIFIER_REQUIRED: resolveVerifiedActor is required when verified identity is mandatory (production)."
+    );
   }
 
   const auditEntries = [];
@@ -118,15 +126,34 @@ export function createOmniEdSharedServices({
       ? requireNonEmptyString(actor_context.institution_id, "actor_context.institution_id")
       : null;
 
-    const resolved = typeof resolveVerifiedActor === "function"
-      ? await resolveVerifiedActor({ actor_ref: actorRef, tenant_id: tenantId, institution_id: institutionId })
-      : {
-          verified: true,
-          actor_ref: actorRef,
-          tenant_id: tenantId,
-          institution_id: institutionId,
-          roles: Array.isArray(actor_context.roles) ? actor_context.roles : []
-        };
+    const verifierConfigured = typeof resolveVerifiedActor === "function";
+    let resolved;
+    if (verifierConfigured) {
+      try {
+        resolved = await resolveVerifiedActor({ actor_ref: actorRef, tenant_id: tenantId, institution_id: institutionId });
+      } catch {
+        resolved = null;
+      }
+      // A verified identity must match every claim exactly; the server never
+      // silently substitutes a different actor, tenant or institution.
+      if (
+        resolved &&
+        resolved.verified === true &&
+        (resolved.actor_ref !== actorRef ||
+          resolved.tenant_id !== tenantId ||
+          (institutionId !== null && resolved.institution_id !== institutionId))
+      ) {
+        resolved = { verified: false, reason: "identity_claim_mismatch" };
+      }
+    } else {
+      resolved = {
+        verified: true,
+        actor_ref: actorRef,
+        tenant_id: tenantId,
+        institution_id: institutionId,
+        roles: Array.isArray(actor_context.roles) ? actor_context.roles : []
+      };
+    }
 
     if (!resolved || resolved.verified !== true) {
       recordAuditEntry({
@@ -146,7 +173,8 @@ export function createOmniEdSharedServices({
       actor_ref: resolved.actor_ref,
       tenant_id: resolved.tenant_id,
       institution_id: resolved.institution_id ?? institutionId,
-      roles: Object.freeze(Array.isArray(resolved.roles) ? resolved.roles.slice() : [])
+      roles: Object.freeze(Array.isArray(resolved.roles) ? resolved.roles.slice() : []),
+      identity_assurance: verifierConfigured ? "VERIFIED" : "CALLER_ASSERTED"
     });
 
     recordAuditEntry({
@@ -156,7 +184,8 @@ export function createOmniEdSharedServices({
       tenant_id: tenantId,
       institution_id: identityRecord.institution_id,
       actor_ref: actorRef,
-      outcome: "VERIFIED"
+      outcome: "VERIFIED",
+      metadata: { identity_assurance: identityRecord.identity_assurance }
     });
 
     return identityRecord;
