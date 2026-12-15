@@ -1084,6 +1084,44 @@ Not built here: a real payment provider adapter. That needs a provider contract 
 
 Status: closed. Release gate PASS.
 
+## Item 43: Security incident management with no automatic closure (Stage 10.2 / 11.4)
+
+Branch: `feat/security-incidents`, based on `feat/indeterminate-outcomes`
+
+Reference behaviour for OMNIED-ARCH-SECOPS-001 (security operations and incident response, proposed and not approved) and UEP-ADR-015 5.13 (proposed). No conformance is claimed.
+
+Acceptance criteria (`src/security/security-incident-management.mjs`):
+1. Lifecycle (section 8): reported, triage, classified, assigned, investigating, containment, contained, eradication, recovery, monitoring, resolved, closed and reopened. Only listed transitions are allowed.
+2. Reports (9.3):
+   - People and detection systems can report, anonymously if they choose. A report is never treated as confirmed.
+   - Only people triage, classify, assign, transition, contain, notify and close.
+3. Classification (7.6, 7.7):
+   - Severity must be one of the institution's own severity classes. With none defined, classification is refused (`INCIDENT_SEVERITY_TAXONOMY_MISSING`).
+   - Category, scope, confidence, affected assets and institutions, personal data, learner safety and ongoing compromise are all recorded.
+4. Access (9.4, 9.5, 10.4):
+   - After assignment, only the response owner and the investigators they add (each for a stated scope) can read or act.
+   - The reporter is withheld from everyone but the owner.
+5. Evidence (10.3):
+   - Each item keeps its source, collection time, event time, sha256 digest and known limitations.
+   - All entries form a hash chain. Verification detects a rewritten entry even when the append-only trigger has been removed.
+6. Containment (11.2 to 11.5):
+   - Uses one of the listed controls and names its scope.
+   - Cannot affect safeguarding without a named fallback.
+   - Emergency containment is allowed before assignment but needs a review by someone other than the person who acted.
+7. Notifications (13.3, 13.4) record the authorizing decision, recipient, channel, time and a digest of the content sent. They are refused before classification.
+8. No automatic closure (8.2, ADR-015 5.13). Closing requires all of the following:
+   - a person, and the incident must be RESOLVED;
+   - closure criteria;
+   - a post-incident review by someone other than the response owner, with corrective actions or a stated reason there are none;
+   - every emergency action reviewed.
+   Closed incidents take no new evidence until reopened.
+9. No premature assurances (13.5): until an incident is resolved, its public status is `ASSESSMENT_INCOMPLETE`.
+10. Tests (`tests/security/security-incident-management.test.mjs`, 6 tests) fail on the old code because the module did not exist. Domain, offline, pilot, runtime and security suites: 648 pass.
+
+Still needs governance: the severity classes, incident categories, notification authorities and pre-approved emergency containment authority.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
@@ -1095,4 +1133,5 @@ Status: closed. Release gate PASS.
 - Owners and risk ratings for the 27 threats in `docs/security/OMNIED-THREAT-MODEL-001.md` (Stage 10.1).
 - AI governance values left open by UEP-ADR-017: risk tiers, evaluation criteria, monitoring and provider due diligence.
 - Reliability values left open by UEP-ADR-015: criticality tiers, SLO/RPO/RTO numbers, measurement windows and drill frequency.
+- Security incident severity classes, categories, notification authorities and pre-approved emergency containment authority (OMNIED-ARCH-SECOPS-001).
 - Export delivery channel and expiry (UEP-ADR-016 5.8) and a break-glass policy (longest allowed duration) for each institution.
