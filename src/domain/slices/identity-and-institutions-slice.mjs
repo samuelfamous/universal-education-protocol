@@ -45,6 +45,23 @@ export function createIdentityAndInstitutionsSlice({
       PRIMARY KEY (tenant_id, institution_id, actor_id)
     );
 
+    CREATE TABLE IF NOT EXISTS identity_membership_history (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      change_seq INTEGER NOT NULL,
+      change_type TEXT NOT NULL,
+      previous_role TEXT,
+      previous_status TEXT,
+      role TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reason TEXT,
+      changed_by TEXT NOT NULL,
+      changed_at TEXT NOT NULL,
+      evidence_ref TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, actor_id, change_seq)
+    );
+
     CREATE TABLE IF NOT EXISTS governance_policy_revisions (
       tenant_id TEXT NOT NULL,
       institution_id TEXT NOT NULL,
@@ -95,6 +112,55 @@ export function createIdentityAndInstitutionsSlice({
     FROM identity_memberships
     WHERE tenant_id = ? AND institution_id = ? AND actor_id = ?
   `);
+
+  const nextMembershipSeqStmt = db.prepare(`
+    SELECT COALESCE(MAX(change_seq), 0) + 1 AS seq FROM identity_membership_history
+    WHERE tenant_id = ? AND institution_id = ? AND actor_id = ?
+  `);
+
+  const insertMembershipHistoryStmt = db.prepare(`
+    INSERT INTO identity_membership_history (
+      tenant_id, institution_id, actor_id, change_seq, change_type, previous_role, previous_status,
+      role, status, reason, changed_by, changed_at, evidence_ref
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const listMembershipHistoryStmt = db.prepare(`
+    SELECT change_seq, change_type, previous_role, previous_status, role, status, reason, changed_by, changed_at, evidence_ref
+    FROM identity_membership_history
+    WHERE tenant_id = ? AND institution_id = ? AND actor_id = ?
+    ORDER BY change_seq
+  `);
+
+  // Writes the membership row and its history entry together, so every change
+  // to a membership has provenance (who, when, what it was before, evidence).
+  function writeMembershipChange({ tenant_id, institution_id, target_actor_id, role, status, reason, changedBy, changedAt, evidenceRef, changeType }) {
+    const previous = getMembershipStmt.get(tenant_id, institution_id, target_actor_id);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      upsertMembershipStmt.run(tenant_id, institution_id, target_actor_id, role, status, changedAt, evidenceRef);
+      const { seq } = nextMembershipSeqStmt.get(tenant_id, institution_id, target_actor_id);
+      insertMembershipHistoryStmt.run(
+        tenant_id,
+        institution_id,
+        target_actor_id,
+        seq,
+        changeType ?? (previous ? "UPDATED" : "REGISTERED"),
+        previous?.role ?? null,
+        previous?.status ?? null,
+        role,
+        status,
+        reason ?? null,
+        changedBy,
+        changedAt,
+        evidenceRef
+      );
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
 
   const insertPolicyRevStmt = db.prepare(`
     INSERT INTO governance_policy_revisions (
@@ -274,15 +340,17 @@ export function createIdentityAndInstitutionsSlice({
       });
     }
 
-    upsertMembershipStmt.run(
+    writeMembershipChange({
       tenant_id,
       institution_id,
       target_actor_id,
       role,
       status,
-      occurred_at,
-      authz.evidence_ref
-    );
+      reason: null,
+      changedBy: authz.actor.actor_ref,
+      changedAt: occurred_at,
+      evidenceRef: authz.evidence_ref,
+    });
 
     sharedServices.audit.recordAuditEntry({
       domain_id: "identity_and_access",
@@ -307,6 +375,96 @@ export function createIdentityAndInstitutionsSlice({
       payload_bytes: payloadBytes,
       membership: Object.freeze({ ...record }),
     });
+  }
+
+  // Implements the catalogue's declared revoke_membership command. Online only:
+  // revoking access is authoritative and is not captured offline.
+  async function revokeMembership({
+    actor,
+    tenant_id,
+    institution_id,
+    target_actor_id,
+    reason,
+    mode = "ONLINE",
+    occurred_at = new Date().toISOString(),
+  }) {
+    assertNonEmptyString(target_actor_id, "target_actor_id");
+    assertNonEmptyString(reason, "reason");
+    if (mode !== "ONLINE") {
+      throw new Error("OFFLINE_REVOCATION_FORBIDDEN: Membership revocation requires an online, authoritative decision.");
+    }
+    const commandPayload = { target_actor_id, reason, occurred_at };
+    const { authz, payloadBytes } = await authorizeAndGuardAccess({
+      accessMode: "WRITE",
+      domainId: "identity_and_access",
+      namespace: "identity.memberships",
+      action: "revoke_membership",
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `membership:${target_actor_id}`,
+      payload: commandPayload,
+    });
+
+    const existing = getMembershipStmt.get(tenant_id, institution_id, target_actor_id);
+    if (!existing) {
+      throw new Error(`MEMBERSHIP_NOT_FOUND: ${target_actor_id} has no membership in this institution.`);
+    }
+    if (existing.status === "REVOKED") {
+      throw new Error(`MEMBERSHIP_ALREADY_REVOKED: ${target_actor_id} is already revoked.`);
+    }
+
+    writeMembershipChange({
+      tenant_id,
+      institution_id,
+      target_actor_id,
+      role: existing.role,
+      status: "REVOKED",
+      reason,
+      changedBy: authz.actor.actor_ref,
+      changedAt: occurred_at,
+      evidenceRef: authz.evidence_ref,
+      changeType: "REVOKED",
+    });
+
+    sharedServices.audit.recordAuditEntry({
+      domain_id: "identity_and_access",
+      service_name: "identity_slice",
+      action: "identity:revoke_membership",
+      tenant_id,
+      institution_id,
+      actor_ref: authz.actor.actor_ref,
+      resource_ref: `membership:${target_actor_id}`,
+      outcome: "COMMITTED",
+      evidence_ref: authz.evidence_ref,
+      metadata: { previous_status: existing.status, payload_bytes: payloadBytes },
+    });
+
+    return Object.freeze({
+      api_version: IDENTITY_INSTITUTIONS_SLICE_API_VERSION,
+      domain_id: "identity_and_access",
+      namespace: "identity.memberships",
+      mode: "ONLINE",
+      authoritative_acceptance: true,
+      membership: Object.freeze({ ...getMembershipStmt.get(tenant_id, institution_id, target_actor_id) }),
+    });
+  }
+
+  async function listMembershipHistory({ actor, tenant_id, institution_id, target_actor_id }) {
+    assertNonEmptyString(target_actor_id, "target_actor_id");
+    await authorizeAndGuardAccess({
+      accessMode: "READ",
+      domainId: "identity_and_access",
+      namespace: "identity.memberships",
+      action: "list_membership_history",
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `membership:${target_actor_id}`,
+    });
+    return Object.freeze(
+      listMembershipHistoryStmt.all(tenant_id, institution_id, target_actor_id).map((row) => Object.freeze({ ...row }))
+    );
   }
 
   async function getActorMembership({
@@ -583,6 +741,8 @@ export function createIdentityAndInstitutionsSlice({
     listMemberships,
     listAcademicTerms,
     registerMembership,
+    revokeMembership,
+    listMembershipHistory,
     getActorMembership,
     publishPolicyRevision,
     getActivePolicyRevision,

@@ -233,10 +233,28 @@ Not covered yet: reconciling a provisional offline mark against an online mark f
 
 Status: closed. Release gate PASS.
 
+## Item 15: Membership transitions with provenance (Stage 7.2, OM-D01)
+
+Branch: `feat/membership-transitions`, based on `feat/attendance-integrity`
+
+Stage 7.2 lists institutional membership transitions and provenance. Before this item, changing a membership overwrote the row with no record of what it was before, and the catalogue's `revoke_membership` command had no implementation.
+
+Acceptance criteria:
+1. Every membership change writes an append-only history entry in the same transaction: change type (`REGISTERED`, `UPDATED`, `REVOKED`), previous role and status, new role and status, who changed it, when, and the authorization evidence.
+2. `revokeMembership` implements the declared `revoke_membership` command. It is authorized, requires a reason, keeps the role, sets the status to `REVOKED`, and is audited.
+3. Revocation fails closed: an unknown membership (`MEMBERSHIP_NOT_FOUND`), an already revoked one (`MEMBERSHIP_ALREADY_REVOKED`), or an offline request (`OFFLINE_REVOCATION_FORBIDDEN`) is refused.
+4. `listMembershipHistory` is an authorized, scope-guarded read.
+5. Regression tests fail on the old slice (4 of 4) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Not decided here: the full membership status lifecycle (for example suspension, and whether re-registering a revoked member is allowed or needs approval). Re-registering currently works and is recorded in history as `UPDATED`.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
 - Policy approvers (item 13): which roles may approve an institutional policy revision, and whether approvers must be verified institution members.
+- Membership lifecycle (item 15): which statuses besides ACTIVE and REVOKED exist, and whether re-admitting a revoked member needs approval.
 - Merging `integration/master-plan` and the stacked feature branches into `main`. Not done: `main` has uncommitted local work.
 
 ## Open governance decisions (not decided here)
