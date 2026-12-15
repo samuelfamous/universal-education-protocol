@@ -307,6 +307,29 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 19: Finance integrity (Stage 7.5, OM-D11)
+
+Branch: `feat/finance-integrity`, based on `feat/authorized-domain-reads-remaining`
+
+Stage 7.5 asks for exact monetary representation, auditable corrections, reconciliation and segregation of duties. Problems found before this item:
+- `configureLearnerFeeSchedule` had no authorization at all and silently overwrote the previous fee and bursary.
+- Amounts were parsed with `Number()`, so text such as `"5000"` was accepted.
+- Receipt currency was never compared with the schedule currency.
+- The balance counted offline receipts that had not been accepted.
+- Overpayment was hidden by clamping to zero.
+- A learner with no records defaulted to the currency `NGN`.
+
+Acceptance criteria:
+1. Fee schedule changes are authorized (`finance.configure_fee_schedule`) and recorded in an append-only history (triggers refuse update and delete) with previous values, who, when and evidence. Changing an existing schedule requires a reason.
+2. Money must be a JavaScript safe integer in minor units. The bursary cannot exceed the assessed fee.
+3. Currency codes must be three upper-case letters (format only; which currencies are allowed is configuration). A receipt must match the schedule currency, and the schedule currency cannot change while receipts exist in another currency. Mixed currencies make the balance fail rather than add up.
+4. Only accepted receipts reduce the balance. Offline receipts are reported as `provisional_unaccepted_minor`. Overpayment is reported as `credit_minor`. No currency is invented.
+5. Regression tests fail on the old slice (6 of 6) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Not covered: invoices, double-entry ledgers, refunds and payment orchestration. The plan says no payment custody or authority is assumed, so these need an institutional finance owner before they are built.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.

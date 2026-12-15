@@ -13,6 +13,24 @@ function assertScope(context) {
   assertNonEmptyString(context?.actor_ref, "context.actor_ref");
 }
 
+// Money is stored as integer minor units. Amounts must be JavaScript numbers that
+// are safe integers, so no value is rounded or parsed from text.
+function requireMinorUnits(value, field, { allowZero }) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || (!allowZero && value === 0)) {
+    throw new Error(`INVALID_FIELD: ${field} must be a ${allowZero ? "non-negative" : "positive"} safe integer in minor units.`);
+  }
+  return value;
+}
+
+// Format check only (three upper-case letters, as in ISO 4217). Which currencies
+// an institution may use is configuration, not decided here.
+function requireCurrencyCode(value, field) {
+  if (typeof value !== "string" || !/^[A-Z]{3}$/.test(value)) {
+    throw new Error(`INVALID_FIELD: ${field} must be a three-letter upper-case currency code.`);
+  }
+  return value;
+}
+
 function initSchema(db) {
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -42,6 +60,36 @@ function initSchema(db) {
       updated_at TEXT NOT NULL,
       PRIMARY KEY (tenant_id, institution_id, learner_ref)
     );
+
+    CREATE TABLE IF NOT EXISTS learner_fee_schedule_history (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      learner_ref TEXT NOT NULL,
+      change_seq INTEGER NOT NULL,
+      previous_assessed_minor INTEGER,
+      previous_bursary_minor INTEGER,
+      previous_currency TEXT,
+      assessed_minor INTEGER NOT NULL,
+      bursary_minor INTEGER NOT NULL,
+      currency TEXT NOT NULL,
+      reason TEXT,
+      changed_by TEXT NOT NULL,
+      changed_at TEXT NOT NULL,
+      evidence_ref TEXT,
+      PRIMARY KEY (tenant_id, institution_id, learner_ref, change_seq)
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_fee_schedule_history_no_update
+    BEFORE UPDATE ON learner_fee_schedule_history
+    BEGIN
+      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: fee schedule history is immutable.");
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_fee_schedule_history_no_delete
+    BEFORE DELETE ON learner_fee_schedule_history
+    BEGIN
+      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: fee schedule history cannot be deleted.");
+    END;
 
     CREATE TABLE IF NOT EXISTS fee_receipts (
       tenant_id TEXT NOT NULL,
@@ -240,29 +288,90 @@ export function createWave2AcademicFinanceCollabSlice({
       });
     },
 
-    configureLearnerFeeSchedule({ context, schedule }) {
+    // Authorized, audited fee schedule changes. A change to an existing schedule
+    // needs a reason, and every version is kept in append-only history. The
+    // currency cannot change once receipts exist in the old currency.
+    async configureLearnerFeeSchedule({ context, schedule }) {
       assertScope(context);
       assertNonEmptyString(schedule?.learner_ref, "schedule.learner_ref");
-      assertNonEmptyString(schedule?.currency, "schedule.currency");
-      const assessedMinor = Number(schedule?.assessed_minor ?? 0);
-      const bursaryMinor = Number(schedule?.bursary_minor ?? 0);
-      if (!Number.isInteger(assessedMinor) || assessedMinor < 0 || !Number.isInteger(bursaryMinor) || bursaryMinor < 0) {
-        throw new Error("INVALID_FIELD: assessed_minor and bursary_minor must be non-negative integers.");
+      requireCurrencyCode(schedule?.currency, "schedule.currency");
+      const assessedMinor = requireMinorUnits(schedule?.assessed_minor ?? 0, "schedule.assessed_minor", { allowZero: true });
+      const bursaryMinor = requireMinorUnits(schedule?.bursary_minor ?? 0, "schedule.bursary_minor", { allowZero: true });
+      if (bursaryMinor > assessedMinor) {
+        throw new Error("FINANCE_BURSARY_EXCEEDS_ASSESSED: bursary_minor cannot exceed assessed_minor.");
       }
+
+      const decision = await authorize({
+        domainId: "finance_and_bursary",
+        action: "finance.configure_fee_schedule",
+        resourceRef: `learner:${schedule.learner_ref}`,
+        context,
+        mode: "ONLINE",
+      });
+
+      const previous = db.prepare(`
+        SELECT assessed_minor, bursary_minor, currency FROM learner_fee_schedules
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+      `).get(context.tenant_id, context.institution_id, schedule.learner_ref);
+      if (previous) {
+        assertNonEmptyString(schedule.reason, "schedule.reason (required when changing an existing schedule)");
+        if (previous.currency !== schedule.currency) {
+          const other = db.prepare(`
+            SELECT COUNT(*) AS cnt FROM fee_receipts
+            WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ? AND currency <> ?
+          `).get(context.tenant_id, context.institution_id, schedule.learner_ref, schedule.currency).cnt;
+          if (Number(other) > 0) {
+            throw new Error("FINANCE_CURRENCY_MISMATCH: Receipts exist in another currency; the schedule currency cannot change.");
+          }
+        }
+      }
+
       const now = new Date().toISOString();
-      db.prepare(`
-        INSERT OR REPLACE INTO learner_fee_schedules (
-          tenant_id, institution_id, learner_ref, assessed_minor, bursary_minor, currency, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        context.tenant_id,
-        context.institution_id,
-        schedule.learner_ref,
-        assessedMinor,
-        bursaryMinor,
-        schedule.currency,
-        now
-      );
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare(`
+          INSERT OR REPLACE INTO learner_fee_schedules (
+            tenant_id, institution_id, learner_ref, assessed_minor, bursary_minor, currency, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          context.tenant_id,
+          context.institution_id,
+          schedule.learner_ref,
+          assessedMinor,
+          bursaryMinor,
+          schedule.currency,
+          now
+        );
+        const { seq } = db.prepare(`
+          SELECT COALESCE(MAX(change_seq), 0) + 1 AS seq FROM learner_fee_schedule_history
+          WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+        `).get(context.tenant_id, context.institution_id, schedule.learner_ref);
+        db.prepare(`
+          INSERT INTO learner_fee_schedule_history (
+            tenant_id, institution_id, learner_ref, change_seq, previous_assessed_minor, previous_bursary_minor,
+            previous_currency, assessed_minor, bursary_minor, currency, reason, changed_by, changed_at, evidence_ref
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          context.tenant_id,
+          context.institution_id,
+          schedule.learner_ref,
+          seq,
+          previous?.assessed_minor ?? null,
+          previous?.bursary_minor ?? null,
+          previous?.currency ?? null,
+          assessedMinor,
+          bursaryMinor,
+          schedule.currency,
+          schedule.reason ?? null,
+          context.actor_ref,
+          now,
+          decision?.evidence_ref ?? null
+        );
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
       return Object.freeze({
         learner_ref: schedule.learner_ref,
         assessed_minor: assessedMinor,
@@ -276,11 +385,8 @@ export function createWave2AcademicFinanceCollabSlice({
       assertScope(context);
       assertNonEmptyString(receipt?.learner_ref, "receipt.learner_ref");
       assertNonEmptyString(receipt?.receipt_ref, "receipt.receipt_ref");
-      assertNonEmptyString(receipt?.currency, "receipt.currency");
-      const amountMinor = Number(receipt.amount_minor);
-      if (!Number.isInteger(amountMinor) || amountMinor <= 0) {
-        throw new Error("INVALID_FIELD: receipt.amount_minor must be a positive integer.");
-      }
+      requireCurrencyCode(receipt?.currency, "receipt.currency");
+      const amountMinor = requireMinorUnits(receipt.amount_minor, "receipt.amount_minor", { allowZero: false });
 
       await authorize({
         domainId: "finance_and_bursary",
@@ -289,6 +395,16 @@ export function createWave2AcademicFinanceCollabSlice({
         context,
         mode,
       });
+
+      const schedule = db.prepare(`
+        SELECT currency FROM learner_fee_schedules
+        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+      `).get(context.tenant_id, context.institution_id, receipt.learner_ref);
+      if (schedule && schedule.currency !== receipt.currency) {
+        throw new Error(
+          `FINANCE_CURRENCY_MISMATCH: Receipt currency ${receipt.currency} does not match the fee schedule currency ${schedule.currency}.`
+        );
+      }
 
       const offlineMeta = await maybeQueueOffline({
         domainId: "finance_and_bursary",
@@ -348,9 +464,20 @@ export function createWave2AcademicFinanceCollabSlice({
 
       const assessedMinor = sched ? Number(sched.assessed_minor) : 0;
       const bursaryMinor = sched ? Number(sched.bursary_minor) : 0;
-      const paidMinor = receipts.reduce((sum, r) => sum + Number(r.amount_minor), 0);
-      const balanceMinor = Math.max(0, assessedMinor - bursaryMinor - paidMinor);
-      const currency = sched?.currency ?? receipts[0]?.currency ?? "NGN";
+      // Only authoritatively accepted receipts reduce the balance. Receipts
+      // captured offline are reported separately until they are accepted.
+      const accepted = receipts.filter((r) => Number(r.authoritative_acceptance) === 1);
+      const provisional = receipts.filter((r) => Number(r.authoritative_acceptance) !== 1);
+      const paidMinor = accepted.reduce((sum, r) => sum + Number(r.amount_minor), 0);
+      const provisionalMinor = provisional.reduce((sum, r) => sum + Number(r.amount_minor), 0);
+      const netMinor = assessedMinor - bursaryMinor - paidMinor;
+      const balanceMinor = Math.max(0, netMinor);
+      const creditMinor = Math.max(0, -netMinor);
+      const currencies = new Set([...(sched ? [sched.currency] : []), ...receipts.map((r) => r.currency)]);
+      if (currencies.size > 1) {
+        throw new Error("FINANCE_CURRENCY_MISMATCH: This learner's fee records use more than one currency; the balance cannot be computed.");
+      }
+      const currency = currencies.size === 1 ? [...currencies][0] : null;
 
       return Object.freeze({
         learner_ref: learnerRef,
@@ -358,7 +485,9 @@ export function createWave2AcademicFinanceCollabSlice({
         assessed_minor: assessedMinor,
         bursary_minor: bursaryMinor,
         paid_minor: paidMinor,
+        provisional_unaccepted_minor: provisionalMinor,
         balance_minor: balanceMinor,
+        credit_minor: creditMinor,
         receipt_count: receipts.length,
         receipts: Object.freeze(
           receipts.map((r) => Object.freeze({ ...r, authoritative_acceptance: Boolean(r.authoritative_acceptance) }))

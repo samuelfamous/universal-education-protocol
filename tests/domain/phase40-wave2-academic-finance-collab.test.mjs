@@ -72,7 +72,7 @@ test("Phase 40 Wave 2: Labs, finance & bursary, collaboration, and analytics/rep
   assert.equal(obs.safety_cleared, true);
 
   // 2. Finance & bursary
-  slice.configureLearnerFeeSchedule({
+  await slice.configureLearnerFeeSchedule({
     context: ctx,
     schedule: {
       learner_ref: "learner:zainab-01",
