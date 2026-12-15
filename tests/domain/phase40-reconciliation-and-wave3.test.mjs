@@ -177,7 +177,7 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
           currency: "NGN",
         },
       }),
-    /UNIQUE constraint failed/
+    /FINANCE_RECEIPT_REF_CONFLICT/
   );
 
   w1.close();

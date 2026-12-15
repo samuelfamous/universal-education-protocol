@@ -1620,6 +1620,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 76: Re-sent receipts and notes replay; conflicting ones are refused by name (Stage 6, Part IV)
+
+Branch: `feat/wave2-replay-integrity`, based on `feat/conformance-part-iv-signals`
+
+Re-sending a fee receipt or a collaboration note (for example, an offline retry) surfaced a raw SQLite UNIQUE error. An identical re-send could not be told apart from a conflicting one. Item 68's lab observation check also ran before authorization, so an unauthorized caller could learn whether an observation existed.
+
+Acceptance criteria:
+1. An identical fee receipt re-sent returns the stored receipt with `replayed: true`. Different figures or a different learner under a used reference are refused with FINANCE_RECEIPT_REF_CONFLICT.
+2. An identical collaboration note at a taken position replays. A different note there is refused with COLLABORATION_NOTE_SEQ_CONFLICT, and the stored note is unchanged.
+3. Two concurrent different receipts under one reference: one lands and the other is refused.
+4. For receipts, notes and lab observations, the existence check runs only after authorization. A denied caller gets the denial, never a replay or a conflict.
+5. The Phase 40 hardening test now expects FINANCE_RECEIPT_REF_CONFLICT instead of the raw UNIQUE error. Its intent, that a receipt is never silently overwritten, is unchanged.
+6. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

@@ -297,9 +297,6 @@ export function createWave2AcademicFinanceCollabSlice({
           replayed: true,
         });
       };
-      const earlyReplay = checkExistingObservation();
-      if (earlyReplay) return earlyReplay;
-
       await authorize({
         domainId: "laboratories_and_practical_learning",
         action: "labs.record_lab_observation",
@@ -308,6 +305,8 @@ export function createWave2AcademicFinanceCollabSlice({
         mode,
       });
 
+      const preQueueReplay = checkExistingObservation();
+      if (preQueueReplay) return preQueueReplay;
       const offlineMeta = await maybeQueueOffline({
         domainId: "laboratories_and_practical_learning",
         action: "labs.record_lab_observation",
@@ -481,6 +480,31 @@ export function createWave2AcademicFinanceCollabSlice({
       requireCurrencyCode(receipt?.currency, "receipt.currency");
       const amountMinor = requireMinorUnits(receipt.amount_minor, "receipt.amount_minor", { allowZero: false });
 
+      // A receipt reference is recorded once. Re-sending the same receipt is a
+      // replay; different figures under the same reference are refused, and
+      // nothing is queued offline or written for them.
+      // The check runs only after authorization, so an unauthorized caller
+      // learns nothing about which receipts exist.
+      const checkExistingReceipt = () => {
+        const row = db.prepare(`
+          SELECT learner_ref, amount_minor, currency, authoritative_acceptance, recorded_at FROM fee_receipts
+          WHERE tenant_id = ? AND institution_id = ? AND receipt_ref = ?
+        `).get(context.tenant_id, context.institution_id, receipt.receipt_ref);
+        if (!row) return null;
+        if (row.learner_ref !== receipt.learner_ref || Number(row.amount_minor) !== amountMinor || row.currency !== receipt.currency) {
+          throw new Error(`FINANCE_RECEIPT_REF_CONFLICT: Receipt ${receipt.receipt_ref} is already recorded with different details.`);
+        }
+        return Object.freeze({
+          receipt_ref: receipt.receipt_ref,
+          learner_ref: row.learner_ref,
+          amount_minor: Number(row.amount_minor),
+          currency: row.currency,
+          authoritative_acceptance: Boolean(row.authoritative_acceptance),
+          sync_state: row.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+          recorded_at: row.recorded_at,
+          replayed: true,
+        });
+      };
       await authorize({
         domainId: "finance_and_bursary",
         action: "finance.record_fee_receipt",
@@ -499,6 +523,8 @@ export function createWave2AcademicFinanceCollabSlice({
         );
       }
 
+      const preQueueReceipt = checkExistingReceipt();
+      if (preQueueReceipt) return preQueueReceipt;
       const offlineMeta = await maybeQueueOffline({
         domainId: "finance_and_bursary",
         action: "finance.record_fee_receipt",
@@ -506,6 +532,8 @@ export function createWave2AcademicFinanceCollabSlice({
         mode,
       });
 
+      const lateReceipt = checkExistingReceipt();
+      if (lateReceipt) return lateReceipt;
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO fee_receipts (
@@ -532,6 +560,7 @@ export function createWave2AcademicFinanceCollabSlice({
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
+        replayed: false,
       });
     },
 
@@ -639,6 +668,28 @@ export function createWave2AcademicFinanceCollabSlice({
         throw new Error("INVALID_FIELD: note.note_seq must be a positive integer.");
       }
 
+      // A note's place in its thread is taken once. The same note again is a
+      // replay; a different note at a taken position is refused.
+      const checkExistingNote = () => {
+        const row = db.prepare(`
+          SELECT contributor_ref, summary, authoritative_acceptance, recorded_at FROM collaboration_notes
+          WHERE tenant_id = ? AND institution_id = ? AND thread_id = ? AND note_seq = ?
+        `).get(context.tenant_id, context.institution_id, note.thread_id, noteSeq);
+        if (!row) return null;
+        if (row.contributor_ref !== note.contributor_ref || row.summary !== note.summary) {
+          throw new Error(`COLLABORATION_NOTE_SEQ_CONFLICT: Thread ${note.thread_id} already has a different note at position ${noteSeq}.`);
+        }
+        return Object.freeze({
+          thread_id: note.thread_id,
+          note_seq: noteSeq,
+          contributor_ref: row.contributor_ref,
+          summary: row.summary,
+          authoritative_acceptance: Boolean(row.authoritative_acceptance),
+          sync_state: row.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
+          recorded_at: row.recorded_at,
+          replayed: true,
+        });
+      };
       await authorize({
         domainId: "collaboration",
         action: "collaboration.post_collaboration_note",
@@ -647,6 +698,8 @@ export function createWave2AcademicFinanceCollabSlice({
         mode,
       });
 
+      const preQueueNote = checkExistingNote();
+      if (preQueueNote) return preQueueNote;
       const offlineMeta = await maybeQueueOffline({
         domainId: "collaboration",
         action: "collaboration.post_collaboration_note",
@@ -654,6 +707,8 @@ export function createWave2AcademicFinanceCollabSlice({
         mode,
       });
 
+      const lateNote = checkExistingNote();
+      if (lateNote) return lateNote;
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO collaboration_notes (
@@ -679,6 +734,7 @@ export function createWave2AcademicFinanceCollabSlice({
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
+        replayed: false,
       });
     },
 
