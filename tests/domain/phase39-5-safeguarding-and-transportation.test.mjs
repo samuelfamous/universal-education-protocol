@@ -168,7 +168,7 @@ test("Phase 39.5.1–39.5.5: Approved collectors, single-use pickup passes (neve
       device_id: "dev-cst-101",
     },
   });
-  assert.equal(term.health_status, "HEALTHY");
+  assert.equal(term.health_status, "OPERATIONAL");
 
   const raisedAlert = await slice1.raiseSafeguardingAlert({
     context: leadCtx,
@@ -183,6 +183,7 @@ test("Phase 39.5.1–39.5.5: Approved collectors, single-use pickup passes (neve
     },
   });
   assert.equal(raisedAlert.acknowledgment_is_completion, false);
+  assert.equal(raisedAlert.terminal_verified, true);
 
   const ackAlert = await slice1.acknowledgeSafeguardingAlert({
     context: leadCtx,

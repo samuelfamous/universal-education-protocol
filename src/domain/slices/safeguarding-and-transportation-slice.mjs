@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { authorizeSliceRead } from "./slice-read-authorization.mjs";
 import { createSafeguardingCaseManagement } from "./safeguarding-case-management.mjs";
+import { createSafeguardingTerminalCoverage } from "./safeguarding-terminal-coverage.mjs";
 
 export const SLICE_LOW_DATA_MAX_BYTES = 4096;
 
@@ -206,7 +207,7 @@ export function createSafeguardingAndTransportationSlice({
       institution_id TEXT NOT NULL,
       room_id TEXT NOT NULL,
       device_id TEXT NOT NULL,
-      health_status TEXT NOT NULL DEFAULT "HEALTHY",
+      health_status TEXT NOT NULL DEFAULT "OPERATIONAL",
       last_heartbeat_at TEXT NOT NULL,
       enrolled_by TEXT NOT NULL,
       enrolled_at TEXT NOT NULL,
@@ -356,8 +357,19 @@ export function createSafeguardingAndTransportationSlice({
     assertHuman: assertHumanAccountableActor,
   });
 
+  // Stage 7.7: Classroom Safeguarding Terminal lifecycle, room binding history,
+  // health, review before resumption, fallbacks and coverage.
+  const terminalCoverage = createSafeguardingTerminalCoverage({
+    db,
+    sharedServices,
+    dataBoundary,
+    guardWrite: (args) => authorizeAndGuardWrite({ sharedServices, dataBoundary, ...args }),
+    assertHuman: assertHumanAccountableActor,
+  });
+
   return Object.freeze({
     ...caseManagement,
+    ...terminalCoverage.methods,
 
     // 39.5.1 — Guardian Authority, Approved Collectors & Custody Restrictions
     async registerAuthorizedGuardian({ context, custody, mode = "ONLINE" }) {
@@ -583,61 +595,7 @@ export function createSafeguardingAndTransportationSlice({
       });
     },
 
-    // 39.5.4 — Classroom Safeguarding Terminal (CST) Enrollment, Health & Persistent Alerts
-    async enrollSafeguardingTerminal({ context, terminal, mode = "ONLINE" }) {
-      if (mode !== "ONLINE") {
-        throw new Error("OFFLINE_TERMINAL_ENROLLMENT_FORBIDDEN: CST enrollment requires ONLINE institutional verification.");
-      }
-      assertHumanAccountableActor(context, "safeguarding.enroll_terminal");
-      assertNonEmptyString(terminal?.terminal_id, "terminal.terminal_id");
-      assertNonEmptyString(terminal?.room_id, "terminal.room_id");
-      assertNonEmptyString(terminal?.device_id, "terminal.device_id");
-
-      const payload = {
-        terminal_id: terminal.terminal_id,
-        room_id: terminal.room_id,
-        device_id: terminal.device_id,
-      };
-      await authorizeAndGuardWrite({
-        sharedServices,
-        dataBoundary,
-        domainId: "child_safeguarding",
-        namespace: "safeguarding.custody",
-        action: "safeguarding.enroll_terminal",
-        resourceRef: `terminal:${terminal.terminal_id}`,
-        context,
-        mode: "ONLINE",
-        payload,
-      });
-
-      const now = terminal.enrolled_at ?? new Date().toISOString();
-      db.prepare(`
-        INSERT INTO safeguarding_room_terminals (
-          terminal_id, tenant_id, institution_id, room_id, device_id, health_status, last_heartbeat_at, enrolled_by, enrolled_at
-        ) VALUES (?, ?, ?, ?, ?, 'HEALTHY', ?, ?, ?)
-        ON CONFLICT(tenant_id, institution_id, terminal_id) DO UPDATE SET
-          room_id = excluded.room_id,
-          device_id = excluded.device_id,
-          health_status = 'HEALTHY',
-          last_heartbeat_at = excluded.last_heartbeat_at
-      `).run(
-        terminal.terminal_id,
-        context.tenant_id,
-        context.institution_id,
-        terminal.room_id,
-        terminal.device_id,
-        now,
-        context.actor_ref,
-        now
-      );
-
-      return Object.freeze({
-        terminal_id: terminal.terminal_id,
-        room_id: terminal.room_id,
-        device_id: terminal.device_id,
-        health_status: "HEALTHY",
-      });
-    },
+    // 39.5.4 — CST enrollment and health live in safeguarding-terminal-coverage.mjs.
 
     async raiseSafeguardingAlert({ context, alert, mode = "ONLINE" }) {
       assertNonEmptyString(alert?.alert_id, "alert.alert_id");
@@ -667,11 +625,17 @@ export function createSafeguardingAndTransportationSlice({
       });
 
       const raisedAt = alert.raised_at ?? new Date().toISOString();
+      // An alert is always recorded, so a safety signal is never dropped. An alert
+      // naming a terminal that is unknown, revoked, awaiting review, out of
+      // service or bound to another room is recorded as not terminal-verified.
+      const terminalVerified = alert.terminal_id
+        ? terminalCoverage.isTerminalAuthoritative(context, alert.terminal_id, alert.room_id ?? null)
+        : null;
       db.prepare(`
         INSERT INTO safeguarding_alerts (
           alert_id, tenant_id, institution_id, learner_ref, room_id, terminal_id,
-          alert_type, severity, details, status, acknowledged_by, acknowledged_at, raised_by, raised_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE_UNACKNOWLEDGED', NULL, NULL, ?, ?)
+          alert_type, severity, details, status, acknowledged_by, acknowledged_at, raised_by, raised_at, terminal_verified
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE_UNACKNOWLEDGED', NULL, NULL, ?, ?, ?)
       `).run(
         alert.alert_id,
         context.tenant_id,
@@ -683,7 +647,8 @@ export function createSafeguardingAndTransportationSlice({
         severity,
         alert.details,
         context.actor_ref,
-        raisedAt
+        raisedAt,
+        terminalVerified === null ? null : terminalVerified ? 1 : 0
       );
 
       if (alert.learner_ref) {
@@ -712,6 +677,7 @@ export function createSafeguardingAndTransportationSlice({
         alert_type: alert.alert_type,
         severity,
         status: "ACTIVE_UNACKNOWLEDGED",
+        terminal_verified: terminalVerified,
         acknowledgment_is_completion: false,
       });
     },

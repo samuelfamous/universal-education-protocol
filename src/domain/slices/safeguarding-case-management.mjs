@@ -100,25 +100,25 @@ export function initSafeguardingCaseSchema(db) {
     CREATE TRIGGER IF NOT EXISTS trg_safeguarding_case_events_no_update
     BEFORE UPDATE ON safeguarding_case_events
     BEGIN
-      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: safeguarding case events are immutable.");
+      SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: safeguarding case events are immutable.');
     END;
 
     CREATE TRIGGER IF NOT EXISTS trg_safeguarding_case_events_no_delete
     BEFORE DELETE ON safeguarding_case_events
     BEGIN
-      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: safeguarding case events cannot be deleted.");
+      SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: safeguarding case events cannot be deleted.');
     END;
 
     CREATE TRIGGER IF NOT EXISTS trg_safeguarding_cases_no_delete
     BEFORE DELETE ON safeguarding_cases
     BEGIN
-      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: safeguarding cases cannot be deleted.");
+      SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: safeguarding cases cannot be deleted.');
     END;
 
     CREATE TRIGGER IF NOT EXISTS trg_safeguarding_case_members_no_delete
     BEFORE DELETE ON safeguarding_case_members
     BEGIN
-      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: case access grants are recorded, never deleted.");
+      SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: case access grants are recorded, never deleted.');
     END;
   `);
 }

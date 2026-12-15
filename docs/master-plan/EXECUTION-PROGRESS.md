@@ -473,6 +473,62 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 25: Classroom Safeguarding Terminal lifecycle and coverage (Stage 7.7)
+
+Branch: `feat/safeguarding-terminals`, based on `feat/safeguarding-cases`
+
+This follows the verification scenarios of UEP-ADR-011. That ADR is still **proposed and not approved**, so this is a reference implementation. It does not claim ADR-011 conformance.
+
+ADR-011 section 13 leaves these values to governance:
+- heartbeat intervals;
+- the stale threshold;
+- escalation times;
+- fallback procedures.
+
+None of them are set here. The coverage check takes the stale threshold from the caller, which means from the institution's own profile. There is no default.
+
+The code lives in `src/domain/slices/safeguarding-terminal-coverage.mjs`.
+
+Acceptance criteria:
+1. Terminal states follow ADR-011 5.5, with one addition: OPERATIONAL, DEGRADED, DISCONNECTED, MAINTENANCE, REVIEW_REQUIRED and REVOKED. Existing HEALTHY rows are migrated to OPERATIONAL.
+2. Room binding (5.3):
+   - Enrollment opens a binding. Before this change, re-enrolling a terminal with a different room silently moved it. Now that is refused (`TERMINAL_REASSIGNMENT_REQUIRED`).
+   - `reassignTerminal` requires a reason. It closes the old binding and opens a new one, and binding history can never be deleted or rewritten.
+3. Controlled review (5.13):
+   - Reassignment, a replacement device, re-enrolment after revocation, or a health report from the wrong device all put the terminal in REVIEW_REQUIRED.
+   - `approveTerminalResumption` returns it to OPERATIONAL. It must be approved by someone other than the person whose change triggered the review (`TERMINAL_INDEPENDENT_REVIEW_REQUIRED`).
+4. Device identity (5.4):
+   - Health reports must come from the bound device. Anything else is refused (`TERMINAL_DEVICE_MISMATCH`) and recorded.
+   - A terminal cannot report itself REVOKED. A terminal that is revoked or under review cannot clear itself.
+5. Revocation (scenario 6): a revoked terminal's reports are kept as evidence only, and its alerts are not terminal-verified until it is re-enrolled and reviewed.
+6. Alerts (scenario 3):
+   - An alert is always recorded, so a safety signal is never dropped.
+   - `terminal_verified` is false for a terminal that is unknown, revoked, awaiting review, out of service, or bound to a different room.
+   - Acknowledging an alert is still not completion.
+7. Coverage (5.12, scenarios 1 and 5):
+   - `getSafeguardingCoverage` takes the in-scope rooms and the institution's stale threshold.
+   - A room is covered only by an OPERATIONAL or DEGRADED terminal whose last report is within that threshold.
+   - Rooms with no terminal, a terminal that isn't working, or a stale terminal are listed as gaps.
+8. Fallbacks (5.10):
+   - `declareRoomFallback` records who is responsible for an uncovered room, what the plan is, and why.
+   - A fallback never counts as coverage. It only takes the room off the list of rooms that still need action.
+   - Ending a fallback requires a reason.
+9. Every terminal change is made online, by a human, and with authorization. The event log is append-only and readable through `listTerminalHistory`.
+10. Regression tests (`tests/domain/safeguarding-terminals.test.mjs`, 7 tests):
+    - The file fails to load on item 24's code. All 7 tests pass on the new code.
+    - `phase39-5` now expects OPERATIONAL and checks that the alert is terminal-verified.
+    - Existing tests pass, and the release gate passes.
+11. Fix to item 24: the trigger messages in the case module now use SQL single quotes. With double quotes, SQLite can read a message as a column name.
+
+Not built here:
+- Handover lifecycle states (5.7) beyond the existing pickup and handover flow.
+- Offline recovery reconciliation for terminal evidence (5.11).
+- Physical alert behaviour.
+
+The first two need the ADR's open profiles.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
