@@ -1238,6 +1238,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 51: Data subject requests with traceable decisions (Stage 10.3)
+
+Branch: `feat/data-subject-requests`, based on `feat/concurrent-state-changes`
+
+UEP-PRIVACY-001 section 11 and UEP-ADR-009 5.11 (both proposed) require governed workflows for access, correction, portability, objection, restriction, deletion and review requests. Nothing handled them.
+
+Acceptance criteria:
+1. A request is accepted only for a right that the institution has configured for its jurisdiction, with a rights basis reference. A response deadline is computed only from a configured deadline policy. Otherwise none is shown.
+2. A person verifies the requester and records the method and evidence. Anyone acting for the subject must also show their authority. Nothing is assessed before verification.
+3. Every domain in scope reports what it holds, legal holds, retention duties, third-party data and safeguarding involvement. A domain with no assessor, or one that cannot confirm its answer is complete, leaves the request undecidable.
+4. A deletion is never fully granted while records are under a hold or retention duty. When safeguarding information is involved, a separate safeguarding review comes first and can withhold it. Refusals and partial grants need reasons and stated limitations. The requester and the subject cannot review or decide their own request.
+5. Completion needs evidence from every domain in scope. Every step is recorded in an append-only history with the decision, legal basis and responsible authority. Concurrent decisions cannot both be recorded.
+6. The new tests fail on the previous code (the module did not exist) and pass on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
@@ -1254,3 +1270,4 @@ Status: closed. Release gate PASS.
 - Export delivery channel and expiry (UEP-ADR-016 5.8) and a break-glass policy (longest allowed duration) for each institution.
 - Who holds evidence checkpoints outside the data store (the anchoring authority), and how often checkpoints are taken (threat model G-03).
 - An offline classification for each catalogue workflow, proposed and approved by its responsible domain (UEP-OFFLINE-001 section 3). Until then every workflow is treated as online-required.
+- Which data subject rights apply in each institution's jurisdiction, and any response deadline policy (UEP-PRIVACY-001 section 11).
