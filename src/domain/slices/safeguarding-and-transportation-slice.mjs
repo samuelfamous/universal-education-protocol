@@ -147,6 +147,8 @@ export function createSafeguardingAndTransportationSlice({
   sharedServices,
   dataBoundary,
   offlineBridge = null,
+  breakGlassPolicy = null,
+  now = () => Date.now(),
 } = {}) {
   if (!sharedServices || !dataBoundary) {
     throw new Error("SLICE_DEPENDENCY_MISSING: sharedServices and dataBoundary are required.");
@@ -348,6 +350,8 @@ export function createSafeguardingAndTransportationSlice({
     offlineBridge,
     guardWrite: (args) => authorizeAndGuardWrite({ sharedServices, dataBoundary, ...args }),
     assertHuman: assertHumanAccountableActor,
+    breakGlassPolicy,
+    now,
   });
 
   // Stage 7.7: Classroom Safeguarding Terminal lifecycle, room binding history,

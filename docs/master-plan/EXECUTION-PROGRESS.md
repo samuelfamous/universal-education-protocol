@@ -891,6 +891,28 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 36: Break-glass access to safeguarding cases (Stage 10.4)
+
+Branch: `feat/safeguarding-break-glass`, based on `feat/data-portability`
+
+Acceptance criteria:
+1. In an emergency, a person who is not on a safeguarding case can take time-limited read access to it (`invokeBreakGlass`). They must state the reason and the emergency it relates to.
+2. The longest allowed time comes from the institution's break-glass policy, passed to the safeguarding slice as `breakGlassPolicy`. With no policy, break-glass is refused (`BREAK_GLASS_POLICY_MISSING`), and a longer request is refused too (`BREAK_GLASS_DURATION_EXCEEDS_POLICY`). No duration is set by the platform.
+3. Break-glass is refused:
+   - offline;
+   - to AI and automated actors;
+   - to anyone named in the concern (conflict of interest);
+   - to the reporter;
+   - to people already on the case;
+   - when authorization denies it.
+4. While the access is active, case reads are allowed and each read is recorded on the case's hash-chained record with the grant id. Access stops at the expiry time.
+5. The holder or the case owner can end the access early. Nobody else can.
+6. Every use waits for a review, once, by someone other than the holder who is not named in the concern. A use found not justified ends at once. Uses still awaiting review can be listed. No review deadline is assumed.
+7. Grants cannot be deleted. Their terms (who, which case, reason, emergency, policy, times) cannot be changed, and a review cannot be changed once recorded.
+8. Regression tests (`tests/domain/safeguarding-break-glass.test.mjs`, 6 tests): all 6 fail on the old code. Domain, offline and pilot suites: 413 pass.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.

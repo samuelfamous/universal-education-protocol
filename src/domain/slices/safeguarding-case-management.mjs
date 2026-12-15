@@ -12,6 +12,11 @@
 // - non-retaliation: people named in a concern can never own, join, review or
 //   receive the case, and only the owner sees who reported it;
 // - evidence integrity: every step is an append-only, hash-chained case event.
+// - break-glass (Stage 10.4): in an emergency, a person not on the case can
+//   take time-limited read access by stating the emergency. The longest
+//   allowed time comes from the institution's break-glass policy; with no
+//   policy, break-glass is refused. Every use is on the case record, and
+//   someone else must review it afterwards.
 //
 // Data classification and retention for safeguarding are still open governance
 // decisions, so nothing here sets or assumes retention periods.
@@ -115,6 +120,46 @@ export function initSafeguardingCaseSchema(db) {
       SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: safeguarding cases cannot be deleted.');
     END;
 
+    CREATE TABLE IF NOT EXISTS safeguarding_break_glass_grants (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      grant_id TEXT NOT NULL,
+      case_id TEXT NOT NULL,
+      actor_ref TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      emergency_ref TEXT NOT NULL,
+      policy_ref TEXT NOT NULL,
+      granted_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      ended_at TEXT,
+      ended_by TEXT,
+      reviewed_by TEXT,
+      reviewed_at TEXT,
+      review_outcome TEXT,
+      review_note TEXT,
+      PRIMARY KEY (tenant_id, institution_id, grant_id)
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_break_glass_no_delete
+    BEFORE DELETE ON safeguarding_break_glass_grants
+    BEGIN
+      SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: break-glass grants cannot be deleted.');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_break_glass_terms_fixed
+    BEFORE UPDATE OF tenant_id, institution_id, grant_id, case_id, actor_ref, reason, emergency_ref, policy_ref, granted_at, expires_at
+    ON safeguarding_break_glass_grants
+    BEGIN
+      SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: break-glass terms cannot be changed.');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_break_glass_review_once
+    BEFORE UPDATE ON safeguarding_break_glass_grants
+    WHEN OLD.reviewed_by IS NOT NULL
+    BEGIN
+      SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: a break-glass review cannot be changed.');
+    END;
+
     CREATE TRIGGER IF NOT EXISTS trg_safeguarding_case_members_no_delete
     BEFORE DELETE ON safeguarding_case_members
     BEGIN
@@ -123,8 +168,25 @@ export function initSafeguardingCaseSchema(db) {
   `);
 }
 
-export function createSafeguardingCaseManagement({ db, sharedServices, dataBoundary, offlineBridge = null, guardWrite, assertHuman }) {
+export const BREAK_GLASS_REVIEW_OUTCOME = Object.freeze({ JUSTIFIED: "JUSTIFIED", NOT_JUSTIFIED: "NOT_JUSTIFIED" });
+
+export function createSafeguardingCaseManagement({ db, sharedServices, dataBoundary, offlineBridge = null, guardWrite, assertHuman, breakGlassPolicy = null, now = () => Date.now() }) {
   initSafeguardingCaseSchema(db);
+
+  function activeBreakGlass(context, caseId, actorRef) {
+    return db.prepare(`
+      SELECT * FROM safeguarding_break_glass_grants
+      WHERE tenant_id = ? AND institution_id = ? AND case_id = ? AND actor_ref = ? AND ended_at IS NULL AND expires_at > ?
+      ORDER BY granted_at DESC LIMIT 1
+    `).get(context.tenant_id, context.institution_id, caseId, actorRef, new Date(now()).toISOString());
+  }
+
+  function loadGrant(context, grantId) {
+    const g = db.prepare(`SELECT * FROM safeguarding_break_glass_grants WHERE tenant_id = ? AND institution_id = ? AND grant_id = ?`)
+      .get(context.tenant_id, context.institution_id, grantId);
+    if (!g) throw new Error(`BREAK_GLASS_GRANT_NOT_FOUND: ${grantId}`);
+    return g;
+  }
 
   function loadCase(context, caseId) {
     const row = db.prepare(`SELECT * FROM safeguarding_cases WHERE tenant_id = ? AND institution_id = ? AND case_id = ?`)
@@ -444,6 +506,11 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
           allowed = false;
         }
       }
+      let breakGlass = null;
+      if (!allowed && !row.subject_refs.includes(context.actor_ref)) {
+        breakGlass = activeBreakGlass(context, caseId, context.actor_ref) ?? null;
+        allowed = Boolean(breakGlass);
+      }
       if (!allowed) {
         throw new Error(`SAFEGUARDING_CASE_ACCESS_RESTRICTED: ${context.actor_ref} is not on case ${caseId}.`);
       }
@@ -451,8 +518,98 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
         SELECT * FROM safeguarding_case_events WHERE tenant_id = ? AND institution_id = ? AND case_id = ? ORDER BY sequence
       `).all(context.tenant_id, context.institution_id, caseId);
       // The read itself is recorded, so the case shows who looked at it.
-      inTransaction(() => appendEvent(context, caseId, "CASE_READ", {}, evidence_refs[0] ?? null));
+      inTransaction(() => appendEvent(context, caseId, "CASE_READ", breakGlass ? { via_break_glass: breakGlass.grant_id } : {}, evidence_refs[0] ?? null));
       return publicView(row, events, context.actor_ref);
+    },
+
+    // Emergency access for a person not on the case. Refused offline, for anyone
+    // named in the concern or who reported it, for people already on the case,
+    // without a policy, and beyond the policy's longest allowed time.
+    async invokeBreakGlass({ context, grantId, caseId, reason, emergencyRef, durationMs, mode = "ONLINE" }) {
+      assertHuman(context, "safeguarding.break_glass");
+      const id = requireText(grantId, "grantId");
+      const why = requireText(reason, "reason");
+      const emergency = requireText(emergencyRef, "emergencyRef");
+      const maxMs = breakGlassPolicy?.max_duration_ms;
+      if (!Number.isInteger(maxMs) || maxMs <= 0 || typeof breakGlassPolicy?.policy_ref !== "string" || breakGlassPolicy.policy_ref.trim() === "") {
+        throw new Error("BREAK_GLASS_POLICY_MISSING: the institution has not set a break-glass policy, so break-glass is refused.");
+      }
+      if (!Number.isInteger(durationMs) || durationMs <= 0) throw new Error("INVALID_FIELD: durationMs must be a positive whole number of milliseconds.");
+      if (durationMs > maxMs) throw new Error(`BREAK_GLASS_DURATION_EXCEEDS_POLICY: ${breakGlassPolicy.policy_ref} allows at most ${maxMs} ms.`);
+      const row = loadCase(context, requireText(caseId, "caseId"));
+      assertNotSubject(row, context.actor_ref, "given emergency access");
+      if (context.actor_ref === row.reported_by) throw new Error("BREAK_GLASS_REPORTER_FORBIDDEN: the reporter gets no further access to the case.");
+      if (row.owner_ref === context.actor_ref || isMember(context, caseId, context.actor_ref)) throw new Error("BREAK_GLASS_NOT_NEEDED: you already have access to this case.");
+      const authz = await authorizeCaseWrite({ context, action: "safeguarding.break_glass", caseId, payload: { reason: why, emergency_ref: emergency }, mode });
+      const grantedAt = new Date(now());
+      const expiresAt = new Date(grantedAt.getTime() + durationMs).toISOString();
+      inTransaction(() => {
+        db.prepare(`
+          INSERT INTO safeguarding_break_glass_grants (tenant_id, institution_id, grant_id, case_id, actor_ref, reason, emergency_ref, policy_ref, granted_at, expires_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(context.tenant_id, context.institution_id, id, caseId, context.actor_ref, why, emergency, breakGlassPolicy.policy_ref, grantedAt.toISOString(), expiresAt);
+        appendEvent(context, caseId, "BREAK_GLASS_INVOKED", { grant_id: id, reason: why, emergency_ref: emergency, policy_ref: breakGlassPolicy.policy_ref, expires_at: expiresAt }, authz?.evidence_ref ?? null);
+      });
+      return Object.freeze({ grant_id: id, case_id: caseId, expires_at: expiresAt, review_required: true });
+    },
+
+    // Ends emergency access early. The holder or the case owner can end it.
+    async endBreakGlass({ context, grantId, reason, mode = "ONLINE" }) {
+      assertHuman(context, "safeguarding.end_break_glass");
+      const g = loadGrant(context, requireText(grantId, "grantId"));
+      const why = requireText(reason, "reason");
+      const row = loadCase(context, g.case_id);
+      if (context.actor_ref !== g.actor_ref && context.actor_ref !== row.owner_ref) {
+        throw new Error("BREAK_GLASS_END_FORBIDDEN: only the holder or the case owner can end emergency access.");
+      }
+      if (g.ended_at) throw new Error(`BREAK_GLASS_ALREADY_ENDED: ${grantId}`);
+      const authz = await authorizeCaseWrite({ context, action: "safeguarding.end_break_glass", caseId: g.case_id, payload: { grant_id: grantId }, mode });
+      inTransaction(() => {
+        db.prepare(`UPDATE safeguarding_break_glass_grants SET ended_at = ?, ended_by = ? WHERE tenant_id = ? AND institution_id = ? AND grant_id = ?`)
+          .run(new Date(now()).toISOString(), context.actor_ref, context.tenant_id, context.institution_id, grantId);
+        appendEvent(context, g.case_id, "BREAK_GLASS_ENDED", { grant_id: grantId, reason: why }, authz?.evidence_ref ?? null);
+      });
+      return Object.freeze({ grant_id: grantId, ended: true });
+    },
+
+    // Every break-glass use is reviewed once, by someone other than the person
+    // who used it and not named in the concern. A use found not justified ends
+    // at once if it is still running.
+    async reviewBreakGlass({ context, grantId, outcome, note, mode = "ONLINE" }) {
+      assertHuman(context, "safeguarding.review_break_glass");
+      const g = loadGrant(context, requireText(grantId, "grantId"));
+      if (!Object.values(BREAK_GLASS_REVIEW_OUTCOME).includes(outcome)) throw new Error("INVALID_FIELD: outcome must be JUSTIFIED or NOT_JUSTIFIED.");
+      const text = requireText(note, "note");
+      if (g.actor_ref === context.actor_ref) throw new Error("BREAK_GLASS_INDEPENDENT_REVIEW_REQUIRED: you cannot review your own emergency access.");
+      const row = loadCase(context, g.case_id);
+      assertNotSubject(row, context.actor_ref, "a break-glass reviewer");
+      if (g.reviewed_by) throw new Error(`BREAK_GLASS_ALREADY_REVIEWED: ${grantId}`);
+      const authz = await authorizeCaseWrite({ context, action: "safeguarding.review_break_glass", caseId: g.case_id, payload: { grant_id: grantId, outcome }, mode });
+      const at = new Date(now()).toISOString();
+      inTransaction(() => {
+        const endNow = outcome === BREAK_GLASS_REVIEW_OUTCOME.NOT_JUSTIFIED && !g.ended_at && g.expires_at > at;
+        db.prepare(`
+          UPDATE safeguarding_break_glass_grants SET reviewed_by = ?, reviewed_at = ?, review_outcome = ?, review_note = ?,
+            ended_at = CASE WHEN ? THEN ? ELSE ended_at END, ended_by = CASE WHEN ? THEN ? ELSE ended_by END
+          WHERE tenant_id = ? AND institution_id = ? AND grant_id = ?
+        `).run(context.actor_ref, at, outcome, text, endNow ? 1 : 0, at, endNow ? 1 : 0, context.actor_ref, context.tenant_id, context.institution_id, grantId);
+        appendEvent(context, g.case_id, "BREAK_GLASS_REVIEWED", { grant_id: grantId, outcome, note: text }, authz?.evidence_ref ?? null);
+      });
+      return Object.freeze({ grant_id: grantId, outcome, reviewed_by: context.actor_ref });
+    },
+
+    // Break-glass uses nobody has reviewed yet. No review deadline is assumed.
+    async listBreakGlassAwaitingReview({ context }) {
+      await authorizeSliceRead({
+        sharedServices, dataBoundary, context,
+        action: "safeguarding.review_break_glass",
+        resourceRef: "safeguarding_break_glass:*",
+        targets: [{ domainId: DOMAIN, namespace: NAMESPACE }],
+      });
+      return db.prepare(`
+        SELECT grant_id, case_id, actor_ref, reason, emergency_ref, policy_ref, granted_at, expires_at, ended_at
+        FROM safeguarding_break_glass_grants WHERE tenant_id = ? AND institution_id = ? AND reviewed_by IS NULL ORDER BY granted_at
+      `).all(context.tenant_id, context.institution_id).map((r) => Object.freeze({ ...r }));
     },
 
     // Recomputes the hash chain. Any edited, removed or reordered event breaks it.

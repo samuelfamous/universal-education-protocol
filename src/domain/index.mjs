@@ -66,7 +66,7 @@ export * from "./slices/identity-and-institutions-slice.mjs";
 export * from "./slices/learning-and-teaching-slice.mjs";
 export * from "./slices/assessment-and-records-slice.mjs";
 export * from "./slices/safeguarding-and-transportation-slice.mjs";
-export { SAFEGUARDING_CASE_STATUS } from "./slices/safeguarding-case-management.mjs";
+export { SAFEGUARDING_CASE_STATUS, BREAK_GLASS_REVIEW_OUTCOME } from "./slices/safeguarding-case-management.mjs";
 export { TERMINAL_STATUS, ROOM_COVERAGE_STATUS } from "./slices/safeguarding-terminal-coverage.mjs";
 export * from "./slices/universal-experience-orchestrator.mjs";
 export * from "./slices/wave1-school-operations-slice.mjs";
