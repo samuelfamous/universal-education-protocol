@@ -1269,6 +1269,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 53: Search cannot leak restricted safeguarding records (Stage 10.5, threat model G-06)
+
+Branch: `feat/search-leakage`, based on `feat/cross-border-transfers`
+
+Search filtered hits by tenant and institution only. Safeguarding records are restricted to named people, so anyone in the institution who could search a safeguarding namespace could see every case's hits.
+
+Acceptance criteria:
+1. Every namespace the safeguarding domain owns is restricted. An institution can add restricted namespaces but cannot remove these.
+2. A restricted namespace cannot be searched at all unless a per-record check is configured. Each hit is then checked for the caller. A failed or erroring check suppresses the hit, and a restricted hit that does not name its institution is never shown.
+3. A hit labelled with a different namespace from the one searched is dropped, so a mixed index cannot leak records from another namespace.
+4. Suppressed hits are counted in the audit trail only, as before.
+5. Threat model 0.1.3 updates TH-26 and G-06. G-06 stays open, because cache leakage is untested and security incidents and data subject requests are not wired to search.
+6. The new tests fail on the previous code and pass on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

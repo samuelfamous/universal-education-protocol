@@ -104,7 +104,7 @@ The threat model must be reassessed, and this document's status reset to draft, 
 | TH-23 | Records disposed of early or under a legal hold | B8 | T2, T10 | Independently approved retention rules, holds, disposal through handlers with evidence, no automatic retry | `tests/domain/data-governance.test.mjs` | Retention values are open governance decisions. Without approved rules nothing is disposed of. | Not rated | Unassigned |
 | TH-24 | Policy changed by one person or by automation | B5 | T2, T10 | Policy approver rules, human-only approvers | `tests/domain/governance-policy-integrity.test.mjs`, `tests/domain/human-authority-boundaries.test.mjs` | None known | Not rated | Unassigned |
 | TH-25 | Signing or device keys misused, or not rotated | B8 | T9, T5 | Key lifecycle states and adversarial lifecycle tests | `tests/security/key-lifecycle-adversarial.test.mjs`, `tests/security/cryptographic-trust-lifecycle.test.mjs` | Real partner keys are pending. Hardware-backed key storage is not proven on real devices. | Not rated | Unassigned |
-| TH-26 | Sensitive data leaks through diagnostics and logs | B8 | T9 | Diagnostic sanitizer | `tests/security/diagnostic-sanitizer.test.mjs` | Search and cache leakage across the newer services is not yet tested (Stage 10.5) | Not rated | Unassigned |
+| TH-26 | Sensitive data leaks through diagnostics and logs | B8 | T9 | Diagnostic sanitizer; restricted search namespaces with per-record checks | `tests/security/diagnostic-sanitizer.test.mjs`, `tests/security/search-leakage.test.mjs` | Safeguarding namespaces are not searchable without a per-record check. Cache leakage is not tested, and security incidents and data subject requests are not indexed by search at all, so their search behavior is untested (Stage 10.5) | Not rated | Unassigned |
 | TH-27 | Financial records altered or fees misconfigured by automation | B5 | T2, T10 | Finance integrity controls, fee schedules set by people only | `tests/domain/finance-integrity.test.mjs`, `tests/domain/human-authority-boundaries.test.mjs` | Payment-provider integration is not built | Not rated | Unassigned |
 
 ## 7. Known gaps (no control yet)
@@ -116,7 +116,7 @@ The threat model must be reassessed, and this document's status reset to draft, 
 | G-03 | External anchoring of hash-chain heads | Checkpoints and their verification are built (`src/security/evidence-checkpoints.mjs`), and publishing is refused until an anchoring authority is configured. Who that authority is, and how often to checkpoint, are governance decisions. |
 | G-04 | Secure delivery of export bundles | ADR-016 5.8 values (channel, expiry) are governance decisions |
 | G-05 | Extension code sandbox | ADR-014 is proposed, and no runtime is chosen |
-| G-06 | Search and cache leakage tests for the newer services | Search and cache layers are not wired to these services yet |
+| G-06 | Search and cache leakage tests for the newer services | Search now treats safeguarding namespaces as restricted (item 53). Cache leakage is untested, and security incidents and data subject requests are not wired to search. |
 | G-07 | Risk ratings and owners for every threat above | Needs accountable owners (decision waiting on Samuel) |
 
 ## 8. Change log
@@ -126,3 +126,4 @@ The threat model must be reassessed, and this document's status reset to draft, 
 | 0.1.0 | First draft from the code and tests on branch `feat/threat-model` |
 | 0.1.1 | G-02 corrected: a CI workflow exists. The gap is the missing lockfile install and supply-chain checks. |
 | 0.1.2 | TH-09 and G-03 updated for evidence checkpoints (item 48). G-03 stays open until an anchoring authority is decided. |
+| 0.1.3 | TH-26 and G-06 updated for restricted search namespaces (item 53). G-06 stays open. |

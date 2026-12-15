@@ -32,6 +32,16 @@ export const SHARED_SERVICE_NAMES = Object.freeze([
   "audit"
 ]);
 
+// Namespaces whose records are restricted to named people, not to everyone in
+// the institution. Safeguarding is restricted by DOMAIN-OWN-01 and the
+// safeguarding requirements of Stage 7.7 and 10.4.
+export const RESTRICTED_SEARCH_NAMESPACES = Object.freeze([
+  "safeguarding.custody",
+  "safeguarding.transportation",
+  "safeguarding.incidents",
+  "safeguarding.audit",
+]);
+
 export function createOmniEdSharedServices({
   registry,
   dataBoundary,
@@ -42,6 +52,13 @@ export function createOmniEdSharedServices({
   // -> { verified, tenant_id, institution_id }. Without it recipients are labelled UNVERIFIED.
   resolveRecipient = null,
   executeScopedSearch = null,
+  // Per-record check for restricted namespaces: ({ actor_context, namespace, hit })
+  // -> true only if this caller may see this record. Without it, restricted
+  // namespaces are not searchable at all.
+  authorizeSearchHit = null,
+  // Further namespaces an institution treats as restricted. These add to
+  // RESTRICTED_SEARCH_NAMESPACES and can never remove any.
+  restrictedSearchNamespaces = [],
   storeFileObject = null,
   readFileObject = null,
   nowFn = () => new Date().toISOString(),
@@ -55,6 +72,10 @@ export function createOmniEdSharedServices({
   if (!dataBoundary || typeof dataBoundary.guardRead !== "function" || typeof dataBoundary.guardWrite !== "function") {
     throw new TypeError("A valid domain dataBoundary is required.");
   }
+  if (!Array.isArray(restrictedSearchNamespaces) || restrictedSearchNamespaces.some((n) => typeof n !== "string" || n.trim() === "")) {
+    throw new TypeError("restrictedSearchNamespaces must be a list of namespaces.");
+  }
+  const restrictedNamespaces = new Set([...RESTRICTED_SEARCH_NAMESPACES, ...restrictedSearchNamespaces.map((n) => n.trim())]);
   if (typeof authorizeUepAction !== "function") {
     throw new TypeError("authorizeUepAction function is required.");
   }
@@ -388,6 +409,11 @@ export function createOmniEdSharedServices({
       actor_context: identity
     });
 
+    const restricted = restrictedNamespaces.has(readGrant.namespace);
+    if (restricted && typeof authorizeSearchHit !== "function") {
+      throw new Error(`SEARCH_RESTRICTED_NAMESPACE: ${readGrant.namespace} holds restricted records and needs a per-record search check.`);
+    }
+
     const rawHits = typeof executeScopedSearch === "function"
       ? await executeScopedSearch({
           domain_id: requesting_domain_id,
@@ -404,14 +430,30 @@ export function createOmniEdSharedServices({
     // caller's institution. Unverifiable hits are suppressed, and the suppressed
     // count is recorded in the audit trail only, never returned to the caller.
     const candidates = Array.isArray(rawHits) ? rawHits : [];
-    const hits = candidates.filter((hit) => {
+    const inScope = candidates.filter((hit) => {
       if (!hit || typeof hit !== "object") return false;
       if (hit.tenant_id !== identity.tenant_id) return false;
+      // A hit labelled with another namespace came from the wrong index.
+      if (hit.namespace !== undefined && hit.namespace !== readGrant.namespace) return false;
       if (hit.institution_id !== undefined && hit.institution_id !== null) {
         return identity.institution_id !== null && hit.institution_id === identity.institution_id;
       }
-      return true;
+      // A restricted record must name its institution to be shown at all.
+      return !restricted;
     });
+    // In a restricted namespace, being in the same institution is not enough:
+    // each record is checked for this caller, and any doubt suppresses it.
+    const hits = [];
+    for (const hit of inScope) {
+      if (!restricted) { hits.push(hit); continue; }
+      let allowed = false;
+      try {
+        allowed = (await authorizeSearchHit({ actor_context: identity, namespace: readGrant.namespace, hit })) === true;
+      } catch {
+        allowed = false;
+      }
+      if (allowed) hits.push(hit);
+    }
     const suppressed = candidates.length - hits.length;
 
     recordAuditEntry({
