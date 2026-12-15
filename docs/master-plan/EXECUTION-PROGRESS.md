@@ -1002,6 +1002,27 @@ Still needs an AI governance owner (ADR-017 open questions): the risk tiers, eva
 
 Status: closed. Release gate PASS.
 
+## Item 40: Threat model with test-backed evidence (Stage 10.1)
+
+Branch: `feat/threat-model`, based on `feat/ai-model-governance`
+
+Acceptance criteria:
+1. `docs/security/OMNIED-THREAT-MODEL-001.md` (draft, not approved) covers the following:
+   - 14 assets.
+   - 9 trust boundaries, following the zones in the proposed UEP-ADR-018.
+   - 10 threat actors.
+   - Reassessment triggers.
+   - 27 threats. Each lists its boundary, actor, the control in place, the test that proves the control, and the residual risk.
+   - 7 known gaps with no control yet.
+2. Risk ratings and owners are left as "Not rated" and "Unassigned". Both need accountable people, and the plan forbids invented values.
+3. `tests/security/threat-model-traceability.test.mjs` (3 tests) fails the build if:
+   - a threat cites no test, or cites a test file that no longer exists;
+   - threat ids repeat, or rows lose columns;
+   - a rating or owner is filled in. When governance assigns them, the test has to be updated on purpose.
+4. The test fails on the old code because the document did not exist. The release gate runs it with the full suite.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
@@ -1010,3 +1031,6 @@ Status: closed. Release gate PASS.
 
 - Data classification and retention values for each domain, including safeguarding's (not set by the ownership decisions).
 - Real partner signing keys for Phase 42 sign-off (request drafted for Samuel to send).
+- Owners and risk ratings for the 27 threats in `docs/security/OMNIED-THREAT-MODEL-001.md` (Stage 10.1).
+- AI governance values left open by UEP-ADR-017: risk tiers, evaluation criteria, monitoring and provider due diligence.
+- Export delivery channel and expiry (UEP-ADR-016 5.8) and a break-glass policy (longest allowed duration) for each institution.
