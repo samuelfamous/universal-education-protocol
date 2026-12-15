@@ -387,6 +387,23 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 22: Accountable operations tasks and inventory (Stage 7.6, OM-D10)
+
+Branch: `feat/operations-integrity`, based on `feat/moderation-and-membership-lifecycle`
+
+Acceptance criteria:
+1. Operations tasks and inventory assets carry a `revision`. The first record is revision 1. Tables created before this change are migrated, and their existing rows count as revision 1.
+2. Changing an existing task or asset requires `expected_revision` equal to the current revision. A missing or stale revision is refused (`OPERATIONS_REVISION_CONFLICT`). Last-write-wins is prohibited.
+3. Offline capture can create new tasks and assets, which stay provisional. It cannot change existing ones (`OFFLINE_OVERWRITE_FORBIDDEN`).
+4. Every version is written, in the same transaction as the change, to the append-only `operations_change_history` table. Each entry holds the previous and current values, who made the change, when, and the authorization evidence. The table refuses updates and deletes.
+5. `listOperationsChangeHistory` is authorized (`operations.list_change_history`) and institution-scoped. It accepts only `operations_task` or `inventory_asset`.
+6. Inventory quantity must be a non-negative safe integer. Strings, fractions and negative numbers are refused.
+7. Regression tests (`tests/domain/operations-integrity.test.mjs`): 4 of 5 fail on the old code, and all pass on the new one. Existing tests pass, and the release gate passes.
+
+Not built here (needs an operations owner): approval workflows for operations tasks, stock movement ledgers, and asset disposal rules.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.

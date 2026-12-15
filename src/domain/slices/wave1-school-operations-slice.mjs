@@ -119,7 +119,39 @@ function initSchema(db) {
       recorded_at TEXT NOT NULL,
       PRIMARY KEY (tenant_id, institution_id, conference_id)
     );
+
+    CREATE TABLE IF NOT EXISTS operations_change_history (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      previous_json TEXT,
+      current_json TEXT NOT NULL,
+      changed_by TEXT NOT NULL,
+      changed_at TEXT NOT NULL,
+      evidence_ref TEXT,
+      PRIMARY KEY (tenant_id, institution_id, entity_type, entity_id, revision)
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_operations_history_no_update
+    BEFORE UPDATE ON operations_change_history
+    BEGIN
+      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: operations change history is immutable.");
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_operations_history_no_delete
+    BEFORE DELETE ON operations_change_history
+    BEGIN
+      SELECT RAISE(ABORT, "APPEND_ONLY_VIOLATION: operations change history cannot be deleted.");
+    END;
   `);
+  // Tables created before revisions existed gain the column; their rows count
+  // as revision 1.
+  for (const table of ["operations_tasks", "operations_inventory"]) {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes("revision")) db.exec(`ALTER TABLE ${table} ADD COLUMN revision INTEGER NOT NULL DEFAULT 1`);
+  }
 }
 
 export function createWave1SchoolOperationsSlice({
@@ -156,6 +188,51 @@ export function createWave1SchoolOperationsSlice({
       throw new Error(`UEP_AUTHORIZATION_DENIED: ${domainId} ${action} denied (${decision?.reason ?? "DENY"}).`);
     }
     return decision;
+  }
+
+  // Stage 7.6 accountable changes: an existing task or asset changes only when the
+  // caller names the revision it is replacing (no last-write-wins), never from
+  // an offline capture, and every version is kept in append-only history.
+  function checkVersionedChange({ table, idColumn, context, id, expectedRevision, mode }) {
+    const existing = db.prepare(`SELECT * FROM ${table} WHERE tenant_id = ? AND institution_id = ? AND ${idColumn} = ?`)
+      .get(context.tenant_id, context.institution_id, id);
+    if (!existing) return { existing: null, nextRevision: 1 };
+    if (String(mode).toUpperCase() === "OFFLINE") {
+      throw new Error(`OFFLINE_OVERWRITE_FORBIDDEN: ${id} already exists; offline capture cannot change it.`);
+    }
+    if (expectedRevision !== existing.revision) {
+      throw new Error(
+        `OPERATIONS_REVISION_CONFLICT: ${id} is at revision ${existing.revision}; the change named ${expectedRevision ?? "none"}. Last-write-wins is prohibited.`
+      );
+    }
+    return { existing, nextRevision: existing.revision + 1 };
+  }
+
+  function writeVersioned({ entityType, id, context, existing, current, evidenceRef, now, write }) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      write();
+      db.prepare(`
+        INSERT INTO operations_change_history (
+          tenant_id, institution_id, entity_type, entity_id, revision, previous_json, current_json, changed_by, changed_at, evidence_ref
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        context.tenant_id,
+        context.institution_id,
+        entityType,
+        id,
+        current.revision,
+        existing ? JSON.stringify(existing) : null,
+        JSON.stringify(current),
+        context.actor_ref,
+        now,
+        evidenceRef ?? null
+      );
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   async function maybeQueueOffline({ domainId, action, payload, mode }) {
@@ -301,11 +378,19 @@ export function createWave1SchoolOperationsSlice({
         : `ops-${task.facility_ref}-${task.cycle_ref}-${task.task_code}`;
       const notes = typeof task.notes === "string" ? task.notes : "";
 
-      await authorize({
+      const decision = await authorize({
         domainId: "institutional_operations",
         action: "operations.record_operations_task",
         resourceRef: `facility:${task.facility_ref}`,
         context,
+        mode,
+      });
+      const { existing, nextRevision } = checkVersionedChange({
+        table: "operations_tasks",
+        idColumn: "task_id",
+        context,
+        id: taskId,
+        expectedRevision: task.expected_revision,
         mode,
       });
 
@@ -317,25 +402,37 @@ export function createWave1SchoolOperationsSlice({
       });
 
       const now = new Date().toISOString();
-      db.prepare(`
-        INSERT OR REPLACE INTO operations_tasks (
-          tenant_id, institution_id, task_id, facility_ref, task_code,
-          cycle_ref, status_label, notes, authoritative_acceptance,
-          recorded_by, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        context.tenant_id,
-        context.institution_id,
-        taskId,
-        task.facility_ref,
-        task.task_code,
-        task.cycle_ref,
-        task.status_label,
+      const taskRow = {
+        tenant_id: context.tenant_id,
+        institution_id: context.institution_id,
+        task_id: taskId,
+        facility_ref: task.facility_ref,
+        task_code: task.task_code,
+        cycle_ref: task.cycle_ref,
+        status_label: task.status_label,
         notes,
-        offlineMeta.authoritative_acceptance ? 1 : 0,
-        context.actor_ref,
-        now
-      );
+        authoritative_acceptance: offlineMeta.authoritative_acceptance ? 1 : 0,
+        recorded_by: context.actor_ref,
+        recorded_at: now,
+        revision: nextRevision,
+      };
+      writeVersioned({
+        entityType: "operations_task",
+        id: taskId,
+        context,
+        existing,
+        current: taskRow,
+        evidenceRef: decision?.evidence_ref,
+        now,
+        write: () =>
+          db.prepare(`
+            INSERT OR REPLACE INTO operations_tasks (
+              tenant_id, institution_id, task_id, facility_ref, task_code,
+              cycle_ref, status_label, notes, authoritative_acceptance,
+              recorded_by, recorded_at, revision
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(...Object.values(taskRow)),
+      });
 
       return Object.freeze({
         task_id: taskId,
@@ -344,10 +441,38 @@ export function createWave1SchoolOperationsSlice({
         cycle_ref: task.cycle_ref,
         status_label: task.status_label,
         notes,
+        revision: nextRevision,
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
       });
+    },
+
+    // Authorized read of the change history for one task or asset.
+    async listOperationsChangeHistory({ context, entityType, entityId }) {
+      assertScope(context);
+      if (!["operations_task", "inventory_asset"].includes(entityType)) {
+        throw new Error("INVALID_FIELD: entityType must be operations_task or inventory_asset.");
+      }
+      assertNonEmptyString(entityId, "entityId");
+      await authorize({ domainId: "institutional_operations", action: "operations.list_change_history", resourceRef: `${entityType}:${entityId}`, context, mode: "ONLINE" });
+      return Object.freeze(
+        db.prepare(`
+          SELECT revision, previous_json, current_json, changed_by, changed_at, evidence_ref
+          FROM operations_change_history
+          WHERE tenant_id = ? AND institution_id = ? AND entity_type = ? AND entity_id = ?
+          ORDER BY revision
+        `).all(context.tenant_id, context.institution_id, entityType, entityId).map((r) =>
+          Object.freeze({
+            revision: r.revision,
+            previous: r.previous_json ? JSON.parse(r.previous_json) : null,
+            current: JSON.parse(r.current_json),
+            changed_by: r.changed_by,
+            changed_at: r.changed_at,
+            evidence_ref: r.evidence_ref,
+          })
+        )
+      );
     },
 
     // Authorized read. Tenant and institution come from the caller's context.
@@ -374,16 +499,24 @@ export function createWave1SchoolOperationsSlice({
       assertNonEmptyString(asset?.facility_ref, "asset.facility_ref");
       assertNonEmptyString(asset?.asset_category, "asset.asset_category");
       assertNonEmptyString(asset?.condition_status, "asset.condition_status");
-      const quantity = Number(asset.quantity);
-      if (!Number.isInteger(quantity) || quantity < 0) {
+      const quantity = asset.quantity;
+      if (typeof quantity !== "number" || !Number.isSafeInteger(quantity) || quantity < 0) {
         throw new Error("INVALID_FIELD: asset.quantity must be a non-negative integer.");
       }
 
-      await authorize({
+      const decision = await authorize({
         domainId: "institutional_operations",
         action: "operations.record_inventory_asset",
         resourceRef: `facility:${asset.facility_ref}`,
         context,
+        mode,
+      });
+      const { existing, nextRevision } = checkVersionedChange({
+        table: "operations_inventory",
+        idColumn: "asset_id",
+        context,
+        id: asset.asset_id,
+        expectedRevision: asset.expected_revision,
         mode,
       });
 
@@ -395,23 +528,35 @@ export function createWave1SchoolOperationsSlice({
       });
 
       const now = new Date().toISOString();
-      db.prepare(`
-        INSERT OR REPLACE INTO operations_inventory (
-          tenant_id, institution_id, asset_id, facility_ref, asset_category,
-          quantity, condition_status, authoritative_acceptance, recorded_by, recorded_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        context.tenant_id,
-        context.institution_id,
-        asset.asset_id,
-        asset.facility_ref,
-        asset.asset_category,
+      const assetRow = {
+        tenant_id: context.tenant_id,
+        institution_id: context.institution_id,
+        asset_id: asset.asset_id,
+        facility_ref: asset.facility_ref,
+        asset_category: asset.asset_category,
         quantity,
-        asset.condition_status,
-        offlineMeta.authoritative_acceptance ? 1 : 0,
-        context.actor_ref,
-        now
-      );
+        condition_status: asset.condition_status,
+        authoritative_acceptance: offlineMeta.authoritative_acceptance ? 1 : 0,
+        recorded_by: context.actor_ref,
+        recorded_at: now,
+        revision: nextRevision,
+      };
+      writeVersioned({
+        entityType: "inventory_asset",
+        id: asset.asset_id,
+        context,
+        existing,
+        current: assetRow,
+        evidenceRef: decision?.evidence_ref,
+        now,
+        write: () =>
+          db.prepare(`
+            INSERT OR REPLACE INTO operations_inventory (
+              tenant_id, institution_id, asset_id, facility_ref, asset_category,
+              quantity, condition_status, authoritative_acceptance, recorded_by, recorded_at, revision
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(...Object.values(assetRow)),
+      });
 
       return Object.freeze({
         asset_id: asset.asset_id,
@@ -419,6 +564,7 @@ export function createWave1SchoolOperationsSlice({
         asset_category: asset.asset_category,
         quantity,
         condition_status: asset.condition_status,
+        revision: nextRevision,
         authoritative_acceptance: offlineMeta.authoritative_acceptance,
         sync_state: offlineMeta.authoritative_acceptance ? "ACCEPTED_ONLINE" : "PROVISIONAL_OFFLINE",
         recorded_at: now,
