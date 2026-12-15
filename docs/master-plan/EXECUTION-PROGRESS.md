@@ -861,6 +861,36 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 35: Controlled, verifiable data portability (Stage 9.4)
+
+Branch: `feat/data-portability`, based on `feat/data-migration`
+
+Acceptance criteria:
+1. Controlled exports (`src/domain/data-portability-service.mjs`):
+   - A person requests an export for a stated purpose and recipient, scoped to the whole institution or to one person, and naming the domains it covers. There is no export-everything option.
+   - A different person approves it before anything is read (`EXPORT_INDEPENDENT_APPROVAL_REQUIRED`). An export is produced only once.
+2. All or nothing. The export stops and produces nothing when:
+   - a domain has no export source, or a source can't confirm its result is complete;
+   - a record is owned by another institution, or is about someone outside a person-scoped export;
+   - a record has no version or provenance;
+   - a relationship points to a record that is neither in the bundle nor marked external;
+   - an attachment has no digest, can't be read, or its bytes don't match the digest.
+3. The bundle (format `omnied.portable-export`, version 1, OmniEd's own) keeps each record's owner, subject, version, data, provenance, relationships and attachment bytes. It also carries a digest for every record, a manifest of counts and digests, and a digest of the whole bundle.
+4. `verifyPortableExport` checks a bundle on its own, without access to the sender. It detects changed records, dropped records, forged attachments, dangling relationships and an unknown format or version.
+5. Imports:
+   - Validated first: integrity, plus an import target for every domain. Nothing is written if validation fails.
+   - Only a person can run an import, and the same bundle cannot be imported twice.
+   - Records keep their original owner. The receiving institution, source institution, export and bundle digest are recorded alongside.
+   - A failed record is reported and not retried.
+6. Every request, decision, export and import is logged as a disclosure. Disclosures and imports are append-only. Authorization fails closed.
+7. Regression tests (`tests/domain/data-portability.test.mjs`, 6 tests) fail on the old code because the module did not exist. Domain, offline and pilot suites: 407 pass.
+
+Not built here:
+- Stage 9.1 connectors for specific external systems (identity, SIS, learning platform, finance, government). Each one needs a real partner contract and credentials. Stage 9.2 controls for them already exist in the integration slice (items 31 and earlier).
+- Rate limits for exchanges, because the plan sets no values.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
