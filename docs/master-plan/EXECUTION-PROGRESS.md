@@ -1023,6 +1023,39 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 41: Reliability objectives that are never guessed (Stage 11.1 / 11.2)
+
+Branch: `feat/reliability-objectives`, based on `feat/threat-model`
+
+Reference behaviour for UEP-ADR-015 (reliability, SLO, RPO and RTO profiles), which is PROPOSED and not approved. No conformance is claimed.
+
+Acceptance criteria:
+1. Service profiles (`src/runtime/reliability-objectives.mjs`, 5.1):
+   - Each service declares its criticality (a governance label), boundary, operating window, dependencies, data classes, queues, and SLIs with their good-event definition and measurement method.
+   - A person proposes the profile and a different person approves it.
+2. Objectives (5.2, 5.5):
+   - Objectives are SLO targets, RPO, RTO and queue backlog limits. Each is proposed with a measurement method and the evidence it was chosen from, and only counts once a different person approves it.
+   - An objective must name an SLI, data class or queue that the approved profile declares.
+   - Objectives cannot be changed or deleted; a change is a new revision.
+   - The module holds no numbers of its own.
+3. With no approved objective, every evaluation reports `NO_APPROVED_OBJECTIVE`, never MET. A proposed but unapproved objective does not count.
+4. SLI evaluation (5.3, 5.4, scenario 2):
+   - Only SUCCESS is a good event. Stale, unauthorized, integrity-failed and error results count against the SLO.
+   - Indeterminate outcomes are counted separately and never as success.
+5. Scenario 4: a queue backlog above its approved limit is an ALERT.
+6. Scenario 3, recovery drills:
+   - A drill is recorded with the measured RTO and RPO, evidence, the event ids expected and restored, and whether the audit chain is intact.
+   - It is MET only if RTO and RPO are within approved objectives, no events are missing and audit continuity holds. Otherwise the findings are listed.
+   - The test runs a real backup and restore with the existing assured backup and restore modules, and checks the drill against the restored database.
+   - Drill results are append-only.
+7. Tests (`tests/runtime/reliability-objectives.test.mjs`, 6 tests) fail on the old code because the module did not exist. Domain, offline, pilot, runtime and security suites: 634 pass.
+
+Still needs the responsible reliability decision (ADR-015 open questions): criticality tiers, the actual SLO, RPO and RTO values, measurement windows, error budgets and drill frequency.
+
+Not built here: load, stress and large-workload testing (Stage 11.3). These need a deployed environment and approved performance targets.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
@@ -1033,4 +1066,5 @@ Status: closed. Release gate PASS.
 - Real partner signing keys for Phase 42 sign-off (request drafted for Samuel to send).
 - Owners and risk ratings for the 27 threats in `docs/security/OMNIED-THREAT-MODEL-001.md` (Stage 10.1).
 - AI governance values left open by UEP-ADR-017: risk tiers, evaluation criteria, monitoring and provider due diligence.
+- Reliability values left open by UEP-ADR-015: criticality tiers, SLO/RPO/RTO numbers, measurement windows and drill frequency.
 - Export delivery channel and expiry (UEP-ADR-016 5.8) and a break-glass policy (longest allowed duration) for each institution.
