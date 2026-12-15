@@ -425,13 +425,45 @@ export class RecordsExchangeService {
     return structuredClone(exc);
   }
 
+  // Console snapshot visibility:
+  // - Tenant-wide governance roles (GOVERNANCE_VERIFIER, INSTITUTION_ONBOARDER) see the tenant.
+  // - Institution-scoped roles (ISSUER_OPERATOR, REGISTRAR_REVIEWER) see only their own
+  //   institution, its trust counterparties, exchanges they are party to, the exceptions on
+  //   those exchanges, and audit entries about those records.
+  // - Any other role, including PLATFORM_ADMIN on its own, is denied.
   getConsoleSnapshot({ actor, tenantId }) {
     this._assertActorTenant(actor, tenantId);
-    const institutions = [...this.institutions.values()].filter((i) => i.tenantId === tenantId);
-    const trusts = [...this.trustRelationships.values()].filter((t) => t.tenantId === tenantId);
-    const exchanges = [...this.exchanges.values()].filter((e) => e.tenantId === tenantId);
-    const exceptions = [...this.exceptions.values()].filter((x) => x.tenantId === tenantId);
-    const audit = this.auditLedger.filter((a) => a.tenantId === tenantId);
+    const roles = Array.isArray(actor.roles) ? actor.roles : [];
+    const tenantWide = roles.includes("GOVERNANCE_VERIFIER") || roles.includes("INSTITUTION_ONBOARDER");
+    const institutionScoped = roles.includes("ISSUER_OPERATOR") || roles.includes("REGISTRAR_REVIEWER");
+    if (!tenantWide && !institutionScoped) {
+      throw new Error("AUTHORIZATION_DENIED: Role not permitted to view the institutional console snapshot");
+    }
+    if (!tenantWide && (typeof actor.institutionId !== "string" || !actor.institutionId.trim())) {
+      throw new Error("AUTHORIZATION_DENIED: Institution-scoped role requires a resolved institution");
+    }
+
+    let trusts = [...this.trustRelationships.values()].filter((t) => t.tenantId === tenantId);
+    let exchanges = [...this.exchanges.values()].filter((e) => e.tenantId === tenantId);
+    let exceptions = [...this.exceptions.values()].filter((x) => x.tenantId === tenantId);
+    let institutions = [...this.institutions.values()].filter((i) => i.tenantId === tenantId);
+    let audit = this.auditLedger.filter((a) => a.tenantId === tenantId);
+
+    if (!tenantWide) {
+      const own = actor.institutionId;
+      trusts = trusts.filter((t) => t.issuerInstitutionId === own || t.recipientInstitutionId === own);
+      const visibleInstitutionIds = new Set([own]);
+      for (const t of trusts) {
+        visibleInstitutionIds.add(t.issuerInstitutionId);
+        visibleInstitutionIds.add(t.recipientInstitutionId);
+      }
+      institutions = institutions.filter((i) => visibleInstitutionIds.has(i.institutionId));
+      exchanges = exchanges.filter((e) => e.issuerInstitutionId === own || e.recipientInstitutionId === own);
+      const exchangeIds = new Set(exchanges.map((e) => e.exchangeId));
+      exceptions = exceptions.filter((x) => exchangeIds.has(x.exchangeId));
+      const visibleTargets = new Set([own, ...trusts.map((t) => t.trustId), ...exchangeIds, ...exceptions.map((x) => x.exceptionId)]);
+      audit = audit.filter((a) => visibleTargets.has(a.targetId));
+    }
 
     const byChannel = {};
     const byState = {};
