@@ -149,8 +149,11 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
       .run(tenantId, incidentId, sequence, type, actorRef, at, canonical(detail), prev, hash);
   }
 
-  function setStatus(tenantId, incidentId, status, actorRef, detail = {}) {
-    db.prepare("UPDATE sec_incidents SET status = ? WHERE tenant_id = ? AND incident_id = ?").run(status, tenantId, incidentId);
+  // Moves the incident only if it is still in the state the caller checked.
+  // Two people acting at once cannot both win: the second is refused.
+  function setStatus(tenantId, incidentId, fromStatus, status, actorRef, detail = {}) {
+    const changed = db.prepare("UPDATE sec_incidents SET status = ? WHERE tenant_id = ? AND incident_id = ? AND status = ?").run(status, tenantId, incidentId, fromStatus).changes;
+    if (changed !== 1) throw new Error(`SECURITY_INCIDENT_CONCURRENT_CHANGE: ${incidentId} is no longer ${fromStatus}.`);
     append(tenantId, incidentId, `STATUS_${status}`, actorRef, detail);
   }
 
@@ -180,7 +183,7 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
       const text = requireText(note, "note");
       if (!(TRANSITIONS[row.status] ?? []).includes(toStatus)) throw new Error(`SECURITY_INCIDENT_TRANSITION_FORBIDDEN: ${row.status} cannot move to ${toStatus}.`);
       await requireAccess(context, row, "security.transition_incident");
-      setStatus(tenantId, incidentId, toStatus, context.actor_ref, { note: text });
+      setStatus(tenantId, incidentId, row.status, toStatus, context.actor_ref, { note: text });
       return Object.freeze({ incident_id: incidentId, status: toStatus });
     },
 
@@ -205,8 +208,8 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
         personal_data_involved: c.personal_data_involved, learner_safety_at_risk: c.learner_safety_at_risk, compromise_ongoing: c.compromise_ongoing,
       };
       await requireAccess(context, row, "security.classify_incident");
+      setStatus(tenantId, incidentId, row.status, S.CLASSIFIED, context.actor_ref, value);
       db.prepare("UPDATE sec_incidents SET classification_json = ? WHERE tenant_id = ? AND incident_id = ?").run(JSON.stringify(value), tenantId, incidentId);
-      setStatus(tenantId, incidentId, S.CLASSIFIED, context.actor_ref, value);
       return Object.freeze({ incident_id: incidentId, status: S.CLASSIFIED, classification: Object.freeze(value) });
     },
 
@@ -218,8 +221,8 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
       const owner = requireText(ownerRef, "ownerRef");
       if (isAutomatedActor({ actor_ref: owner })) throw new Error("HUMAN_AUTHORITY_REQUIRED: an incident owner must be a person.");
       await requireAccess(context, row, "security.assign_incident");
+      setStatus(tenantId, incidentId, S.CLASSIFIED, S.ASSIGNED, context.actor_ref, { owner_ref: owner });
       db.prepare("UPDATE sec_incidents SET owner_ref = ? WHERE tenant_id = ? AND incident_id = ?").run(owner, tenantId, incidentId);
-      setStatus(tenantId, incidentId, S.ASSIGNED, context.actor_ref, { owner_ref: owner });
       return Object.freeze({ incident_id: incidentId, status: S.ASSIGNED, owner_ref: owner });
     },
 
@@ -251,6 +254,7 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
         collected_by_automation: isAutomatedActor(context),
       };
       await requireAccess(context, row, "security.add_evidence");
+      if (load(tenantId, incidentId).status === S.CLOSED) throw new Error("SECURITY_INCIDENT_CLOSED: the incident closed while this evidence was being added; reopen it first.");
       append(tenantId, incidentId, "EVIDENCE_ADDED", context.actor_ref, value);
       return Object.freeze({ incident_id: incidentId, evidence_ref: value.evidence_ref });
     },
@@ -275,6 +279,7 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
         authority_ref: requireText(a.authority_ref, "action.authority_ref"),
       };
       await requireAccess(context, row, a.emergency === true ? "security.emergency_contain" : "security.contain");
+      if (load(tenantId, incidentId).status !== row.status) throw new Error(`SECURITY_INCIDENT_CONCURRENT_CHANGE: ${incidentId} is no longer ${row.status}.`);
       if (entries(tenantId, incidentId).some((x) => x.entry_type === "CONTAINMENT_ACTION" && JSON.parse(x.detail_json).action_id === value.action_id)) {
         throw new Error(`SECURITY_CONTAINMENT_ACTION_EXISTS: ${value.action_id}`);
       }
@@ -294,6 +299,7 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
       if (typeof upheld !== "boolean") throw new Error("INVALID_FIELD: upheld must be true or false.");
       const text = requireText(note, "note");
       await requireAccess(context, row, "security.review_emergency_containment");
+      if (entries(tenantId, incidentId).some((x) => x.entry_type === "EMERGENCY_CONTAINMENT_REVIEWED" && JSON.parse(x.detail_json).action_id === actionId)) throw new Error(`SECURITY_EMERGENCY_ACTION_ALREADY_REVIEWED: ${actionId}`);
       append(tenantId, incidentId, "EMERGENCY_CONTAINMENT_REVIEWED", context.actor_ref, { action_id: actionId, upheld, note: text });
       return Object.freeze({ incident_id: incidentId, action_id: actionId, upheld });
     },
@@ -343,8 +349,12 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
         corrective_actions: r.corrective_actions.map((a) => requireText(a, "corrective_actions[]")),
         no_action_reason: r.no_action_reason ?? null, risk_and_recovery_plan_updates: r.risk_and_recovery_plan_updates ?? null,
       };
+      const now2 = entries(tenantId, incidentId);
+      const reviewedNow = new Set(now2.filter((x) => x.entry_type === "EMERGENCY_CONTAINMENT_REVIEWED").map((x) => JSON.parse(x.detail_json).action_id));
+      const pendingNow = now2.filter((x) => x.entry_type === "CONTAINMENT_ACTION" && JSON.parse(x.detail_json).emergency === true).map((x) => JSON.parse(x.detail_json).action_id).filter((a) => !reviewedNow.has(a));
+      if (pendingNow.length > 0) throw new Error(`SECURITY_EMERGENCY_REVIEW_PENDING: ${pendingNow.join(", ")}`);
+      setStatus(tenantId, incidentId, S.RESOLVED, S.CLOSED, context.actor_ref, closure);
       db.prepare("UPDATE sec_incidents SET closure_json = ? WHERE tenant_id = ? AND incident_id = ?").run(JSON.stringify(closure), tenantId, incidentId);
-      setStatus(tenantId, incidentId, S.CLOSED, context.actor_ref, closure);
       return Object.freeze({ incident_id: incidentId, status: S.CLOSED });
     },
 
@@ -355,7 +365,7 @@ export function createSecurityIncidentManagement({ dbPath = ":memory:", sharedSe
       if (row.status !== S.RESOLVED && row.status !== S.CLOSED) throw new Error(`SECURITY_INCIDENT_TRANSITION_FORBIDDEN: only resolved or closed incidents reopen, not ${row.status}.`);
       const why = requireText(reason, "reason");
       await authorize(context, "security.reopen_incident", incidentId);
-      setStatus(tenantId, incidentId, S.REOPENED, context.actor_ref, { reason: why });
+      setStatus(tenantId, incidentId, row.status, S.REOPENED, context.actor_ref, { reason: why });
       return Object.freeze({ incident_id: incidentId, status: S.REOPENED });
     },
 

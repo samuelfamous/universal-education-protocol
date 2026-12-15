@@ -53,6 +53,20 @@ export function initExternalOperationSchema(db) {
 export function createExternalOperationLedger({ db, now = () => Date.now() }) {
   initExternalOperationSchema(db);
   const iso = () => new Date(now()).toISOString();
+  // Calls this ledger has started and not yet seen finish. While a call is in
+  // flight, nobody may retry it or ask the provider whether it arrived: the
+  // provider could truthfully say "not found" for a request still on its way.
+  // This guard covers one process; across processes the attempt claim below
+  // still stops a second retry.
+  const inFlight = new Set();
+  const flightKey = (t, id) => `${t}\u0000${id}`;
+
+  // Records the outcome of a call only if nothing else settled it meanwhile.
+  function settle(tenantId, operationId, kind, r) {
+    const changed = db.prepare("UPDATE external_operations SET status = ?, provider_result_ref = COALESCE(?, provider_result_ref), updated_at = ? WHERE tenant_id = ? AND operation_id = ? AND status = 'INDETERMINATE'")
+      .run(r.status, r.ref ?? null, iso(), tenantId, operationId).changes;
+    log(tenantId, operationId, kind, changed === 1 ? r.status : `LATE_${r.status}`, changed === 1 ? r.detail : `outcome arrived after the operation was already settled${r.detail ? `: ${r.detail}` : ""}`);
+  }
 
   function load(tenantId, operationId) {
     const row = db.prepare("SELECT * FROM external_operations WHERE tenant_id = ? AND operation_id = ?").get(tenantId, operationId);
@@ -104,11 +118,13 @@ export function createExternalOperationLedger({ db, now = () => Date.now() }) {
       const idempotencyKey = `${t}:${id}`;
       db.prepare("INSERT INTO external_operations (tenant_id, operation_id, provider_ref, idempotency_key, request_json, status, attempts, max_attempts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'INDETERMINATE', 0, ?, ?, ?)")
         .run(t, id, requireText(providerRef, "providerRef"), idempotencyKey, JSON.stringify(request ?? {}), maxAttempts, iso(), iso());
-      // Recorded as INDETERMINATE before the call, so a crash mid-call never
-      // leaves a request that looks unsent.
-      const r = await attempt(load(t, id), call, timeoutMs);
-      setStatus(t, id, r.status, r.ref, 1);
-      log(t, id, "SUBMIT", r.status, r.detail);
+      // Recorded as INDETERMINATE, with the attempt counted, before the call,
+      // so a crash mid-call never leaves a request that looks unsent.
+      setStatus(t, id, "INDETERMINATE", null, 1);
+      inFlight.add(flightKey(t, id));
+      let r;
+      try { r = await attempt(load(t, id), call, timeoutMs); } finally { inFlight.delete(flightKey(t, id)); }
+      settle(t, id, "SUBMIT", r);
       return view(load(t, id));
     },
 
@@ -119,9 +135,16 @@ export function createExternalOperationLedger({ db, now = () => Date.now() }) {
       if (row.status === "INDETERMINATE") throw new Error(`EXTERNAL_OUTCOME_INDETERMINATE: ${operationId} must be reconciled with the provider before any retry.`);
       if (row.status === "SUCCEEDED") throw new Error(`EXTERNAL_OPERATION_ALREADY_SUCCEEDED: ${operationId}`);
       if (row.attempts >= row.max_attempts) throw new Error(`EXTERNAL_RETRY_LIMIT_REACHED: ${operationId} used ${row.attempts} of ${row.max_attempts} attempts.`);
-      const r = await attempt(row, call, timeoutMs);
-      setStatus(tenantId, operationId, r.status, r.ref, 1);
-      log(tenantId, operationId, "RETRY", r.status, r.detail);
+      if (inFlight.has(flightKey(tenantId, operationId))) throw new Error(`EXTERNAL_CALL_IN_FLIGHT: ${operationId} already has a call in progress.`);
+      // Claims this attempt only if no one else changed the operation since it
+      // was read, so two concurrent retries cannot both call the provider.
+      const claimed = db.prepare("UPDATE external_operations SET status = 'INDETERMINATE', attempts = attempts + 1, updated_at = ? WHERE tenant_id = ? AND operation_id = ? AND status = ? AND attempts = ?")
+        .run(iso(), tenantId, operationId, row.status, row.attempts).changes;
+      if (claimed !== 1) throw new Error(`EXTERNAL_OPERATION_CONCURRENT_CHANGE: ${operationId} changed while this retry was starting.`);
+      inFlight.add(flightKey(tenantId, operationId));
+      let r;
+      try { r = await attempt(row, call, timeoutMs); } finally { inFlight.delete(flightKey(tenantId, operationId)); }
+      settle(tenantId, operationId, "RETRY", r);
       return view(load(tenantId, operationId));
     },
 
@@ -132,6 +155,7 @@ export function createExternalOperationLedger({ db, now = () => Date.now() }) {
       const row = load(requireText(tenantId, "tenantId"), requireText(operationId, "operationId"));
       if (row.status !== "INDETERMINATE") return view(row);
       if (typeof statusQuery !== "function") throw new Error("EXTERNAL_PROVIDER_UNAVAILABLE: no status query was supplied.");
+      if (inFlight.has(flightKey(tenantId, operationId))) throw new Error(`EXTERNAL_CALL_IN_FLIGHT: ${operationId} has a call in progress; reconcile after it ends.`);
       let res;
       try {
         res = await statusQuery({ idempotency_key: row.idempotency_key });
@@ -142,8 +166,8 @@ export function createExternalOperationLedger({ db, now = () => Date.now() }) {
       let status = "INDETERMINATE";
       if (res?.status === "SUCCEEDED") status = "SUCCEEDED";
       else if (res?.status === "FAILED" || res?.status === "NOT_FOUND") status = "FAILED";
-      setStatus(tenantId, operationId, status, status === "SUCCEEDED" ? requireText(res.provider_ref, "provider_ref") : null, 0);
-      log(tenantId, operationId, "RECONCILE", status, res?.status ?? "no answer");
+      if (status === "INDETERMINATE") log(tenantId, operationId, "RECONCILE", status, res?.status ?? "no answer");
+      else settle(tenantId, operationId, "RECONCILE", { status, ref: status === "SUCCEEDED" ? requireText(res.provider_ref, "provider_ref") : null, detail: res?.status ?? "no answer" });
       return view(load(tenantId, operationId));
     },
 

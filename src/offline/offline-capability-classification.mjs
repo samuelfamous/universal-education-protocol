@@ -146,9 +146,14 @@ export function createOfflineCapabilityClassification({ workflows, sharedService
       const at = iso();
       db.exec("BEGIN");
       try {
-        if (approve) db.prepare("UPDATE offline_classifications SET status = 'SUPERSEDED' WHERE tenant_id = ? AND domain_id = ? AND workflow = ? AND status = 'APPROVED'").run(tenantId, row.domain_id, row.workflow);
-        db.prepare("UPDATE offline_classifications SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE tenant_id = ? AND proposal_id = ?")
-          .run(approve ? "APPROVED" : "REJECTED", context.actor_ref, at, text, tenantId, row.proposal_id);
+        // Decided only if still PROPOSED, so two people deciding at once cannot both win.
+        const changed = db.prepare("UPDATE offline_classifications SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE tenant_id = ? AND proposal_id = ? AND status = 'PROPOSED'")
+          .run(approve ? "APPROVED_PENDING" : "REJECTED", context.actor_ref, at, text, tenantId, row.proposal_id).changes;
+        if (changed !== 1) throw new Error(`CLASSIFICATION_ALREADY_DECIDED: ${row.proposal_id} was decided by someone else meanwhile.`);
+        if (approve) {
+          db.prepare("UPDATE offline_classifications SET status = 'SUPERSEDED' WHERE tenant_id = ? AND domain_id = ? AND workflow = ? AND status = 'APPROVED'").run(tenantId, row.domain_id, row.workflow);
+          db.prepare("UPDATE offline_classifications SET status = 'APPROVED' WHERE tenant_id = ? AND proposal_id = ?").run(tenantId, row.proposal_id);
+        }
         db.exec("COMMIT");
       } catch (err) { db.exec("ROLLBACK"); throw err; }
       return Object.freeze({ proposal_id: row.proposal_id, status: approve ? "APPROVED" : "REJECTED" });

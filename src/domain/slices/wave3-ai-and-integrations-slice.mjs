@@ -450,6 +450,9 @@ export function createWave3AiAndIntegrationsSlice({
         context,
         mode,
       });
+      if (readConnector(context.tenant_id, context.institution_id, connector.connector_id)) {
+        throw new Error(`CONFLICT_ALREADY_EXISTS: External connector ${connector.connector_id} already exists.`);
+      }
 
       const connectorType = String(connector.connector_type || "WEBHOOK_EXCHANGE").toUpperCase();
       const now = new Date().toISOString();
@@ -557,6 +560,11 @@ export function createWave3AiAndIntegrationsSlice({
         context,
         mode: "ONLINE",
       });
+      // The connector may have been suspended while this call was authorized.
+      const connNow = readConnector(context.tenant_id, context.institution_id, exchange.connector_id);
+      if (connNow.status !== "ACTIVE") {
+        throw new Error(`CONNECTOR_NOT_ACTIVE: Connector ${exchange.connector_id} is ${connNow.status}.`);
+      }
 
       const existing = readExchange(context, exchange.exchange_id);
       if (existing) {

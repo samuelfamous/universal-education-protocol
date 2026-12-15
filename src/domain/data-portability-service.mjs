@@ -249,8 +249,9 @@ export function createDataPortabilityService({
       const text = requireText(note, "note");
       await authorize(context, "export.decide", `export:${exportId}`);
       const status = approve ? "APPROVED" : "REJECTED";
-      db.prepare("UPDATE dp_exports SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE tenant_id = ? AND institution_id = ? AND export_id = ?")
-        .run(status, context.actor_ref, iso(), text, tenantId, institutionId, exportId);
+      const changed = db.prepare("UPDATE dp_exports SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE tenant_id = ? AND institution_id = ? AND export_id = ? AND status = 'REQUESTED'")
+        .run(status, context.actor_ref, iso(), text, tenantId, institutionId, exportId).changes;
+      if (changed !== 1) throw new Error(`EXPORT_NOT_PENDING: ${exportId} was decided by someone else meanwhile.`);
       disclose(context, exportId, `EXPORT_${status}`, { note: text });
       return Object.freeze({ export_id: exportId, status });
     },

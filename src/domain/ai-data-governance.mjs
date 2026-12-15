@@ -235,11 +235,14 @@ export function createAiDataGovernance({ dbPath = ":memory:", sharedServices = n
       await authorize(context, "ai.evaluate_system_version", `ai_system:${ref}`);
       db.exec("BEGIN IMMEDIATE");
       try {
+        // Only a version still pending is decided, so two evaluators acting at
+        // once cannot both record an outcome.
+        const changed = db.prepare("UPDATE ai_system_versions SET status = ?, evaluation_ref = ?, evaluated_by = ?, evaluated_at = ?, evaluation_note = ? WHERE tenant_id = ? AND institution_id = ? AND system_ref = ? AND version_no = ? AND status = 'PENDING_EVALUATION'")
+          .run(outcome === "PASSED" ? "APPROVED" : "BLOCKED", evidence, context.actor_ref, iso(), text, tenantId, institutionId, ref, versionNo).changes;
+        if (changed !== 1) throw new Error(`AI_SYSTEM_VERSION_NOT_PENDING: ${ref} v${versionNo} was evaluated by someone else meanwhile.`);
         if (outcome === "PASSED") {
-          db.prepare("UPDATE ai_system_versions SET status = 'SUPERSEDED' WHERE tenant_id = ? AND institution_id = ? AND system_ref = ? AND status = 'APPROVED'").run(tenantId, institutionId, ref);
+          db.prepare("UPDATE ai_system_versions SET status = 'SUPERSEDED' WHERE tenant_id = ? AND institution_id = ? AND system_ref = ? AND status = 'APPROVED' AND version_no != ?").run(tenantId, institutionId, ref, versionNo);
         }
-        db.prepare("UPDATE ai_system_versions SET status = ?, evaluation_ref = ?, evaluated_by = ?, evaluated_at = ?, evaluation_note = ? WHERE tenant_id = ? AND institution_id = ? AND system_ref = ? AND version_no = ?")
-          .run(outcome === "PASSED" ? "APPROVED" : "BLOCKED", evidence, context.actor_ref, iso(), text, tenantId, institutionId, ref, versionNo);
         db.exec("COMMIT");
       } catch (err) {
         db.exec("ROLLBACK");
@@ -269,8 +272,9 @@ export function createAiDataGovernance({ dbPath = ":memory:", sharedServices = n
       if (!sys || sys.status !== "SUSPENDED") throw new Error(`AI_SYSTEM_NOT_SUSPENDED: ${systemRef}`);
       if (sys.suspended_by === context.actor_ref) throw new Error("AI_REINSTATEMENT_INDEPENDENCE_REQUIRED: the person who suspended the system cannot reinstate it.");
       await authorize(context, "ai.reinstate_system", `ai_system:${systemRef}`);
-      db.prepare("UPDATE ai_systems SET status = 'ACTIVE', suspension_reason = ? WHERE tenant_id = ? AND institution_id = ? AND system_ref = ?")
-        .run(`reinstated: ${why}`, tenantId, institutionId, systemRef);
+      const changed = db.prepare("UPDATE ai_systems SET status = 'ACTIVE', suspension_reason = ? WHERE tenant_id = ? AND institution_id = ? AND system_ref = ? AND status = 'SUSPENDED' AND suspended_by = ?")
+        .run(`reinstated: ${why}`, tenantId, institutionId, systemRef, sys.suspended_by).changes;
+      if (changed !== 1) throw new Error(`AI_SYSTEM_NOT_SUSPENDED: ${systemRef} changed while it was being reinstated.`);
       return Object.freeze({ system_ref: systemRef, status: "ACTIVE" });
     },
 

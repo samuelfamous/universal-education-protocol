@@ -547,6 +547,9 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
       const grantedAt = new Date(now());
       const expiresAt = new Date(grantedAt.getTime() + durationMs).toISOString();
       inTransaction(() => {
+        if (db.prepare(`SELECT 1 FROM safeguarding_break_glass_grants WHERE tenant_id = ? AND institution_id = ? AND grant_id = ?`).get(context.tenant_id, context.institution_id, id)) {
+          throw new Error(`BREAK_GLASS_GRANT_EXISTS: ${id}; a grant id is used once.`);
+        }
         db.prepare(`
           INSERT INTO safeguarding_break_glass_grants (tenant_id, institution_id, grant_id, case_id, actor_ref, reason, emergency_ref, policy_ref, granted_at, expires_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -568,8 +571,9 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
       if (g.ended_at) throw new Error(`BREAK_GLASS_ALREADY_ENDED: ${grantId}`);
       const authz = await authorizeCaseWrite({ context, action: "safeguarding.end_break_glass", caseId: g.case_id, payload: { grant_id: grantId }, mode });
       inTransaction(() => {
-        db.prepare(`UPDATE safeguarding_break_glass_grants SET ended_at = ?, ended_by = ? WHERE tenant_id = ? AND institution_id = ? AND grant_id = ?`)
-          .run(new Date(now()).toISOString(), context.actor_ref, context.tenant_id, context.institution_id, grantId);
+        const changed = db.prepare(`UPDATE safeguarding_break_glass_grants SET ended_at = ?, ended_by = ? WHERE tenant_id = ? AND institution_id = ? AND grant_id = ? AND ended_at IS NULL`)
+          .run(new Date(now()).toISOString(), context.actor_ref, context.tenant_id, context.institution_id, grantId).changes;
+        if (changed !== 1) throw new Error(`BREAK_GLASS_ALREADY_ENDED: ${grantId}`);
         appendEvent(context, g.case_id, "BREAK_GLASS_ENDED", { grant_id: grantId, reason: why }, authz?.evidence_ref ?? null);
       });
       return Object.freeze({ grant_id: grantId, ended: true });
@@ -590,11 +594,15 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
       const authz = await authorizeCaseWrite({ context, action: "safeguarding.review_break_glass", caseId: g.case_id, payload: { grant_id: grantId, outcome }, mode });
       const at = new Date(now()).toISOString();
       inTransaction(() => {
-        const endNow = outcome === BREAK_GLASS_REVIEW_OUTCOME.NOT_JUSTIFIED && !g.ended_at && g.expires_at > at;
+        // Re-read inside the transaction: someone may have reviewed or ended
+        // the grant while this review was being authorized.
+        const cur = loadGrant(context, grantId);
+        if (cur.reviewed_by) throw new Error(`BREAK_GLASS_ALREADY_REVIEWED: ${grantId}`);
+        const endNow = outcome === BREAK_GLASS_REVIEW_OUTCOME.NOT_JUSTIFIED && !cur.ended_at && cur.expires_at > at;
         db.prepare(`
           UPDATE safeguarding_break_glass_grants SET reviewed_by = ?, reviewed_at = ?, review_outcome = ?, review_note = ?,
             ended_at = CASE WHEN ? THEN ? ELSE ended_at END, ended_by = CASE WHEN ? THEN ? ELSE ended_by END
-          WHERE tenant_id = ? AND institution_id = ? AND grant_id = ?
+          WHERE tenant_id = ? AND institution_id = ? AND grant_id = ? AND reviewed_by IS NULL
         `).run(context.actor_ref, at, outcome, text, endNow ? 1 : 0, at, endNow ? 1 : 0, context.actor_ref, context.tenant_id, context.institution_id, grantId);
         appendEvent(context, g.case_id, "BREAK_GLASS_REVIEWED", { grant_id: grantId, outcome, note: text }, authz?.evidence_ref ?? null);
       });

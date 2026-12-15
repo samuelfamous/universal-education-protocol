@@ -388,6 +388,13 @@ export function createExtensionGovernanceSlice({ dbPath = ":memory:", sharedServ
         throw new Error(`EXTENSION_NOT_APPROVED: ${inst.extension_id}@${toVersion} is ${target.status}.`);
       }
       await authorize({ action: "integrations.upgrade_extension", resourceRef: `extension:${inst.extension_id}@${toVersion}`, context });
+      // Re-read after authorization: the installation may have been revoked,
+      // changed, or the target version withdrawn, while this call waited.
+      const instNow = loadInstallation(context, installationId);
+      const targetNow = loadVersion(context.tenant_id, inst.extension_id, toVersion);
+      if (instNow.status !== EXTENSION_INSTALLATION_STATUS.ACTIVE) throw new Error(`EXTENSION_INSTALLATION_REVOKED: ${installationId}`);
+      if (targetNow.status !== EXTENSION_VERSION_STATUS.APPROVED) throw new Error(`EXTENSION_NOT_APPROVED: ${inst.extension_id}@${toVersion} is ${targetNow.status}.`);
+      if (instNow.version !== inst.version) throw new Error(`EXTENSION_INSTALLATION_CONCURRENT_CHANGE: ${installationId} moved to ${instNow.version} meanwhile.`);
       const declared = new Set(target.permissions.map(permissionKey));
       const kept = inst.granted_permissions.filter((g) => declared.has(permissionKey(g)));
       const dropped = inst.granted_permissions.filter((g) => !declared.has(permissionKey(g)));
@@ -409,10 +416,11 @@ export function createExtensionGovernanceSlice({ dbPath = ":memory:", sharedServ
       if (inst.status === EXTENSION_INSTALLATION_STATUS.REVOKED) throw new Error(`EXTENSION_INSTALLATION_REVOKED: ${installationId}`);
       const why = requireText(reason, "reason");
       await authorize({ action: "integrations.revoke_extension", resourceRef: `installation:${installationId}`, context });
-      db.prepare(`
+      const changed = db.prepare(`
         UPDATE extension_installations SET status = 'REVOKED', revoked_by = ?, revoked_at = ?, revocation_reason = ?
         WHERE tenant_id = ? AND institution_id = ? AND installation_id = ? AND status = 'ACTIVE'
-      `).run(context.actor_ref, new Date().toISOString(), why, context.tenant_id, context.institution_id, installationId);
+      `).run(context.actor_ref, new Date().toISOString(), why, context.tenant_id, context.institution_id, installationId).changes;
+      if (changed !== 1) throw new Error(`EXTENSION_INSTALLATION_REVOKED: ${installationId} was revoked by someone else meanwhile.`);
       audit({ tenantId: context.tenant_id, institutionId: context.institution_id, extensionId: inst.extension_id, version: inst.version, installationId, eventType: "REVOKED", outcome: "REVOKED", actorRef: context.actor_ref, detail: { reason: why } });
       return installationView(loadInstallation(context, installationId));
     },

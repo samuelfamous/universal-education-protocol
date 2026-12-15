@@ -126,7 +126,8 @@ export function createDegradedModeRegistry({ dbPath = ":memory:", sharedServices
       const text = requireText(note, "note");
       await authorize(context, "reliability.decide_degraded_mode", modeId);
       const status = approve ? "APPROVED" : "REJECTED";
-      db.prepare("UPDATE degraded_modes SET status = ?, decided_by = ?, decision_note = ? WHERE tenant_id = ? AND mode_id = ?").run(status, context.actor_ref, text, tenantId, modeId);
+      const changed = db.prepare("UPDATE degraded_modes SET status = ?, decided_by = ?, decision_note = ? WHERE tenant_id = ? AND mode_id = ? AND status = 'PROPOSED'").run(status, context.actor_ref, text, tenantId, modeId).changes;
+      if (changed !== 1) throw new Error(`DEGRADED_MODE_NOT_PENDING: ${modeId} was decided by someone else meanwhile.`);
       event(tenantId, modeId, status, context.actor_ref, { note: text });
       return Object.freeze({ mode_id: modeId, status });
     },
@@ -139,7 +140,8 @@ export function createDegradedModeRegistry({ dbPath = ":memory:", sharedServices
       if (row.active === 1) throw new Error(`DEGRADED_MODE_ALREADY_ACTIVE: ${modeId}`);
       const why = requireText(reason, "reason");
       await authorize(context, "reliability.activate_degraded_mode", modeId);
-      db.prepare("UPDATE degraded_modes SET active = 1 WHERE tenant_id = ? AND mode_id = ?").run(tenantId, modeId);
+      const changed = db.prepare("UPDATE degraded_modes SET active = 1 WHERE tenant_id = ? AND mode_id = ? AND status = 'APPROVED' AND active = 0").run(tenantId, modeId).changes;
+      if (changed !== 1) throw new Error(`DEGRADED_MODE_ALREADY_ACTIVE: ${modeId} was activated, or its approval changed, meanwhile.`);
       event(tenantId, modeId, "ACTIVATED", context.actor_ref, { reason: why, trigger_ref: triggerRef, automatic: isAutomatedActor(context) });
       return Object.freeze({ mode_id: modeId, active: true });
     },
@@ -150,7 +152,8 @@ export function createDegradedModeRegistry({ dbPath = ":memory:", sharedServices
       if (row.active !== 1) throw new Error(`DEGRADED_MODE_NOT_ACTIVE: ${modeId}`);
       const why = requireText(reason, "reason");
       await authorize(context, "reliability.end_degraded_mode", modeId);
-      db.prepare("UPDATE degraded_modes SET active = 0 WHERE tenant_id = ? AND mode_id = ?").run(tenantId, modeId);
+      const changed = db.prepare("UPDATE degraded_modes SET active = 0 WHERE tenant_id = ? AND mode_id = ? AND active = 1").run(tenantId, modeId).changes;
+      if (changed !== 1) throw new Error(`DEGRADED_MODE_NOT_ACTIVE: ${modeId} was ended by someone else meanwhile.`);
       event(tenantId, modeId, "ENDED", context.actor_ref, { reason: why });
       return Object.freeze({ mode_id: modeId, active: false });
     },

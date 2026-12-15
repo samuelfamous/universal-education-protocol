@@ -169,6 +169,10 @@ export function createDataGovernanceService({ dbPath = ":memory:", sharedService
     });
   }
 
+  // Dispositions under way in this process. A second request for the same
+  // record is refused rather than calling the destruction handler twice.
+  const disposing = new Set();
+
   function assess(context, record, atMs) {
     if (record.disposed_at) return { state: "DISPOSED" };
     const rule = approvedRule(context, record.record_class);
@@ -335,16 +339,25 @@ export function createDataGovernanceService({ dbPath = ":memory:", sharedService
       const a = assess(context, record, now());
       if (a.state !== "DUE") throw new Error(`DISPOSITION_NOT_PERMITTED: ${ref} is ${a.state}${a.hold_ids ? ` (holds: ${a.hold_ids.join(", ")})` : ""}.`);
       await authorize(context, "data_governance.dispose_record", `record:${ref}`);
+      // Re-assess after authorization: a legal hold may have been placed, or the
+      // record disposed, while this call waited.
+      const again = assess(context, db.prepare("SELECT * FROM dg_records WHERE tenant_id = ? AND institution_id = ? AND record_ref = ?").get(tenantId, institutionId, ref), now());
+      if (again.state !== "DUE") throw new Error(`DISPOSITION_NOT_PERMITTED: ${ref} is ${again.state}${again.hold_ids ? ` (holds: ${again.hold_ids.join(", ")})` : ""}.`);
+      const key = `${tenantId}\u0000${institutionId}\u0000${ref}`;
+      if (disposing.has(key)) throw new Error(`DISPOSITION_IN_PROGRESS: ${ref} is already being disposed.`);
       const handler = dispositionHandlers[a.rule.namespace];
       if (typeof handler !== "function") {
         event(context, "DISPOSITION_FAILED", ref, { reason: "HANDLER_UNAVAILABLE", namespace: a.rule.namespace });
         throw new Error(`DISPOSITION_HANDLER_UNAVAILABLE: no handler for ${a.rule.namespace}; nothing was disposed.`);
       }
       let result;
+      disposing.add(key);
       try {
         result = await handler({ tenant_id: tenantId, institution_id: institutionId, record_ref: ref, method: a.rule.disposition_method });
       } catch (err) {
         result = { disposed: false, error: err instanceof Error ? err.message : "handler_error" };
+      } finally {
+        disposing.delete(key);
       }
       if (result?.disposed !== true || typeof result.evidence_ref !== "string" || !result.evidence_ref.trim()) {
         event(context, "DISPOSITION_FAILED", ref, { reason: result?.error ?? "NO_EVIDENCE", automatic_retry: false });

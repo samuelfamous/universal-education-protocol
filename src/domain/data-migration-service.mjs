@@ -298,8 +298,9 @@ export function createDataMigrationService({
       const text = requireText(note, "note");
       await authorize(context, "migration.decide_plan", `migration_plan:${planId}`);
       const status = approve ? "APPROVED" : "REJECTED";
-      db.prepare("UPDATE dm_plans SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE tenant_id = ? AND institution_id = ? AND plan_id = ?")
-        .run(status, context.actor_ref, iso(), text, tenantId, institutionId, planId);
+      const changed = db.prepare("UPDATE dm_plans SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE tenant_id = ? AND institution_id = ? AND plan_id = ? AND status = 'PROPOSED'")
+        .run(status, context.actor_ref, iso(), text, tenantId, institutionId, planId).changes;
+      if (changed !== 1) throw new Error(`MIGRATION_PLAN_NOT_PENDING: ${planId} was decided by someone else meanwhile.`);
       event(context, { planId }, `PLAN_${status}`, { note: text });
       return Object.freeze({ plan_id: planId, status });
     },
@@ -383,6 +384,9 @@ export function createDataMigrationService({
         throw new Error(`MIGRATION_RECORD_ALREADY_EXCLUDED: ${sourceRef}`);
       }
       await authorize(context, "migration.exclude_record", `migration_run:${runId}`);
+      if (db.prepare("SELECT 1 FROM dm_exclusions WHERE tenant_id = ? AND institution_id = ? AND plan_id = ? AND source_digest = ? AND source_ref = ?").get(tenantId, institutionId, run.plan_id, run.source_digest, sourceRef)) {
+        throw new Error(`MIGRATION_RECORD_ALREADY_EXCLUDED: ${sourceRef}`);
+      }
       db.prepare("INSERT INTO dm_exclusions (tenant_id, institution_id, plan_id, source_digest, source_ref, exception_code, reason, decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(tenantId, institutionId, run.plan_id, run.source_digest, sourceRef, o.exception_code, why, context.actor_ref, iso());
       event(context, { runId: run.run_id, planId: run.plan_id }, "RECORD_EXCLUDED", { source_ref: sourceRef, exception_code: o.exception_code, reason: why });

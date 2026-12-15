@@ -1222,6 +1222,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 50: Concurrent changes cannot both win (Stage 11.3 concurrency testing)
+
+Branch: `feat/concurrent-state-changes`, based on `feat/offline-classification`
+
+Most services check state, then wait for authorization, then write. Two requests that overlap in that gap could both pass the check. Probing found real defects. Three retries of one failed payment reached the provider three times and pushed attempts past the limit (4 of 2). Approvals could be decided twice. A legal hold placed while a disposal waited for authorization was ignored.
+
+Acceptance criteria:
+1. External calls: a retry claims its attempt (state INDETERMINATE, attempt counted) before calling, only if the operation has not changed since it was read. While a call is in flight in this process, retry and reconcile are refused. A result that arrives after the operation was settled is logged as LATE and changes nothing. The in-flight guard covers one process. Across processes, the attempt claim still stops a second retry.
+2. State changes are compare-and-set or re-checked after the last wait, in security incidents (every status change, emergency reviews, containment, evidence on a closed incident), migration plan decisions and exclusions, export decisions, degraded mode decisions, activation and ending, AI version evaluations and reinstatement, offline classification decisions, break-glass grant, end and review, extension upgrade and revocation, and connector registration and exchanges.
+3. Disposal re-assesses the record after authorization, so a hold placed meanwhile stops it. A record being disposed cannot be disposed again at the same time, so its destruction handler runs once.
+4. `tests/runtime/concurrent-state-changes.test.mjs` runs the overlapping calls, and all 8 of its tests fail on the previous code. Migration plan decisions and extension upgrade and revocation are fixed the same way but are covered only by their existing tests.
+5. The candidates were found with a heuristic scan (check before a wait, write after it, no guard) plus reading the code. That does not prove there are no other races. Load, stress and performance testing (the rest of Stage 11.3) needs an approved environment and approved targets, and is not done here.
+6. The full suite passes. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
