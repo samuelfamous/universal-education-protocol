@@ -379,6 +379,9 @@ export function createDataMigrationService({
       const o = outcomes(context, run.run_id).find((r) => r.source_ref === sourceRef);
       if (!o || o.outcome !== MIGRATION_OUTCOME.EXCEPTION) throw new Error(`MIGRATION_EXCEPTION_NOT_FOUND: ${sourceRef} is not an exception in ${runId}.`);
       const why = requireText(reason, "reason");
+      if (db.prepare("SELECT 1 FROM dm_exclusions WHERE tenant_id = ? AND institution_id = ? AND plan_id = ? AND source_digest = ? AND source_ref = ?").get(tenantId, institutionId, run.plan_id, run.source_digest, sourceRef)) {
+        throw new Error(`MIGRATION_RECORD_ALREADY_EXCLUDED: ${sourceRef}`);
+      }
       await authorize(context, "migration.exclude_record", `migration_run:${runId}`);
       db.prepare("INSERT INTO dm_exclusions (tenant_id, institution_id, plan_id, source_digest, source_ref, exception_code, reason, decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(tenantId, institutionId, run.plan_id, run.source_digest, sourceRef, o.exception_code, why, context.actor_ref, iso());

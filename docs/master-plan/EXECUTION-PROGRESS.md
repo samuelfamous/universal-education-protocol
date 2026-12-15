@@ -913,6 +913,30 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 37: Adversarial checks across the Stage 8–10 services (Stage 10.5)
+
+Branch: `feat/adversarial-boundaries`, based on `feat/safeguarding-break-glass`
+
+Acceptance criteria:
+1. A new adversarial suite (`tests/domain/adversarial-boundaries.test.mjs`, 7 tests) attacks AI data governance, data migration, data portability and safeguarding break-glass. Every refusal must be a coded error, never a raw database error. It covers:
+   - Another tenant and another institution: nothing is visible, and nothing can be used, approved, run, excluded, verified or produced across the boundary.
+   - Forged or unauthenticated identities: an AI that drops its actor type is still caught by its reference; unauthenticated and blank actors are refused.
+   - A broken authorization provider: fails closed with the provider's error.
+   - Replays: AI access and output ids, migration runs and applies, export imports, import ids and break-glass grant ids.
+   - Background jobs acting as people: refused.
+   - Unauthorized exports: self-approval, bot approval and producing without approval are refused.
+   - Malformed evidence: non-object bundles, null records, non-list relationships and null attachments.
+2. Defects the suite found, and fixed here:
+   - `verifyPortableExport` crashed on null records, non-list relationships and null attachments. These are now reported as `MALFORMED_RECORD`, and imports refuse them without writing.
+   - A reused import id raised a raw database error. It now raises `IMPORT_ID_EXISTS`.
+   - Excluding the same migration record twice raised a raw database error. It now raises `MIGRATION_RECORD_ALREADY_EXCLUDED`.
+   - A reused break-glass grant id raised a raw database error. It now raises `BREAK_GLASS_GRANT_EXISTS`.
+3. 3 of the 7 tests fail on the old code. Domain, offline and pilot suites: 420 pass.
+
+Not covered yet by Stage 10.5: cache leakage, search leakage, offline abuse and compromised devices across the newer services. Those need the offline and search layers wired to these services first.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.

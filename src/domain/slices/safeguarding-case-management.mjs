@@ -540,6 +540,9 @@ export function createSafeguardingCaseManagement({ db, sharedServices, dataBound
       assertNotSubject(row, context.actor_ref, "given emergency access");
       if (context.actor_ref === row.reported_by) throw new Error("BREAK_GLASS_REPORTER_FORBIDDEN: the reporter gets no further access to the case.");
       if (row.owner_ref === context.actor_ref || isMember(context, caseId, context.actor_ref)) throw new Error("BREAK_GLASS_NOT_NEEDED: you already have access to this case.");
+      if (db.prepare(`SELECT 1 FROM safeguarding_break_glass_grants WHERE tenant_id = ? AND institution_id = ? AND grant_id = ?`).get(context.tenant_id, context.institution_id, id)) {
+        throw new Error(`BREAK_GLASS_GRANT_EXISTS: ${id}; a grant id is used once.`);
+      }
       const authz = await authorizeCaseWrite({ context, action: "safeguarding.break_glass", caseId, payload: { reason: why, emergency_ref: emergency }, mode });
       const grantedAt = new Date(now());
       const expiresAt = new Date(grantedAt.getTime() + durationMs).toISOString();

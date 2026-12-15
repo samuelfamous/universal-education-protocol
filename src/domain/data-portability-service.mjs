@@ -53,8 +53,18 @@ export function verifyPortableExport(bundle) {
   if (!bundle || typeof bundle !== "object") return Object.freeze({ valid: false, problems: Object.freeze(["NOT_A_BUNDLE"]) });
   if (bundle.format !== PORTABLE_EXPORT_FORMAT) problems.push("UNKNOWN_FORMAT");
   if (bundle.format_version !== PORTABLE_EXPORT_FORMAT_VERSION) problems.push("UNSUPPORTED_FORMAT_VERSION");
-  const records = Array.isArray(bundle.records) ? bundle.records : [];
   if (!Array.isArray(bundle.records)) problems.push("RECORDS_MISSING");
+  // Malformed structure is a finding, never a crash.
+  const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const records = [];
+  (Array.isArray(bundle.records) ? bundle.records : []).forEach((r, i) => {
+    if (!isObj(r)) return problems.push(`MALFORMED_RECORD:${i}`);
+    if ((r.relationships !== undefined && !(Array.isArray(r.relationships) && r.relationships.every(isObj)))
+      || (r.attachments !== undefined && !(Array.isArray(r.attachments) && r.attachments.every(isObj)))) {
+      return problems.push(`MALFORMED_RECORD:${i}`);
+    }
+    records.push(r);
+  });
   const refs = new Set(records.map((r) => `${r.domain_id}/${r.record_ref}`));
   if (refs.size !== records.length) problems.push("DUPLICATE_RECORD");
   for (const r of records) {
@@ -263,7 +273,7 @@ export function createDataPortabilityService({
       await authorize(context, "import.validate", `bundle:${bundle?.bundle_digest ?? "unknown"}`);
       const check = verifyPortableExport(bundle);
       const problems = [...check.problems];
-      for (const d of new Set((bundle?.records ?? []).map((r) => r.domain_id))) if (typeof importTargets[d] !== "function") problems.push(`IMPORT_TARGET_UNAVAILABLE:${d}`);
+      for (const d of new Set((Array.isArray(bundle?.records) ? bundle.records : []).map((r) => r?.domain_id).filter((d) => typeof d === "string"))) if (typeof importTargets[d] !== "function") problems.push(`IMPORT_TARGET_UNAVAILABLE:${d}`);
       return Object.freeze({ valid: problems.length === 0, problems: Object.freeze(problems) });
     },
 
@@ -276,6 +286,7 @@ export function createDataPortabilityService({
       const check = await this.validateImport({ context, bundle });
       if (!check.valid) throw new Error(`IMPORT_VALIDATION_FAILED: ${check.problems.join(", ")}`);
       await authorize(context, "import.run", `import:${id}`);
+      if (db.prepare("SELECT 1 FROM dp_imports WHERE tenant_id = ? AND institution_id = ? AND import_id = ?").get(tenantId, institutionId, id)) throw new Error(`IMPORT_ID_EXISTS: ${id}`);
       const done = db.prepare("SELECT import_id FROM dp_imports WHERE tenant_id = ? AND institution_id = ? AND bundle_digest = ?").get(tenantId, institutionId, bundle.bundle_digest);
       if (done) throw new Error(`IMPORT_ALREADY_DONE: import ${done.import_id} already took this bundle.`);
       const results = [];
