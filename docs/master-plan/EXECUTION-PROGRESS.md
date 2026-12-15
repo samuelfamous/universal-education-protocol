@@ -648,6 +648,44 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 29: Configuration layers, precedence and localization (Stage 7.11)
+
+Branch: `feat/configuration-precedence`, based on `feat/extension-governance`
+
+The code lives in `src/domain/configuration-service.mjs`. The precedence order and the override rules below are an engineering design. They are not an approved ADR, and governance can change them. The module sets no configuration values itself.
+
+Acceptance criteria:
+1. Keys:
+   - Configuration keys are defined once, with a type, an override rule and a description. Their definitions cannot change later.
+   - The types are string, integer, boolean, enum, locale, timezone and calendar.
+2. Layers and precedence:
+   - The four layers, from general to specific, are PLATFORM, JURISDICTION, TENANT and INSTITUTION. The most specific value in force wins.
+   - `resolveConfiguration` returns the value, the layer it came from, its revision, and every layer it considered, including the reason any layer was ignored.
+   - An unset key resolves to `configured: false` with no value. Nothing is invented.
+3. Effective dates:
+   - Every value takes effect from a date, and backdating is refused (`CONFIG_BACKDATING_FORBIDDEN`). This means past decisions keep the configuration they were made under.
+   - Any past moment can be resolved with `asOf`.
+   - Revisions are append-only.
+4. Localization: locale, time zone and calendar values are checked against the runtime's own `Intl` data. Language tags are stored in canonical form. No lists are hard-coded.
+5. Protection of safeguards, security controls and institutional authority:
+   - `PLATFORM_ONLY` keys, such as safeguards, cannot be set below platform level (`CONFIG_OVERRIDE_FORBIDDEN`).
+   - `STRICTER_ONLY` keys, such as security controls, can only be made stricter below the layers above them (`CONFIG_WEAKENING_FORBIDDEN`). The resolver also ignores any weaker value, so a later tightening at a higher layer still wins.
+   - `INSTITUTION_ONLY` keys can only be set by the institution itself. A jurisdiction or tenant cannot impose them.
+6. Scope and authorization:
+   - Tenant and institution values can only be set for the caller's own scope (`CONFIG_SCOPE_MISMATCH`).
+   - Each layer has its own authorization action (`config.set_<layer>_value`), and everything fails closed.
+7. Regression tests (`tests/domain/configuration-precedence.test.mjs`, 7 tests):
+   - The file fails to load on the old code. All 7 tests pass on the new code.
+   - Existing tests pass, and the release gate passes.
+
+Not built here:
+- Wiring existing modules to read their settings from this service.
+- Jurisdiction legal-requirement profiles, which need legal input.
+- Translation catalogues.
+- Curriculum configuration content.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
