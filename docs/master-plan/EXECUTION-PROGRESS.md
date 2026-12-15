@@ -151,6 +151,23 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 10: Domain conformance baseline (Stage 7, Part IV)
+
+Branch: `feat/domain-conformance-report`, based on `feat/console-data-sources`
+
+Acceptance criteria:
+1. `node scripts/omd-domain-conformance-report.mjs --write` measures each of OM-D01 to OM-D13 against the Part IV universal domain requirements, using only what the code declares, and writes `docs/master-plan/DOMAIN-CONFORMANCE-REPORT.md`.
+2. Each domain appears exactly once, with its runtime modules, slices, capabilities, offline declaration, test references and gaps.
+3. No domain is classified as complete. Accountable owner, data classification and retention are reported as `NOT_DECLARED` governance inputs and are never inferred. Open ownership questions are listed as governance inputs.
+4. A domain with no runtime module (currently OM-D09) is reported as a gap.
+5. Regression tests pass, existing tests pass, and the release gate passes.
+
+Baseline gaps it found: most institution-owned commands do not require `institution_id` (OM-D02 to OM-D08, OM-D10 to OM-D13); OM-D09 has no runtime module or slice; OM-D13 does not declare an OFFLINE execution mode. These drive the next items.
+
+Also fixed on this branch: `tests/domain/phase37-6-omnied-domain-platform.test.mjs` used a fixed offline authority expiry of 2026-12-15T12:00:00Z, while capture checks expiry against the wall clock. The test started failing at that time on `main` too, which failed the release gate. The fixture now sets the expiry one day after the current time. No product code changed.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
