@@ -198,9 +198,27 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 13: Governance policy integrity for OM-D01 (Stage 7.1)
+
+Branch: `feat/governance-policy-integrity`, based on `feat/institution-scoped-commands`
+
+Stage 7.1 asks for explicit authority, effective dates, approvals and audit on institutional policies. Before this item, the existing two-approval quorum could be met by listing the same approver twice or by the publisher approving their own revision, and a newly published revision took effect immediately with no effective date.
+
+Acceptance criteria:
+1. Each quorum approval must be a non-empty approver reference, and approvers must be distinct (`GOVERNANCE_QUORUM_DUPLICATE_APPROVER`). The existing minimum of two approvals is unchanged.
+2. The publisher cannot be one of the approvers (`GOVERNANCE_SELF_APPROVAL_FORBIDDEN`).
+3. A revision can carry `effective_from`, which defaults to `published_at`. `getActivePolicyRevision` returns the newest revision in effect at `as_of` (default now), so a future-dated revision does not replace the current one early. The audit entry records `effective_from`.
+4. Databases created before this change gain the column on startup. Their existing revisions are treated as effective from publication.
+5. Regression tests fail on the old slice (5 of 5) and pass on the new one. Existing tests pass, including both the committed and the uncommitted local version of the Phase 39 slice test. The release gate passes.
+
+Not done here, needs a decision: which roles may approve a policy revision, and whether approvers must be verified members of the institution. The code does not check approver identity beyond distinctness.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
+- Policy approvers (item 13): which roles may approve an institutional policy revision, and whether approvers must be verified institution members.
 - Merging `integration/master-plan` and the stacked feature branches into `main`. Not done: `main` has uncommitted local work.
 
 ## Open governance decisions (not decided here)

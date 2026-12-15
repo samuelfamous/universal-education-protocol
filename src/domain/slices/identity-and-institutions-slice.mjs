@@ -54,6 +54,7 @@ export function createIdentityAndInstitutionsSlice({
       rules_json TEXT NOT NULL,
       published_at TEXT NOT NULL,
       authority_evidence_ref TEXT NOT NULL,
+      effective_from TEXT,
       PRIMARY KEY (tenant_id, institution_id, policy_key, revision)
     );
 
@@ -70,6 +71,13 @@ export function createIdentityAndInstitutionsSlice({
       PRIMARY KEY (tenant_id, institution_id, term_id)
     );
   `);
+
+  // Databases created before effective dates existed lack the column. Revisions
+  // stored then have no effective_from and are treated as effective from publication.
+  const policyColumns = db.prepare("PRAGMA table_info(governance_policy_revisions)").all().map((c) => c.name);
+  if (!policyColumns.includes("effective_from")) {
+    db.exec("ALTER TABLE governance_policy_revisions ADD COLUMN effective_from TEXT");
+  }
 
   const upsertMembershipStmt = db.prepare(`
     INSERT INTO identity_memberships (
@@ -90,8 +98,18 @@ export function createIdentityAndInstitutionsSlice({
 
   const insertPolicyRevStmt = db.prepare(`
     INSERT INTO governance_policy_revisions (
-      tenant_id, institution_id, policy_key, revision, quorum_approvals_json, rules_json, published_at, authority_evidence_ref
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      tenant_id, institution_id, policy_key, revision, quorum_approvals_json, rules_json, published_at, authority_evidence_ref, effective_from
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const getEffectivePolicyRevStmt = db.prepare(`
+    SELECT tenant_id, institution_id, policy_key, revision, quorum_approvals_json, rules_json, published_at, authority_evidence_ref,
+           COALESCE(effective_from, published_at) AS effective_from
+    FROM governance_policy_revisions
+    WHERE tenant_id = ? AND institution_id = ? AND policy_key = ?
+      AND julianday(COALESCE(effective_from, published_at)) <= julianday(?)
+    ORDER BY revision DESC
+    LIMIT 1
   `);
 
   const getLatestPolicyRevStmt = db.prepare(`
@@ -328,6 +346,7 @@ export function createIdentityAndInstitutionsSlice({
     quorum_approvals,
     rules,
     published_at = new Date().toISOString(),
+    effective_from = published_at,
   }) {
     assertNonEmptyString(policy_key, "policy_key");
     if (!Number.isInteger(revision) || revision < 1) {
@@ -336,8 +355,20 @@ export function createIdentityAndInstitutionsSlice({
     if (!Array.isArray(quorum_approvals) || quorum_approvals.length < 2) {
       throw new Error("GOVERNANCE_QUORUM_REQUIRED: At least 2 quorum approvals are required.");
     }
+    for (const approver of quorum_approvals) assertNonEmptyString(approver, "quorum_approvals[]");
+    if (new Set(quorum_approvals).size !== quorum_approvals.length) {
+      throw new Error("GOVERNANCE_QUORUM_DUPLICATE_APPROVER: Each quorum approval must come from a different approver.");
+    }
+    if (quorum_approvals.includes(actor?.actor_ref)) {
+      throw new Error("GOVERNANCE_SELF_APPROVAL_FORBIDDEN: The publisher of a policy revision cannot approve it.");
+    }
+    for (const [field, value] of [["published_at", published_at], ["effective_from", effective_from]]) {
+      if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
+        throw new Error(`INVALID_SLICE_INPUT: ${field} must be an ISO-8601 timestamp.`);
+      }
+    }
 
-    const commandPayload = { policy_key, revision, quorum_approvals, rules, published_at };
+    const commandPayload = { policy_key, revision, quorum_approvals, rules, published_at, effective_from };
     const { authz, payloadBytes } = await authorizeAndGuardAccess({
       accessMode: "WRITE",
       domainId: "institution_governance",
@@ -365,7 +396,8 @@ export function createIdentityAndInstitutionsSlice({
       JSON.stringify(quorum_approvals),
       JSON.stringify(rules ?? {}),
       published_at,
-      authz.evidence_ref
+      authz.evidence_ref,
+      effective_from
     );
 
     sharedServices.audit.recordAuditEntry({
@@ -378,7 +410,7 @@ export function createIdentityAndInstitutionsSlice({
       resource_ref: `policy:${policy_key}:v${revision}`,
       outcome: "COMMITTED",
       evidence_ref: authz.evidence_ref,
-      metadata: { revision, quorum_count: quorum_approvals.length, payload_bytes: payloadBytes },
+      metadata: { revision, quorum_count: quorum_approvals.length, effective_from, payload_bytes: payloadBytes },
     });
 
     return Object.freeze({
@@ -395,18 +427,25 @@ export function createIdentityAndInstitutionsSlice({
         quorum_approvals: Object.freeze([...quorum_approvals]),
         rules: Object.freeze({ ...(rules ?? {}) }),
         published_at,
+        effective_from,
         authority_evidence_ref: authz.evidence_ref,
       }),
     });
   }
 
+  // Returns the newest revision already in effect at as_of. A revision published
+  // with a future effective_from does not replace the current one until then.
   async function getActivePolicyRevision({
     actor,
     tenant_id,
     institution_id,
     policy_key,
+    as_of = new Date().toISOString(),
   }) {
     assertNonEmptyString(policy_key, "policy_key");
+    if (typeof as_of !== "string" || Number.isNaN(Date.parse(as_of))) {
+      throw new Error("INVALID_SLICE_INPUT: as_of must be an ISO-8601 timestamp.");
+    }
     await authorizeAndGuardAccess({
       accessMode: "READ",
       domainId: "institution_governance",
@@ -418,7 +457,7 @@ export function createIdentityAndInstitutionsSlice({
       resourceRef: `policy:${policy_key}`,
     });
 
-    const row = getLatestPolicyRevStmt.get(tenant_id, institution_id, policy_key);
+    const row = getEffectivePolicyRevStmt.get(tenant_id, institution_id, policy_key, as_of);
     return Object.freeze({
       api_version: IDENTITY_INSTITUTIONS_SLICE_API_VERSION,
       domain_id: "institution_governance",
@@ -433,6 +472,7 @@ export function createIdentityAndInstitutionsSlice({
             quorum_approvals: Object.freeze(JSON.parse(row.quorum_approvals_json)),
             rules: Object.freeze(JSON.parse(row.rules_json)),
             published_at: row.published_at,
+            effective_from: row.effective_from,
             authority_evidence_ref: row.authority_evidence_ref,
           })
         : null,
