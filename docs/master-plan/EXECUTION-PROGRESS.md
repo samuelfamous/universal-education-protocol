@@ -1347,6 +1347,20 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 58: Sensitive searches state a purpose and are audited by record (Stage 5.5)
+
+Branch: `feat/sensitive-search-audit`, based on `feat/secondary-store-disposal`
+
+Stage 5.5 asks for purpose-aware search and an audit of sensitive searches. Item 53 made safeguarding namespaces restricted, but a search there recorded only hit counts.
+
+Acceptance criteria:
+1. A search of a restricted namespace needs a stated purpose. Without one it is refused before anything is searched.
+2. The audit entry for a sensitive search records that it was sensitive, its purpose and the identifiers of the records shown. It never records their content.
+3. Ordinary namespaces need no purpose, and their audit entries are unchanged.
+4. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

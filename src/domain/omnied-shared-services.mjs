@@ -393,7 +393,9 @@ export function createOmniEdSharedServices({
     namespace,
     actor_context,
     query_text,
-    filters = {}
+    filters = {},
+    // Required for restricted namespaces: why this person is searching.
+    purpose = null
   }) {
     const cleanQuery = requireNonEmptyString(query_text, "query_text");
     const identity = await resolveIdentity({ requesting_domain_id, actor_context });
@@ -412,6 +414,9 @@ export function createOmniEdSharedServices({
     const restricted = restrictedNamespaces.has(readGrant.namespace);
     if (restricted && typeof authorizeSearchHit !== "function") {
       throw new Error(`SEARCH_RESTRICTED_NAMESPACE: ${readGrant.namespace} holds restricted records and needs a per-record search check.`);
+    }
+    if (restricted && (typeof purpose !== "string" || purpose.trim() === "")) {
+      throw new Error(`SEARCH_PURPOSE_REQUIRED: searching ${readGrant.namespace} needs a stated purpose.`);
     }
 
     const rawHits = typeof executeScopedSearch === "function"
@@ -465,7 +470,11 @@ export function createOmniEdSharedServices({
       actor_ref: identity.actor_ref,
       resource_ref: readGrant.namespace,
       outcome: suppressed > 0 ? "EXECUTED_WITH_SUPPRESSION" : "EXECUTED",
-      metadata: { hit_count: hits.length, suppressed_out_of_scope_hits: suppressed }
+      // A sensitive search records its purpose and which records it showed
+      // (identifiers only, never content), so it can be reviewed later.
+      metadata: restricted
+        ? { hit_count: hits.length, suppressed_out_of_scope_hits: suppressed, sensitive: true, purpose: purpose.trim(), revealed_record_ids: hits.map((h) => (typeof h.id === "string" ? h.id : null)) }
+        : { hit_count: hits.length, suppressed_out_of_scope_hits: suppressed }
     });
 
     return deepFreeze({

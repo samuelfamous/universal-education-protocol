@@ -27,8 +27,8 @@ const caseHits = [
   { id: "case-2", tenant_id: "t1", institution_id: "i1", namespace: "safeguarding.incidents", members: ["staff:dsl", "staff:teacher"] },
   { id: "case-3", tenant_id: "t1", namespace: "safeguarding.incidents", members: ["staff:teacher"] },
 ];
-const search = (shared, actor, namespace = "safeguarding.incidents", requesting_domain_id = "child_safeguarding") =>
-  shared.search.querySearch({ requesting_domain_id, namespace, actor_context: actor, query_text: "bruise" });
+const search = (shared, actor, namespace = "safeguarding.incidents", requesting_domain_id = "child_safeguarding", purpose = "Reviewing case load.") =>
+  shared.search.querySearch({ requesting_domain_id, namespace, actor_context: actor, query_text: "bruise", purpose });
 
 test("every safeguarding namespace is restricted, and is not searchable without a per-record check", async () => {
   const catalog = createOmniEdDomainCatalog();
@@ -71,4 +71,21 @@ test("an institution can add restricted namespaces but cannot remove the safegua
   await assert.rejects(search(shared, teacher, "family.consents", "family_communication"), /SEARCH_RESTRICTED_NAMESPACE/);
   await assert.rejects(search(shared, dsl), /SEARCH_RESTRICTED_NAMESPACE/);
   await assert.rejects(build({ restrictedSearchNamespaces: [""] }), /restrictedSearchNamespaces/);
+});
+
+test("a sensitive search needs a stated purpose, and the audit records the purpose and which records were shown, never their content", async () => {
+  const shared = await build({ executeScopedSearch: async () => caseHits, authorizeSearchHit: async ({ actor_context, hit }) => hit.members.includes(actor_context.actor_ref) });
+  await assert.rejects(search(shared, dsl, "safeguarding.incidents", "child_safeguarding", ""), /SEARCH_PURPOSE_REQUIRED/);
+  await assert.rejects(search(shared, dsl, "safeguarding.incidents", "child_safeguarding", null), /SEARCH_PURPOSE_REQUIRED/);
+  await search(shared, dsl, "safeguarding.incidents", "child_safeguarding", "Preparing the weekly case review.");
+  const entry = shared.audit.listAuditEntries({ tenant_id: "t1" }).filter((e) => e.service_name === "search").at(-1);
+  assert.equal(entry.metadata.sensitive, true);
+  assert.equal(entry.metadata.purpose, "Preparing the weekly case review.");
+  assert.deepEqual(entry.metadata.revealed_record_ids, ["case-1", "case-2"]);
+  assert.equal(JSON.stringify(entry).includes("members"), false);
+  // Ordinary namespaces need no purpose and record no revealed ids.
+  const plain = await build({ executeScopedSearch: async () => [{ id: "p1", tenant_id: "t1", institution_id: "i1" }] });
+  await search(plain, teacher, "teaching.lesson_plans", "teaching_and_curriculum", null);
+  const p = plain.audit.listAuditEntries({ tenant_id: "t1" }).filter((e) => e.service_name === "search").at(-1);
+  assert.equal(p.metadata.sensitive, undefined);
 });
