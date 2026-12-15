@@ -1605,6 +1605,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 75: The conformance report shows where Part IV controls are implemented (DoD row A2)
+
+Branch: `feat/conformance-part-iv-signals`, based on `feat/definition-of-done-refresh`
+
+Row A2 is open because per-domain Part IV evidence for workflows, offline operation and UX is incomplete. Some of that can be read from the code. This item adds it to the domain conformance report without claiming more than the code shows.
+
+Acceptance criteria:
+1. For each OM-D domain, the report lists the implementing modules that enforce human authority, that refuse a stale write by compare-and-set, and that refuse caller-supplied times.
+2. A new report section shows these counts. It states that they are signals of where a control exists, not evidence that a domain is complete.
+3. A test checks that every listed module is one of the domain's implementing modules and really contains the control.
+4. UX evidence and per-workflow offline classification cannot be read from the code. They stay open under A2, and the offline classifications remain an institution's runtime decision (item 49).
+5. The regenerated report is committed. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

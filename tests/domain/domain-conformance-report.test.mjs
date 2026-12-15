@@ -60,3 +60,27 @@ test("each domain with implementing modules is exercised by tests that exist, or
     }
   }
 });
+
+// Item 75: Part IV signals read from the implementing modules. Each listed
+// module must be one of the domain's implementing modules and must really
+// contain the control, so the signal can never be asserted from a name alone.
+test("Part IV signals list only implementing modules that contain the control", async () => {
+  const { readFileSync } = await import("node:fs");
+  const checks = {
+    human_authority_enforced_in: /\b(isAutomatedActor|assertHumanAuthority|assertHumanAccountableActor|assertHuman)\s*\(/,
+    compare_and_set_writes_in: /\.changes\s*(!==|===|<|>)\s*[01]\b/,
+    caller_timestamps_refused_in: /CALLER_TIMESTAMP_REFUSED/,
+  };
+  const report = buildDomainConformanceReport();
+  for (const d of report.domains) {
+    for (const [key, pattern] of Object.entries(checks)) {
+      for (const m of d.part_iv_signals[key]) {
+        assert.ok(d.verification.implementing_modules.includes(m), `${d.logical_domain_id} ${key} ${m}`);
+        assert.match(readFileSync(new URL(`../../${m}`, import.meta.url), "utf8"), pattern);
+      }
+    }
+  }
+  const safeguarding = report.domains.find((d) => d.part_iv_signals.caller_timestamps_refused_in.some((m) => m.includes("safeguarding-and-transportation-slice")));
+  assert.ok(safeguarding, "the safeguarding slice's server-time refusal is detected");
+  assert.match(renderMarkdown(report), /## Part IV signals/);
+});

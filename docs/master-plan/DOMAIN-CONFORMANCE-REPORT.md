@@ -6,19 +6,39 @@ Test files counts two things. "Naming" is tests that mention a domain id. "Exerc
 
 | OM-D | Title | Runtime modules | Slices | Cmd/Qry/Evt | Offline | Tests naming / exercising | Gaps |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| OM-D01 | Institutional Structure and Governance | identity_and_access, institution_governance, analytics_and_reporting | 3 | 5/3/3 | 3/3 | 6 / 23 | 0 |
-| OM-D02 | Learning and Curriculum | teaching_and_curriculum, learning_progress | 2 | 3/2/2 | 2/2 | 4 / 14 | 0 |
-| OM-D03 | Teaching and Delivery | classroom_attendance | 1 | 1/1/1 | 1/1 | 0 / 12 | 0 |
-| OM-D04 | Assessment and Academic Records | learner_records, assessment, credentials_and_certification | 3 | 4/3/3 | 3/3 | 18 / 16 | 0 |
-| OM-D05 | Collaboration and Projects | collaboration | 1 | 1/1/1 | 1/1 | 2 / 9 | 0 |
-| OM-D06 | Laboratories and Practical Learning | laboratories_and_practical_learning | 1 | 1/1/1 | 1/1 | 2 / 9 | 0 |
-| OM-D07 | Intelligence and Personalization | ai_learning_companion | 1 | 1/1/1 | 1/1 | 0 / 9 | 0 |
-| OM-D08 | Family Experience | family_communication | 2 | 1/1/1 | 1/1 | 4 / 18 | 0 |
+| OM-D01 | Institutional Structure and Governance | identity_and_access, institution_governance, analytics_and_reporting | 3 | 5/3/3 | 3/3 | 6 / 30 | 0 |
+| OM-D02 | Learning and Curriculum | teaching_and_curriculum, learning_progress | 2 | 3/2/2 | 2/2 | 8 / 18 | 0 |
+| OM-D03 | Teaching and Delivery | classroom_attendance | 1 | 1/1/1 | 1/1 | 1 / 15 | 0 |
+| OM-D04 | Assessment and Academic Records | learner_records, assessment, credentials_and_certification | 3 | 4/3/3 | 3/3 | 22 / 21 | 0 |
+| OM-D05 | Collaboration and Projects | collaboration | 1 | 1/1/1 | 1/1 | 2 / 11 | 0 |
+| OM-D06 | Laboratories and Practical Learning | laboratories_and_practical_learning | 1 | 1/1/1 | 1/1 | 2 / 11 | 0 |
+| OM-D07 | Intelligence and Personalization | ai_learning_companion | 1 | 1/1/1 | 1/1 | 0 / 11 | 0 |
+| OM-D08 | Family Experience | family_communication | 2 | 1/1/1 | 1/1 | 5 / 21 | 0 |
 | OM-D09 | Communication and Community | none | 0 | 0/0/0 | 0/0 | 0 / 0 | 2 |
-| OM-D10 | Institutional Operations and Safeguarding | child_safeguarding, institutional_operations | 5 | 4/2/2 | 2/2 | 11 / 45 | 0 |
-| OM-D11 | Finance and Institutional Commerce | finance_and_bursary | 1 | 1/1/1 | 1/1 | 1 / 9 | 0 |
+| OM-D10 | Institutional Operations and Safeguarding | child_safeguarding, institutional_operations | 5 | 4/2/2 | 2/2 | 12 / 61 | 0 |
+| OM-D11 | Finance and Institutional Commerce | finance_and_bursary | 1 | 1/1/1 | 1/1 | 1 / 11 | 0 |
 | OM-D12 | Educational Resources and Content | resources_and_content | 1 | 1/1/1 | 1/1 | 3 / 10 | 0 |
-| OM-D13 | Integration and Extension Ecosystem | integration_and_marketplace | 2 | 1/1/1 | 0/1 | 1 / 11 | 1 |
+| OM-D13 | Integration and Extension Ecosystem | integration_and_marketplace | 2 | 1/1/1 | 0/1 | 1 / 12 | 1 |
+
+## Part IV signals
+
+Where some Part IV controls are implemented, read from the implementing modules: human authority checks (Authority and security), compare-and-set writes that refuse a stale change (Workflows: state transitions), and refusal of caller-supplied times (Data: provenance). A count is the number of implementing modules with the control. These are signals of where a control exists, not evidence that a domain's workflows, offline behaviour or user experience are complete.
+
+| OM-D | Human authority | Compare-and-set writes | Caller times refused |
+| :--- | :--- | :--- | :--- |
+| OM-D01 | 3 | 1 | 1 |
+| OM-D02 | 1 | 1 | 1 |
+| OM-D03 | 1 | 1 | 1 |
+| OM-D04 | 2 | 2 | 2 |
+| OM-D05 | 1 | 0 | 0 |
+| OM-D06 | 1 | 0 | 0 |
+| OM-D07 | 2 | 2 | 0 |
+| OM-D08 | 1 | 2 | 1 |
+| OM-D09 | 0 | 0 | 0 |
+| OM-D10 | 4 | 3 | 2 |
+| OM-D11 | 1 | 0 | 0 |
+| OM-D12 | 0 | 1 | 0 |
+| OM-D13 | 2 | 1 | 0 |
 
 ## Gaps by domain
 

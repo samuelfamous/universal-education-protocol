@@ -90,6 +90,13 @@ export function buildDomainConformanceReport({ root = ROOT } = {}) {
       .filter(({ text }) => implementingModules.some((mod) => exercises(text, mod)))
       .map(({ f }) => path.relative(root, f))
       .sort();
+    // Part IV signals that can be read from the code. They show where a control
+    // is implemented, not that a domain's workflows are complete.
+    const relativeModules = (pattern) =>
+      implementingModules.filter(({ text }) => pattern.test(text)).map(({ f }) => path.relative(root, f)).sort();
+    const humanAuthorityModules = relativeModules(/\b(isAutomatedActor|assertHumanAuthority|assertHumanAccountableActor|assertHuman)\s*\(/);
+    const compareAndSetModules = relativeModules(/\.changes\s*(!==|===|<|>)\s*[01]\b/);
+    const serverTimedModules = relativeModules(/CALLER_TIMESTAMP_REFUSED/);
     const units = ACCOUNTABILITY_UNIT_TO_LOGICAL_DOMAIN_MAP.filter((u) => u.logical_domain_ids.includes(logical.logical_domain_id));
     const openQuestions = OPEN_DOMAIN_OWNERSHIP_QUESTIONS.filter((q) => q.logical_domain_ids.includes(logical.logical_domain_id)).map((q) => q.question_id);
 
@@ -116,6 +123,11 @@ export function buildDomainConformanceReport({ root = ROOT } = {}) {
       data: { owned_namespaces: [...new Set(namespaces)].sort(), classification: "NOT_DECLARED", retention: "NOT_DECLARED" },
       authority: { all_capabilities_require_authorization: allRequireAuthorization, self_authorizing_module: selfAuthorizing, institution_scoped_commands: institutionScopedCommands },
       capabilities: caps,
+      part_iv_signals: {
+        human_authority_enforced_in: humanAuthorityModules,
+        compare_and_set_writes_in: compareAndSetModules,
+        caller_timestamps_refused_in: serverTimedModules,
+      },
       offline: { modules_declaring_offline: offlineModules, modules_total: modules.length },
       implementation: { slices: implementingSlices },
       verification: {
@@ -148,6 +160,19 @@ export function renderMarkdown(report) {
     lines.push(
       `| ${d.logical_domain_id} | ${d.title} | ${d.runtime_modules.join(", ") || "none"} | ${d.implementation.slices.length} | ${d.capabilities.commands}/${d.capabilities.queries}/${d.capabilities.events} | ${d.offline.modules_declaring_offline}/${d.offline.modules_total} | ${d.verification.test_files_referencing_domain} / ${d.verification.test_files_exercising_implementation} | ${d.gaps.length} |`
     );
+  }
+  lines.push(
+    "",
+    "## Part IV signals",
+    "",
+    "Where some Part IV controls are implemented, read from the implementing modules: human authority checks (Authority and security), compare-and-set writes that refuse a stale change (Workflows: state transitions), and refusal of caller-supplied times (Data: provenance). A count is the number of implementing modules with the control. These are signals of where a control exists, not evidence that a domain's workflows, offline behaviour or user experience are complete.",
+    "",
+    "| OM-D | Human authority | Compare-and-set writes | Caller times refused |",
+    "| :--- | :--- | :--- | :--- |",
+  );
+  for (const d of report.domains) {
+    const s = d.part_iv_signals;
+    lines.push(`| ${d.logical_domain_id} | ${s.human_authority_enforced_in.length} | ${s.compare_and_set_writes_in.length} | ${s.caller_timestamps_refused_in.length} |`);
   }
   lines.push("", "## Gaps by domain", "");
   for (const d of report.domains) {
