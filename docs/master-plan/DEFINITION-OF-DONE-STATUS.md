@@ -76,7 +76,7 @@ No line in this document may be classified as accepted, approved or complete for
 
 | ID | Requirement | Status | Evidence | Open |
 |---|---|---|---|---|
-| F1 | Deployment is reproducible | PARTIAL | `tests/runtime/phase21-release-assurance.test.mjs`, `tests/runtime/production-config.test.mjs` | No CI pipeline or production topology review |
+| F1 | Deployment is reproducible | PARTIAL | `tests/runtime/phase21-release-assurance.test.mjs`, `tests/runtime/production-config.test.mjs` | CI (`.github/workflows/ci.yml`) runs the tests and the deployment smoke test on pushes and pull requests to main. It installs with `npm install`, not from the lockfile, runs no supply-chain checks and does not run the release gate. No production topology review. |
 | F2 | Monitoring is operational | PENDING_REAL_WORLD | `tests/runtime/operational-monitoring.test.mjs` | Built, but not operated anywhere |
 | F3 | Recovery is tested | PARTIAL | `tests/persistence/database-restore-assurance.test.mjs`, `tests/runtime/reliability-objectives.test.mjs` | See E5 |
 | F4 | Support processes exist | PARTIAL | `tests/security/security-incident-management.test.mjs` | Runbooks exist as documents; support ownership is unassigned |

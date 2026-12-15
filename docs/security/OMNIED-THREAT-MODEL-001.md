@@ -112,7 +112,7 @@ The threat model must be reassessed, and this document's status reset to draft, 
 | ID | Gap | Why it is open |
 |---|---|---|
 | G-01 | Penetration testing by an independent party | Needs an engagement and a deployed environment |
-| G-02 | Dependency and supply-chain scanning in a build pipeline | No CI pipeline in this repository |
+| G-02 | Dependency and supply-chain scanning in a build pipeline | CI (`.github/workflows/ci.yml`) runs the tests and a smoke test, but installs with `npm install` rather than from the lockfile and has no dependency or signature checks. Adding them needs registry access to verify, which this work environment does not have. |
 | G-03 | External anchoring of hash-chain heads | A design decision on the anchoring authority is needed |
 | G-04 | Secure delivery of export bundles | ADR-016 5.8 values (channel, expiry) are governance decisions |
 | G-05 | Extension code sandbox | ADR-014 is proposed, and no runtime is chosen |
@@ -124,3 +124,4 @@ The threat model must be reassessed, and this document's status reset to draft, 
 | Version | Change |
 |---|---|
 | 0.1.0 | First draft from the code and tests on branch `feat/threat-model` |
+| 0.1.1 | G-02 corrected: a CI workflow exists. The gap is the missing lockfile install and supply-chain checks. |

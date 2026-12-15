@@ -1161,8 +1161,23 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 46: Correct two claims about CI
+
+Branch: `feat/ci-claims-correction`, based on `feat/definition-of-done-status`
+
+Items 40 and 45 said the repository has no CI pipeline. That was wrong: `.github/workflows/ci.yml` runs `npm test` and the deployment smoke test on pushes and pull requests to main.
+
+Acceptance criteria:
+1. Definition-of-done F1 now describes the real CI, and the real gaps: it installs with `npm install` rather than from the lockfile, has no supply-chain checks, and does not run the release gate. F1 stays PARTIAL.
+2. Threat model G-02 is corrected the same way, and the change log records version 0.1.1.
+3. The CI file itself is unchanged. Switching to `npm ci` and adding `npm audit signatures` could not be checked here because the work environment has no registry access, and an unchecked pipeline change could break builds. This is listed for Samuel.
+4. The traceability and definition-of-done tests still pass. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
+- CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
 
 ## Open governance decisions (not decided here)
