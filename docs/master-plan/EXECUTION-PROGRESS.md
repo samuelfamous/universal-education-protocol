@@ -1332,6 +1332,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 57: Disposal reaches search indexes, caches and other secondary copies (Stage 5.5)
+
+Branch: `feat/secondary-store-disposal`, based on `feat/reporting-integrity`
+
+Disposal removed the owning domain's copy and called the record disposed. UEP-PRIVACY-001 section 13 (proposed) says search indexes, caches, analytics stores and similar copies follow the same retention rules, and Stage 5.5 asks for deletion to reach search.
+
+Acceptance criteria:
+1. The data governance service takes the deployment's secondary stores. After the owning domain confirms disposal, every secondary store is asked to remove the record and must return evidence.
+2. A record is DISPOSED only when every store has confirmed. Otherwise it is SECONDARY_REMOVAL_PENDING, the retention status lists the pending stores, and nothing is retried automatically.
+3. A person retries only the stores still pending. Stores that already confirmed are not called again. Automated actors cannot retry.
+4. Every outcome is in the record's append-only event history. With no secondary stores configured, behavior is unchanged.
+5. The data inventory is regenerated for the new table. The new tests fail on the previous code and pass on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

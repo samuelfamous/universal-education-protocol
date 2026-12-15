@@ -97,6 +97,19 @@ function initSchema(db) {
       recorded_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS dg_secondary_removals (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      record_ref TEXT NOT NULL,
+      store TEXT NOT NULL,
+      status TEXT NOT NULL,
+      evidence_ref TEXT,
+      last_error TEXT,
+      attempts INTEGER NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, record_ref, store)
+    );
+
     CREATE TRIGGER IF NOT EXISTS trg_dg_events_no_update BEFORE UPDATE ON dg_events
     BEGIN SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: data governance events are immutable.'); END;
     CREATE TRIGGER IF NOT EXISTS trg_dg_events_no_delete BEFORE DELETE ON dg_events
@@ -108,7 +121,12 @@ function initSchema(db) {
   `);
 }
 
-export function createDataGovernanceService({ dbPath = ":memory:", sharedServices = null, dispositionHandlers = {}, now = () => Date.now() } = {}) {
+// secondaryStores: { [storeName]: async ({ tenant_id, institution_id, record_ref, namespace })
+//   => ({ removed: true, evidence_ref }) } for copies outside the owning domain:
+// search indexes, caches, analytics stores (UEP-PRIVACY-001 section 13). A
+// record counts as disposed only when the owning domain and every secondary
+// store have confirmed removal.
+export function createDataGovernanceService({ dbPath = ":memory:", sharedServices = null, dispositionHandlers = {}, secondaryStores = {}, now = () => Date.now() } = {}) {
   const db = new DatabaseSync(dbPath);
   initSchema(db);
 
@@ -173,8 +191,38 @@ export function createDataGovernanceService({ dbPath = ":memory:", sharedService
   // record is refused rather than calling the destruction handler twice.
   const disposing = new Set();
 
+  function pendingSecondary(context, recordRef) {
+    return db.prepare("SELECT store FROM dg_secondary_removals WHERE tenant_id = ? AND institution_id = ? AND record_ref = ? AND status != 'REMOVED' ORDER BY store")
+      .all(...scope(context), recordRef).map((r) => r.store);
+  }
+
+  async function removeFromSecondaryStores(context, record, namespace, stores) {
+    const [tenantId, institutionId] = scope(context);
+    const results = {};
+    for (const store of stores) {
+      let res;
+      try {
+        res = await secondaryStores[store]({ tenant_id: tenantId, institution_id: institutionId, record_ref: record, namespace });
+      } catch (err) {
+        res = { removed: false, error: err instanceof Error ? err.message : "store_error" };
+      }
+      const ok = res?.removed === true && typeof res.evidence_ref === "string" && res.evidence_ref.trim() !== "";
+      db.prepare(`
+        INSERT INTO dg_secondary_removals (tenant_id, institution_id, record_ref, store, status, evidence_ref, last_error, attempts, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+        ON CONFLICT (tenant_id, institution_id, record_ref, store) DO UPDATE SET status = excluded.status, evidence_ref = excluded.evidence_ref,
+          last_error = excluded.last_error, attempts = dg_secondary_removals.attempts + 1, updated_at = excluded.updated_at
+      `).run(tenantId, institutionId, record, store, ok ? "REMOVED" : "PENDING", ok ? res.evidence_ref : null, ok ? null : (res?.error ?? "NO_EVIDENCE"), new Date(now()).toISOString());
+      results[store] = ok ? { removed: true, evidence_ref: res.evidence_ref } : { removed: false, error: res?.error ?? "NO_EVIDENCE" };
+    }
+    return results;
+  }
+
   function assess(context, record, atMs) {
-    if (record.disposed_at) return { state: "DISPOSED" };
+    if (record.disposed_at) {
+      const pending = pendingSecondary(context, record.record_ref);
+      return pending.length > 0 ? { state: "SECONDARY_REMOVAL_PENDING", pending_stores: pending } : { state: "DISPOSED" };
+    }
     const rule = approvedRule(context, record.record_class);
     if (!rule) return { state: "NO_APPROVED_RULE" };
     if (!record.trigger_at) return { state: "TRIGGER_NOT_REACHED", rule };
@@ -322,7 +370,7 @@ export function createDataGovernanceService({ dbPath = ":memory:", sharedService
         as_of: new Date(atMs).toISOString(),
         records: Object.freeze(records.map((r) => {
           const a = assess(context, r, atMs);
-          return Object.freeze({ record_ref: r.record_ref, record_class: r.record_class, state: a.state, due_at: a.due_at ?? null, hold_ids: Object.freeze(a.hold_ids ?? []) });
+          return Object.freeze({ record_ref: r.record_ref, record_class: r.record_class, state: a.state, due_at: a.due_at ?? null, hold_ids: Object.freeze(a.hold_ids ?? []), pending_stores: Object.freeze(a.pending_stores ?? []) });
         })),
         holds_needing_review: Object.freeze(holds.filter((h) => Date.parse(h.review_by) <= atMs).map((h) => h.hold_id)),
       });
@@ -369,7 +417,34 @@ export function createDataGovernanceService({ dbPath = ":memory:", sharedService
         WHERE tenant_id = ? AND institution_id = ? AND record_ref = ? AND disposed_at IS NULL
       `).run(at, a.rule.disposition_method, context.actor_ref, result.evidence_ref, tenantId, institutionId, ref);
       event(context, "DISPOSED", ref, { method: a.rule.disposition_method, rule_revision: a.rule.revision, evidence_ref: result.evidence_ref });
-      return Object.freeze({ record_ref: ref, disposed_at: at, method: a.rule.disposition_method, evidence_ref: result.evidence_ref });
+      // The owning domain's copy is gone; now every secondary copy. A store
+      // that does not confirm stays pending and is retried only by a person.
+      const secondary = await removeFromSecondaryStores(context, ref, a.rule.namespace, Object.keys(secondaryStores).sort());
+      const pending = Object.entries(secondary).filter(([, r]) => !r.removed).map(([name]) => name);
+      if (Object.keys(secondary).length > 0) event(context, pending.length > 0 ? "SECONDARY_REMOVAL_PENDING" : "SECONDARY_REMOVAL_COMPLETE", ref, { stores: secondary, automatic_retry: false });
+      return Object.freeze({
+        record_ref: ref, disposed_at: at, method: a.rule.disposition_method, evidence_ref: result.evidence_ref,
+        state: pending.length > 0 ? "SECONDARY_REMOVAL_PENDING" : "DISPOSED",
+        secondary_stores: Object.freeze(secondary), pending_stores: Object.freeze(pending),
+      });
+    },
+
+    // A person retries the secondary stores that have not confirmed removal.
+    async retrySecondaryRemoval({ context, recordRef }) {
+      const [tenantId, institutionId] = scope(context);
+      assertHuman(context, "data_governance.retry_secondary_removal");
+      const ref = requireText(recordRef, "recordRef");
+      const record = db.prepare("SELECT * FROM dg_records WHERE tenant_id = ? AND institution_id = ? AND record_ref = ?").get(tenantId, institutionId, ref);
+      if (!record) throw new Error(`RECORD_NOT_TRACKED: ${ref}`);
+      if (!record.disposed_at) throw new Error(`RECORD_NOT_DISPOSED: ${ref}`);
+      const pending = pendingSecondary(context, ref);
+      if (pending.length === 0) throw new Error(`SECONDARY_REMOVAL_NOT_PENDING: ${ref}`);
+      await authorize(context, "data_governance.dispose_record", `record:${ref}`);
+      const rule = approvedRule(context, record.record_class);
+      const results = await removeFromSecondaryStores(context, ref, rule?.namespace ?? null, pending);
+      const still = pendingSecondary(context, ref);
+      event(context, still.length > 0 ? "SECONDARY_REMOVAL_PENDING" : "SECONDARY_REMOVAL_COMPLETE", ref, { stores: results, retried: pending });
+      return Object.freeze({ record_ref: ref, state: still.length > 0 ? "SECONDARY_REMOVAL_PENDING" : "DISPOSED", pending_stores: Object.freeze(still) });
     },
 
     async listDataGovernanceEvents({ context, subject }) {
