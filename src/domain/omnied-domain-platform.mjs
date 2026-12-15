@@ -265,6 +265,12 @@ export function createWave5CrossDomainPlatformSuite({
     roles: Object.freeze(Array.isArray(context?.roles) ? context.roles.slice() : []),
   });
 
+  // Result approval is a second person's decision: the grader cannot approve.
+  const moderatorCtx = Object.freeze({
+    ...ctx,
+    actor_ref: context?.moderator_actor_ref ?? "moderator-w5",
+  });
+
   async function runLearnerProgressionFlow({ learnerRef = "learner-w5-1", termId = "term-2026-1" } = {}) {
     if (identity?.configureAcademicTerm) {
       await identity.configureAcademicTerm({
@@ -335,7 +341,7 @@ export function createWave5CrossDomainPlatformSuite({
     });
 
     await assessment.approveAssessmentResult({
-      context: ctx,
+      context: moderatorCtx,
       evaluationId: evaluation.evaluation_id ?? `eval-${learnerRef}`,
       moderationNotes: "Verified rubric alignment and evidence.",
     });

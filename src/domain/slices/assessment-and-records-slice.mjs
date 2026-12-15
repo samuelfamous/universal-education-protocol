@@ -692,7 +692,7 @@ export function createAssessmentAndRecordsSlice({
       });
 
       const row = db.prepare(`
-        SELECT evaluation_id, learner_ref, course_code, score, max_score, sync_status, approval_status, revision
+        SELECT evaluation_id, learner_ref, course_code, score, max_score, sync_status, approval_status, revision, graded_by
         FROM assessment_evaluations
         WHERE tenant_id = ? AND institution_id = ? AND evaluation_id = ?
       `).get(context.tenant_id, context.institution_id, evaluationId);
@@ -707,6 +707,12 @@ export function createAssessmentAndRecordsSlice({
       }
       if (row.approval_status === "APPROVED_OFFICIAL_RESULT") {
         throw new Error(`RESULT_ALREADY_APPROVED: ${evaluationId} is already an approved official result.`);
+      }
+      // Moderation needs a second person (decided by Samuel, 2026-12-15): whoever
+      // graded the current revision cannot approve it. Which roles may approve is
+      // the institution's authorization policy for assessment.approve_result.
+      if (row.graded_by === context.actor_ref) {
+        throw new Error(`RESULT_SELF_APPROVAL_FORBIDDEN: ${context.actor_ref} graded ${evaluationId} and cannot also approve it.`);
       }
       if (expectedRevision !== undefined && row.revision !== expectedRevision) {
         throw new Error(

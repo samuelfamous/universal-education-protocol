@@ -22,6 +22,38 @@ function assertNonEmptyString(val, field) {
 // The institution's own list of which membership roles may approve policy
 // changes (decided by Samuel, 2026-12-15). Role names are the institution's,
 // never hard-coded here.
+// Membership lifecycle (decided by Samuel, 2026-12-15).
+//   INVITED   - invited, not yet active
+//   ACTIVE    - current member
+//   SUSPENDED - temporarily inactive, reversible
+//   ENDED     - normal departure; history kept; may be re-admitted
+//   REVOKED   - removed for cause; terminal
+export const MEMBERSHIP_STATUS = Object.freeze({
+  INVITED: "INVITED",
+  ACTIVE: "ACTIVE",
+  SUSPENDED: "SUSPENDED",
+  ENDED: "ENDED",
+  REVOKED: "REVOKED",
+});
+
+const MEMBERSHIP_TRANSITIONS = Object.freeze({
+  INVITED: Object.freeze(["ACTIVE", "ENDED", "REVOKED"]),
+  ACTIVE: Object.freeze(["SUSPENDED", "ENDED", "REVOKED"]),
+  SUSPENDED: Object.freeze(["ACTIVE", "ENDED", "REVOKED"]),
+  ENDED: Object.freeze(["INVITED", "ACTIVE", "REVOKED"]),
+  REVOKED: Object.freeze([]),
+});
+
+function assertMembershipTransition(from, to) {
+  if (!Object.hasOwn(MEMBERSHIP_STATUS, to)) {
+    throw new Error(`INVALID_SLICE_INPUT: membership status must be one of ${Object.keys(MEMBERSHIP_STATUS).join(", ")}.`);
+  }
+  if (from === null || from === undefined || from === to) return;
+  if (!MEMBERSHIP_TRANSITIONS[from]?.includes(to)) {
+    throw new Error(`MEMBERSHIP_TRANSITION_FORBIDDEN: A ${from} membership cannot become ${to}.`);
+  }
+}
+
 export const POLICY_APPROVERS_POLICY_KEY = "governance.policy_approvers";
 
 function normalizeApproverRules(rules) {
@@ -305,6 +337,11 @@ export function createIdentityAndInstitutionsSlice({
   }) {
     assertNonEmptyString(target_actor_id, "target_actor_id");
     assertNonEmptyString(role, "role");
+    if (status !== MEMBERSHIP_STATUS.INVITED && status !== MEMBERSHIP_STATUS.ACTIVE) {
+      throw new Error(
+        "INVALID_SLICE_INPUT: registerMembership sets INVITED or ACTIVE; use suspendMembership, endMembership or revokeMembership for other changes."
+      );
+    }
 
     const commandPayload = { target_actor_id, role, status, occurred_at };
     const { authz, payloadBytes } = await authorizeAndGuardAccess({
@@ -319,6 +356,9 @@ export function createIdentityAndInstitutionsSlice({
       executionMode: mode,
       payload: commandPayload,
     });
+
+    const current = getMembershipStmt.get(tenant_id, institution_id, target_actor_id);
+    assertMembershipTransition(current?.status, status);
 
     if (mode === "OFFLINE") {
       if (!offlineBridge) {
@@ -430,6 +470,7 @@ export function createIdentityAndInstitutionsSlice({
     if (existing.status === "REVOKED") {
       throw new Error(`MEMBERSHIP_ALREADY_REVOKED: ${target_actor_id} is already revoked.`);
     }
+    assertMembershipTransition(existing.status, MEMBERSHIP_STATUS.REVOKED);
 
     writeMembershipChange({
       tenant_id,
@@ -466,6 +507,74 @@ export function createIdentityAndInstitutionsSlice({
       membership: Object.freeze({ ...getMembershipStmt.get(tenant_id, institution_id, target_actor_id) }),
     });
   }
+
+  // Suspend, reinstate or end a membership. Online only, authorized, reason
+  // required, and limited to the lifecycle transitions above.
+  async function changeMembershipStatus({ actor, tenant_id, institution_id, target_actor_id, reason, toStatus, action, mode, occurred_at }) {
+    assertNonEmptyString(target_actor_id, "target_actor_id");
+    assertNonEmptyString(reason, "reason");
+    if (mode !== "ONLINE") {
+      throw new Error(`OFFLINE_MEMBERSHIP_CHANGE_FORBIDDEN: ${action} requires an online, authoritative decision.`);
+    }
+    const { authz, payloadBytes } = await authorizeAndGuardAccess({
+      accessMode: "WRITE",
+      domainId: "identity_and_access",
+      namespace: "identity.memberships",
+      action,
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `membership:${target_actor_id}`,
+      payload: { target_actor_id, reason, occurred_at },
+    });
+    const existing = getMembershipStmt.get(tenant_id, institution_id, target_actor_id);
+    if (!existing) {
+      throw new Error(`MEMBERSHIP_NOT_FOUND: ${target_actor_id} has no membership in this institution.`);
+    }
+    if (existing.status === toStatus) {
+      throw new Error(`MEMBERSHIP_TRANSITION_FORBIDDEN: ${target_actor_id} is already ${toStatus}.`);
+    }
+    assertMembershipTransition(existing.status, toStatus);
+    writeMembershipChange({
+      tenant_id,
+      institution_id,
+      target_actor_id,
+      role: existing.role,
+      status: toStatus,
+      reason,
+      changedBy: authz.actor.actor_ref,
+      changedAt: occurred_at,
+      evidenceRef: authz.evidence_ref,
+      changeType: toStatus,
+    });
+    sharedServices.audit.recordAuditEntry({
+      domain_id: "identity_and_access",
+      service_name: "identity_slice",
+      action: `identity:${action}`,
+      tenant_id,
+      institution_id,
+      actor_ref: authz.actor.actor_ref,
+      resource_ref: `membership:${target_actor_id}`,
+      outcome: "COMMITTED",
+      evidence_ref: authz.evidence_ref,
+      metadata: { previous_status: existing.status, status: toStatus, payload_bytes: payloadBytes },
+    });
+    return Object.freeze({
+      api_version: IDENTITY_INSTITUTIONS_SLICE_API_VERSION,
+      domain_id: "identity_and_access",
+      namespace: "identity.memberships",
+      mode: "ONLINE",
+      authoritative_acceptance: true,
+      membership: Object.freeze({ ...getMembershipStmt.get(tenant_id, institution_id, target_actor_id) }),
+    });
+  }
+
+  const suspendMembership = ({ mode = "ONLINE", occurred_at = new Date().toISOString(), ...rest }) =>
+    changeMembershipStatus({ ...rest, mode, occurred_at, toStatus: MEMBERSHIP_STATUS.SUSPENDED, action: "suspend_membership" });
+  const reinstateMembership = ({ mode = "ONLINE", occurred_at = new Date().toISOString(), ...rest }) =>
+    changeMembershipStatus({ ...rest, mode, occurred_at, toStatus: MEMBERSHIP_STATUS.ACTIVE, action: "reinstate_membership" });
+  const endMembership = ({ mode = "ONLINE", occurred_at = new Date().toISOString(), ...rest }) =>
+    changeMembershipStatus({ ...rest, mode, occurred_at, toStatus: MEMBERSHIP_STATUS.ENDED, action: "end_membership" });
 
   async function listMembershipHistory({ actor, tenant_id, institution_id, target_actor_id }) {
     assertNonEmptyString(target_actor_id, "target_actor_id");
@@ -800,6 +909,9 @@ export function createIdentityAndInstitutionsSlice({
     listAcademicTerms,
     registerMembership,
     revokeMembership,
+    suspendMembership,
+    reinstateMembership,
+    endMembership,
     listMembershipHistory,
     getActorMembership,
     publishPolicyRevision,

@@ -360,10 +360,35 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 21: Result moderation and membership lifecycle (Stage 7.2, Stage 7.4)
+
+Branch: `feat/moderation-and-membership-lifecycle`, based on `feat/governance-decisions`
+
+Decided by Samuel (2026-12-15, relayed by the coordinator, his "yes" at 14:58Z):
+- A teacher may not approve results they graded. A second person approves. Institutions decide who that is, for example a head of department or a deputy, through their authorization policy for `assessment.approve_result`.
+- Memberships have five statuses:
+  - INVITED;
+  - ACTIVE;
+  - SUSPENDED (temporary, reversible);
+  - ENDED (normal departure, history kept);
+  - REVOKED (removed for cause).
+
+Acceptance criteria:
+1. `approveAssessmentResult` refuses when the approver graded the current revision (`RESULT_SELF_APPROVAL_FORBIDDEN`). The demo platform flow now approves as a separate moderator.
+2. `MEMBERSHIP_STATUS` defines the five statuses. Allowed transitions:
+   - INVITED to ACTIVE, ENDED or REVOKED;
+   - ACTIVE to SUSPENDED, ENDED or REVOKED;
+   - SUSPENDED to ACTIVE, ENDED or REVOKED;
+   - ENDED to INVITED, ACTIVE (re-admission) or REVOKED.
+   REVOKED is terminal. Anything else is refused (`MEMBERSHIP_TRANSITION_FORBIDDEN`), including on the offline capture path.
+3. `registerMembership` only sets INVITED or ACTIVE. `suspendMembership`, `reinstateMembership` and `endMembership` are authorized, online only, require a reason, are audited, and write history. `revokeMembership` follows the same transition rules.
+4. Only ACTIVE members can approve policy, so suspended, ended and revoked members cannot.
+5. Regression tests fail on the old code and pass on the new one. Existing tests pass, and the release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
-- Membership lifecycle (item 15): which statuses besides ACTIVE and REVOKED exist, and whether re-admitting a revoked member needs approval.
-- Result moderation (item 16): whether the grader of a result may also approve it.
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
 
 ## Open governance decisions (not decided here)
