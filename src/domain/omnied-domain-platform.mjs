@@ -40,7 +40,9 @@ export function createOmniEdDomainPlatform({
     registry,
     lifecycleManager,
     authorizeDataAccess,
-    nowFn
+    nowFn,
+    verifyObligations,
+    requireDecisionEvidence
   });
   const dispatcher = createDomainDispatcher({
     registry,

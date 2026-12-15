@@ -1558,6 +1558,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 72: Cross-domain reads enforce obligations and record decision evidence (Stage 2.5, 2.7)
+
+Branch: `feat/cross-domain-read-obligations`, based on `feat/dispatcher-obligations-evidence`
+
+A cross-domain read PERMIT from the data-access policy could carry obligations, such as fields to withhold. The data boundary dropped them, accepted a PERMIT with no decision evidence, and did not record the evidence in its grant.
+
+Acceptance criteria:
+1. A cross-domain read whose PERMIT carries obligations is granted only when a configured verifier confirms them. With no verifier, a failing verifier or a "no", it is refused with CROSS_DOMAIN_READ_DENIED.
+2. When decision evidence is required (the default in production), a cross-domain read PERMIT without it is refused.
+3. The access grant records the decision evidence reference.
+4. Same-domain access is unchanged. The domain platform passes the same two settings to the data boundary as to the dispatcher.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
