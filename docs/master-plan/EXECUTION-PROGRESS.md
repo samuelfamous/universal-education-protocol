@@ -274,12 +274,29 @@ Not decided here: whether the person who graded a result may also approve it (mo
 
 Status: closed. Release gate PASS.
 
+## Item 17: Authorized domain reads (Principles 2.3 and 2.6, Limits 3.1)
+
+Branch: `feat/authorized-domain-reads`, based on `feat/academic-record-integrity`
+
+Found while working on item 16: 26 read functions across the domain slices returned learner, family, safeguarding, finance or institutional data with no actor and no authorization check. The caller passed `tenantId` and `institutionId` as plain arguments.
+
+Acceptance criteria:
+1. A shared helper (`src/domain/slices/slice-read-authorization.mjs`) authorizes each read through the UEP authorization service and the data boundary, per domain namespace the read touches. It fails closed with no context, an unauthenticated caller, no authorization service, no data boundary, or anything other than an explicit permit.
+2. 17 reads now take `{ context, ... }`, are async and authorized, and take tenant and institution only from the context: `getLearnerAcademicHistory`, `buildRecordsExchangePackage`, `listLearnerSubmissions`, `buildAssessmentHandoffEnvelope`, `buildFamilyProgressDigest`, `listCurriculumUnits`, `listLessonPlans`, `listGuardianNotifications`, `listContentBundles`, `listOperationsTasks`, `listFamilyNotices`, `listParentalConsents`, `listCaregiverConferences`, `getLabSession`, `getLearnerFeeBalance`, `listThreadNotes`, `getCohortIndicators`. The wave slices use their existing authorization (they have no data boundary).
+3. Internal callers (domain platform flows, universal experience orchestrator) and committed tests were updated to pass a context.
+4. Regression tests fail on the old code (3 of 3) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Still open, waiting on Samuel: 9 reads stay unauthorized because test files with uncommitted local edits call them (`phase39-experience-integration`, `phase40-reconciliation-and-wave3`). They are `getTranscript`, `listLearnerProgress`, `listHandoverEvents`, `verifyCredential`, `getLearnerUnifiedSummary`, `getContentBundle`, `listInventoryAssets`, `getAiSessionSummary` and `getExternalConnector`. Each is marked in the code. Samuel chose to commit his local edits first (decision card, 2026-12-15 14:40Z); they get converted after that.
+
+Status: closed for the 17. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
 - Policy approvers (item 13): which roles may approve an institutional policy revision, and whether approvers must be verified institution members.
 - Membership lifecycle (item 15): which statuses besides ACTIVE and REVOKED exist, and whether re-admitting a revoked member needs approval.
 - Result moderation (item 16): whether the grader of a result may also approve it.
+- Item 17 follow-up: commit the local test edits so the remaining 9 reads can be converted (chosen 2026-12-15).
 - Merging `integration/master-plan` and the stacked feature branches into `main`. Not done: `main` has uncommitted local work.
 
 ## Open governance decisions (not decided here)

@@ -129,10 +129,10 @@ test("Phase 40 Wave 1: Persists content bundles, operations tasks, and family no
   assert.equal(loadedBundle.subject_code, "MTH-101");
   assert.equal(loadedBundle.authoritative_acceptance, true);
 
-  assert.equal(reopened.listOperationsTasks({ tenantId: "tenant-ng-lagos", institutionId: "school-ikeja-01", facilityRef: "block-a-lab" }).length, 1);
-  assert.equal(reopened.listFamilyNotices({ tenantId: "tenant-ng-lagos", institutionId: "school-ikeja-01", learnerRef: "learner:zainab-01" }).length, 1);
-  assert.equal(reopened.listParentalConsents({ tenantId: "tenant-ng-lagos", institutionId: "school-ikeja-01", learnerRef: "learner:zainab-01" })[0].consent_status, "GRANTED");
-  assert.equal(reopened.listCaregiverConferences({ tenantId: "tenant-ng-lagos", institutionId: "school-ikeja-01", learnerRef: "learner:zainab-01" }).length, 1);
+  assert.equal((await reopened.listOperationsTasks({ context: ctx, facilityRef: "block-a-lab" })).length, 1);
+  assert.equal((await reopened.listFamilyNotices({ context: ctx, learnerRef: "learner:zainab-01" })).length, 1);
+  assert.equal((await reopened.listParentalConsents({ context: ctx, learnerRef: "learner:zainab-01" }))[0].consent_status, "GRANTED");
+  assert.equal((await reopened.listCaregiverConferences({ context: ctx, learnerRef: "learner:zainab-01" })).length, 1);
 
   reopened.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });

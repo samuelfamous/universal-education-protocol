@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { authorizeSliceRead } from "./slice-read-authorization.mjs";
 import { createHash } from "node:crypto";
 
 export const SLICE_LOW_DATA_MAX_BYTES = 4096;
@@ -282,6 +283,74 @@ export function createAssessmentAndRecordsSlice({
         payload,
       });
     }
+  }
+
+  function readTranscriptRows({ tenantId, institutionId, learnerRef, includeSuperseded = false }) {
+    const sql = includeSuperseded
+      ? `SELECT entry_id, term_id, course_code, pathway_id, source_evaluation_id, grade, credits,
+               record_status, supersedes_entry_id, correction_reason, recorded_by, recorded_at
+         FROM learner_transcript_entries
+         WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+         ORDER BY term_id ASC, course_code ASC, recorded_at ASC`
+      : `SELECT entry_id, term_id, course_code, pathway_id, source_evaluation_id, grade, credits,
+               record_status, supersedes_entry_id, correction_reason, recorded_by, recorded_at
+         FROM learner_transcript_entries
+         WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ? AND record_status = 'ACTIVE'
+         ORDER BY term_id ASC, course_code ASC, recorded_at ASC`;
+    const rows = db.prepare(sql).all(tenantId, institutionId, learnerRef);
+    return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
+  }
+
+  function buildExchangePackage({ tenantId, institutionId, recipientInstitutionId, learnerRef, purpose }) {
+    if (institutionId === recipientInstitutionId) {
+      throw new Error("INVALID_EXCHANGE_TARGET: issuer and recipient institution must differ.");
+    }
+
+    const activeTranscript = readTranscriptRows({
+      tenantId,
+      institutionId,
+      learnerRef,
+      includeSuperseded: false,
+    });
+    const activeCredentials = db.prepare(`
+      SELECT credential_id, credential_type, pathway_id, digest_sha256, status, issued_at
+      FROM issued_credentials
+      WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ? AND status = 'ACTIVE'
+      ORDER BY issued_at ASC
+    `).all(tenantId, institutionId, learnerRef);
+
+    const canonicalPayload = {
+      tenantId,
+      issuerInstitutionId: institutionId,
+      recipientInstitutionId,
+      recordReference: `learner-record:${learnerRef}`,
+      recordType: "ACADEMIC_TRANSCRIPT_AND_CREDENTIALS_V1",
+      purpose,
+      transcriptEntries: activeTranscript.map((e) => ({
+        entry_id: e.entry_id,
+        term_id: e.term_id,
+        course_code: e.course_code,
+        pathway_id: e.pathway_id,
+        grade: e.grade,
+        credits: e.credits,
+      })),
+      credentials: activeCredentials.map((c) => ({
+        credential_id: c.credential_id,
+        credential_type: c.credential_type,
+        digest_sha256: c.digest_sha256,
+      })),
+    };
+
+    const packageDigestSha256 = createHash("sha256")
+      .update(JSON.stringify(canonicalPayload))
+      .digest("hex");
+
+    return Object.freeze({
+      ...canonicalPayload,
+      package_digest_sha256: packageDigestSha256,
+      automatic_credit_transfer_granted: false,
+      requires_recipient_reconciliation: true,
+    });
   }
 
   return Object.freeze({
@@ -945,6 +1014,8 @@ export function createAssessmentAndRecordsSlice({
       return Object.freeze({ credential_id: credentialId, status: "REVOKED", reason });
     },
 
+    // Legacy read with no authorization, kept because tests with uncommitted
+    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
     verifyCredential({ tenantId, institutionId, credentialId }) {
       const row = db.prepare(`
         SELECT credential_id, learner_ref, credential_type, pathway_id, evidence_entry_ids_json,
@@ -1042,23 +1113,29 @@ export function createAssessmentAndRecordsSlice({
     },
 
     // 39.4.4 — Coherent Academic History & Cross-Institution Records Exchange Package
+
+    // Legacy read with no authorization. Still called by the universal experience
+    // orchestrator and by tests with uncommitted local edits. Do not add callers;
+    // see EXECUTION-PROGRESS item 17.
     getTranscript({ tenantId, institutionId, learnerRef, includeSuperseded = false }) {
-      const sql = includeSuperseded
-        ? `SELECT entry_id, term_id, course_code, pathway_id, source_evaluation_id, grade, credits,
-                 record_status, supersedes_entry_id, correction_reason, recorded_by, recorded_at
-           FROM learner_transcript_entries
-           WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
-           ORDER BY term_id ASC, course_code ASC, recorded_at ASC`
-        : `SELECT entry_id, term_id, course_code, pathway_id, source_evaluation_id, grade, credits,
-                 record_status, supersedes_entry_id, correction_reason, recorded_by, recorded_at
-           FROM learner_transcript_entries
-           WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ? AND record_status = 'ACTIVE'
-           ORDER BY term_id ASC, course_code ASC, recorded_at ASC`;
-      const rows = db.prepare(sql).all(tenantId, institutionId, learnerRef);
-      return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
+      return readTranscriptRows({ tenantId, institutionId, learnerRef, includeSuperseded });
     },
 
-    getLearnerAcademicHistory({ tenantId, institutionId, learnerRef }) {
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getLearnerAcademicHistory({ context, learnerRef }) {
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeSliceRead({
+        sharedServices,
+        dataBoundary,
+        context,
+        action: "records.read_academic_history",
+        resourceRef: `learner-record:${learnerRef}`,
+        targets: [
+          { domainId: "assessment", namespace: "assessment.scores" },
+          { domainId: "learner_records", namespace: "records.transcripts" },
+          { domainId: "credentials_and_certification", namespace: "credentials.awards" },
+        ],
+      });
       const assessments = db.prepare(`
         SELECT evaluation_id, assessment_id, attempt_id, course_code, score, max_score,
                revision, approval_status, approved_by, graded_by, graded_at, sync_status
@@ -1067,7 +1144,7 @@ export function createAssessmentAndRecordsSlice({
         ORDER BY graded_at ASC
       `).all(tenantId, institutionId, learnerRef);
 
-      const transcript = this.getTranscript({
+      const transcript = readTranscriptRows({
         tenantId,
         institutionId,
         learnerRef,
@@ -1095,60 +1172,22 @@ export function createAssessmentAndRecordsSlice({
       });
     },
 
-    buildRecordsExchangePackage({ tenantId, institutionId, recipientInstitutionId, learnerRef, purpose = "academic_transfer" }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. The issuing institution is the caller's own institution.
+    async buildRecordsExchangePackage({ context, recipientInstitutionId, learnerRef, purpose = "academic_transfer" }) {
       assertNonEmptyString(recipientInstitutionId, "recipientInstitutionId");
       assertNonEmptyString(learnerRef, "learnerRef");
-      if (institutionId === recipientInstitutionId) {
-        throw new Error("INVALID_EXCHANGE_TARGET: issuer and recipient institution must differ.");
-      }
-
-      const activeTranscript = this.getTranscript({
-        tenantId,
-        institutionId,
-        learnerRef,
-        includeSuperseded: false,
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeSliceRead({
+        sharedServices,
+        dataBoundary,
+        context,
+        action: "records.build_exchange_package",
+        resourceRef: `learner-record:${learnerRef}`,
+        targets: [
+          { domainId: "learner_records", namespace: "records.transcripts" },
+          { domainId: "credentials_and_certification", namespace: "credentials.awards" },
+        ],
       });
-      const activeCredentials = db.prepare(`
-        SELECT credential_id, credential_type, pathway_id, digest_sha256, status, issued_at
-        FROM issued_credentials
-        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ? AND status = 'ACTIVE'
-        ORDER BY issued_at ASC
-      `).all(tenantId, institutionId, learnerRef);
-
-      const canonicalPayload = {
-        tenantId,
-        issuerInstitutionId: institutionId,
-        recipientInstitutionId,
-        recordReference: `learner-record:${learnerRef}`,
-        recordType: "ACADEMIC_TRANSCRIPT_AND_CREDENTIALS_V1",
-        purpose,
-        transcriptEntries: activeTranscript.map((e) => ({
-          entry_id: e.entry_id,
-          term_id: e.term_id,
-          course_code: e.course_code,
-          pathway_id: e.pathway_id,
-          grade: e.grade,
-          credits: e.credits,
-        })),
-        credentials: activeCredentials.map((c) => ({
-          credential_id: c.credential_id,
-          credential_type: c.credential_type,
-          digest_sha256: c.digest_sha256,
-        })),
-      };
-
-      const packageDigestSha256 = createHash("sha256")
-        .update(JSON.stringify(canonicalPayload))
-        .digest("hex");
-
-      return Object.freeze({
-        ...canonicalPayload,
-        package_digest_sha256: packageDigestSha256,
-        automatic_credit_transfer_granted: false,
-        requires_recipient_reconciliation: true,
-      });
+      return buildExchangePackage({ tenantId, institutionId, recipientInstitutionId, learnerRef, purpose });
     },
 
     close() {

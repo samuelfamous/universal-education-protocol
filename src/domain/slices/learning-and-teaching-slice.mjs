@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { ALLOWED_ATTENDANCE_STATUSES } from "../../offline/classroom-attendance-workflow.mjs";
+import { authorizeSliceRead } from "./slice-read-authorization.mjs";
 
 export const LEARNING_AND_TEACHING_SLICE_VERSION = "v2";
 export const MAX_LOW_DATA_PAYLOAD_BYTES = 4096;
@@ -318,6 +319,30 @@ export function createLearningAndTeachingSlice({
     }
 
     return null;
+  }
+
+  function readProgressRows({ tenantId, institutionId, learnerRef }) {
+    const rows = db.prepare(`
+      SELECT checkpoint_id, learner_ref, lesson_id, mastery_score, revision, sync_status, recorded_by, recorded_at
+      FROM learner_progress_checkpoints
+      WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+      ORDER BY recorded_at ASC
+    `).all(tenantId, institutionId, learnerRef);
+    return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
+  }
+
+  function readSubmissionRows({ tenantId, institutionId, learnerRef }) {
+    const rows = db.prepare(`
+      SELECT submission_id, assignment_id, learner_ref, submission_state, artifact_digest, summary_notes, version, sync_status, submitted_at
+      FROM learner_activity_submissions
+      WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+      ORDER BY submitted_at ASC
+    `).all(tenantId, institutionId, learnerRef);
+    return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
+  }
+
+  function authorizeRead(context, action, resourceRef, targets) {
+    return authorizeSliceRead({ sharedServices, dataBoundary, context, action, resourceRef, targets });
   }
 
   return Object.freeze({
@@ -1184,30 +1209,38 @@ export function createLearningAndTeachingSlice({
       });
     },
 
+    // Legacy read with no authorization. Still called by the universal experience
+    // orchestrator and by tests with uncommitted local edits. Do not add callers;
+    // see EXECUTION-PROGRESS item 17.
     listLearnerProgress({ tenantId, institutionId, learnerRef }) {
-      const rows = db.prepare(`
-        SELECT checkpoint_id, learner_ref, lesson_id, mastery_score, revision, sync_status, recorded_by, recorded_at
-        FROM learner_progress_checkpoints
-        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
-        ORDER BY recorded_at ASC
-      `).all(tenantId, institutionId, learnerRef);
-      return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
+      return readProgressRows({ tenantId, institutionId, learnerRef });
     },
 
-    listLearnerSubmissions({ tenantId, institutionId, learnerRef }) {
-      const rows = db.prepare(`
-        SELECT submission_id, assignment_id, learner_ref, submission_state, artifact_digest, summary_notes, version, sync_status, submitted_at
-        FROM learner_activity_submissions
-        WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
-        ORDER BY submitted_at ASC
-      `).all(tenantId, institutionId, learnerRef);
-      return Object.freeze(rows.map((r) => Object.freeze({ ...r })));
+    async listLearnerSubmissions({ context, learnerRef }) {
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeRead(
+        context,
+        "learning.list_submissions",
+        `learner:${learnerRef}`,
+        [{ domainId: "learning_progress", namespace: "learning.activity" }]
+      );
+      return readSubmissionRows({ tenantId, institutionId, learnerRef });
     },
 
     // 39.3.5 — Governed Cross-Domain Handoff Envelopes (Assessment, Family, Operations, Resources, Collaboration)
-    buildAssessmentHandoffEnvelope({ tenantId, institutionId, learnerRef }) {
-      const submissions = this.listLearnerSubmissions({ tenantId, institutionId, learnerRef });
-      const checkpoints = this.listLearnerProgress({ tenantId, institutionId, learnerRef });
+    async buildAssessmentHandoffEnvelope({ context, learnerRef }) {
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeRead(
+        context,
+        "learning.build_assessment_handoff",
+        `learner:${learnerRef}`,
+        [
+          { domainId: "learning_progress", namespace: "learning.activity" },
+          { domainId: "learning_progress", namespace: "learning.mastery" },
+        ]
+      );
+      const submissions = readSubmissionRows({ tenantId, institutionId, learnerRef });
+      const checkpoints = readProgressRows({ tenantId, institutionId, learnerRef });
 
       return Object.freeze({
         contract_type: "learning_to_assessment_evidence_v1",
@@ -1223,7 +1256,17 @@ export function createLearningAndTeachingSlice({
       });
     },
 
-    buildFamilyProgressDigest({ tenantId, institutionId, learnerRef }) {
+    async buildFamilyProgressDigest({ context, learnerRef }) {
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeRead(
+        context,
+        "learning.build_family_digest",
+        `learner:${learnerRef}`,
+        [
+          { domainId: "classroom_attendance", namespace: "attendance.sessions" },
+          { domainId: "learning_progress", namespace: "learning.activity" },
+        ]
+      );
       const attendanceCount = db.prepare(`
         SELECT COUNT(*) AS cnt FROM classroom_attendance_marks
         WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
@@ -1321,7 +1364,13 @@ export function createLearningAndTeachingSlice({
       });
     },
 
-    listCurriculumUnits({ tenantId, institutionId }) {
+    async listCurriculumUnits({ context }) {
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeRead(
+        context,
+        "teaching.list_curriculum_units",
+        "curriculum-units",
+        [{ domainId: "teaching_and_curriculum", namespace: "teaching.syllabi" }]
+      );
       const rows = db.prepare(`
         SELECT unit_id, subject_code, grade_band, title, outcomes_json, revision, sync_status, created_by, updated_at
         FROM curriculum_units
@@ -1338,7 +1387,13 @@ export function createLearningAndTeachingSlice({
       );
     },
 
-    listLessonPlans({ tenantId, institutionId }) {
+    async listLessonPlans({ context }) {
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeRead(
+        context,
+        "teaching.list_lesson_plans",
+        "lesson-plans",
+        [{ domainId: "teaching_and_curriculum", namespace: "teaching.lesson_plans" }]
+      );
       const rows = db.prepare(`
         SELECT lesson_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at
         FROM teaching_lesson_plans

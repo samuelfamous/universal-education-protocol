@@ -364,8 +364,7 @@ export function createWave5CrossDomainPlatformSuite({
     });
 
     const history = await assessment.getLearnerAcademicHistory({
-      tenantId: ctx.tenant_id,
-      institutionId: ctx.institution_id,
+      context: ctx,
       learnerRef,
     });
 
@@ -446,8 +445,7 @@ export function createWave5CrossDomainPlatformSuite({
     }
 
     const handoff = await learning.buildAssessmentHandoffEnvelope({
-      tenantId: ctx.tenant_id,
-      institutionId: ctx.institution_id,
+      context: ctx,
       learnerRef,
       courseCode: "SCI-204",
     });
@@ -583,8 +581,7 @@ export function createWave5CrossDomainPlatformSuite({
     });
 
     const balance = await wave2.getLearnerFeeBalance({
-      tenantId: ctx.tenant_id,
-      institutionId: ctx.institution_id,
+      context: ctx,
       learnerRef,
     });
 
@@ -597,8 +594,7 @@ export function createWave5CrossDomainPlatformSuite({
     });
 
     const indicators = await wave2.getCohortIndicators({
-      tenantId: ctx.tenant_id,
-      institutionId: ctx.institution_id,
+      context: ctx,
       cohortId: "cohort-stem-2026",
     });
 

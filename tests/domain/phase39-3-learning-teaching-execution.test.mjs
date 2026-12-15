@@ -249,9 +249,8 @@ test("Phase 39.3.3–39.3.6: Learner drafts, submissions, formative feedback, of
   );
 
   // Cross-domain governed handoff envelopes
-  const assessmentEnvelope = slice.buildAssessmentHandoffEnvelope({
-    tenantId: educatorCtx.tenant_id,
-    institutionId: educatorCtx.institution_id,
+  const assessmentEnvelope = await slice.buildAssessmentHandoffEnvelope({
+    context: educatorCtx,
     learnerRef: "learner:ada-01",
   });
   assert.equal(assessmentEnvelope.authoritative_grade_granted, false);
@@ -259,9 +258,8 @@ test("Phase 39.3.3–39.3.6: Learner drafts, submissions, formative feedback, of
   assert.equal(assessmentEnvelope.activity_submissions.length, 1);
   assert.equal(assessmentEnvelope.mastery_checkpoints.length, 1);
 
-  const familyDigest = slice.buildFamilyProgressDigest({
-    tenantId: educatorCtx.tenant_id,
-    institutionId: educatorCtx.institution_id,
+  const familyDigest = await slice.buildFamilyProgressDigest({
+    context: educatorCtx,
     learnerRef: "learner:ada-01",
   });
   assert.equal(familyDigest.target_domain, "family_communication");
@@ -314,9 +312,8 @@ test("Phase 39.3.5 & 39.3.6: Learning pathways, scoped catalog reads, and UEP au
   assert.equal(pathway.institutional_curriculum_approval, false);
   assert.equal(pathway.authoritative_acceptance, true);
 
-  const units = slice.listCurriculumUnits({
-    tenantId: educatorCtx.tenant_id,
-    institutionId: educatorCtx.institution_id,
+  const units = await slice.listCurriculumUnits({
+    context: educatorCtx,
   });
   assert.equal(units.length, 1);
   assert.equal(units[0].outcomes[0], "Interpret slope and intercept");

@@ -250,6 +250,8 @@ export function createWave1SchoolOperationsSlice({
       });
     },
 
+    // Legacy read with no authorization, kept because tests with uncommitted
+    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
     getContentBundle({ tenantId, institutionId, bundleId }) {
       assertNonEmptyString(tenantId, "tenantId");
       assertNonEmptyString(institutionId, "institutionId");
@@ -273,9 +275,12 @@ export function createWave1SchoolOperationsSlice({
       });
     },
 
-    listContentBundles({ tenantId, institutionId, subjectCode = null }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listContentBundles({ context, subjectCode = null }) {
+      assertScope(context);
+      await authorize({ domainId: "resources_and_content", action: "resources.list_content_bundles", resourceRef: `institution:${context.institution_id}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       const rows = subjectCode
         ? db.prepare(`SELECT * FROM content_bundles WHERE tenant_id = ? AND institution_id = ? AND subject_code = ? ORDER BY recorded_at ASC, bundle_id ASC`).all(tenantId, institutionId, subjectCode)
         : db.prepare(`SELECT * FROM content_bundles WHERE tenant_id = ? AND institution_id = ? ORDER BY recorded_at ASC, bundle_id ASC`).all(tenantId, institutionId);
@@ -344,9 +349,13 @@ export function createWave1SchoolOperationsSlice({
       });
     },
 
-    listOperationsTasks({ tenantId, institutionId, facilityRef }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listOperationsTasks({ context, facilityRef }) {
+      assertScope(context);
+      assertNonEmptyString(facilityRef, "facilityRef");
+      await authorize({ domainId: "institutional_operations", action: "operations.list_operations_tasks", resourceRef: `facility:${facilityRef}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(facilityRef, "facilityRef");
       const rows = db.prepare(`
         SELECT * FROM operations_tasks
@@ -415,6 +424,8 @@ export function createWave1SchoolOperationsSlice({
       });
     },
 
+    // Legacy read with no authorization, kept because tests with uncommitted
+    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
     listInventoryAssets({ tenantId, institutionId, facilityRef }) {
       assertNonEmptyString(tenantId, "tenantId");
       assertNonEmptyString(institutionId, "institutionId");
@@ -494,9 +505,13 @@ export function createWave1SchoolOperationsSlice({
       });
     },
 
-    listFamilyNotices({ tenantId, institutionId, learnerRef }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listFamilyNotices({ context, learnerRef }) {
+      assertScope(context);
+      assertNonEmptyString(learnerRef, "learnerRef");
+      await authorize({ domainId: "family_communication", action: "family.list_family_notices", resourceRef: `learner:${learnerRef}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(learnerRef, "learnerRef");
       const rows = db.prepare(`
         SELECT * FROM family_notices
@@ -587,9 +602,13 @@ export function createWave1SchoolOperationsSlice({
       });
     },
 
-    listParentalConsents({ tenantId, institutionId, learnerRef }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listParentalConsents({ context, learnerRef }) {
+      assertScope(context);
+      assertNonEmptyString(learnerRef, "learnerRef");
+      await authorize({ domainId: "family_communication", action: "family.list_parental_consents", resourceRef: `learner:${learnerRef}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(learnerRef, "learnerRef");
       const rows = db.prepare(`
         SELECT * FROM parental_consents
@@ -664,9 +683,13 @@ export function createWave1SchoolOperationsSlice({
       });
     },
 
-    listCaregiverConferences({ tenantId, institutionId, learnerRef }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listCaregiverConferences({ context, learnerRef }) {
+      assertScope(context);
+      assertNonEmptyString(learnerRef, "learnerRef");
+      await authorize({ domainId: "family_communication", action: "family.list_caregiver_conferences", resourceRef: `learner:${learnerRef}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(learnerRef, "learnerRef");
       const rows = db.prepare(`
         SELECT * FROM caregiver_conferences

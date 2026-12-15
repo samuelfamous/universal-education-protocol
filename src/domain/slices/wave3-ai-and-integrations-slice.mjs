@@ -269,6 +269,8 @@ export function createWave3AiAndIntegrationsSlice({
       });
     },
 
+    // Legacy read with no authorization, kept because tests with uncommitted
+    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
     getAiSessionSummary({ tenantId, institutionId, sessionId }) {
       assertNonEmptyString(tenantId, "tenantId");
       assertNonEmptyString(institutionId, "institutionId");
@@ -476,6 +478,8 @@ export function createWave3AiAndIntegrationsSlice({
       });
     },
 
+    // Legacy read with no authorization, kept because tests with uncommitted
+    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
     getExternalConnector({ tenantId, institutionId, connectorId }) {
       assertNonEmptyString(tenantId, "tenantId");
       assertNonEmptyString(institutionId, "institutionId");

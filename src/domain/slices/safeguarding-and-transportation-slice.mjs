@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes } from "node:crypto";
+import { authorizeSliceRead } from "./slice-read-authorization.mjs";
 
 export const SLICE_LOW_DATA_MAX_BYTES = 4096;
 
@@ -1041,6 +1042,9 @@ export function createSafeguardingAndTransportationSlice({
       });
     },
 
+    // Legacy read with no authorization. Still called by the universal experience
+    // orchestrator's getLearnerUnifiedSummary, which tests with uncommitted local
+    // edits call synchronously. Do not add callers; see EXECUTION-PROGRESS item 17.
     listHandoverEvents({ tenantId, institutionId, learnerRef }) {
       const rows = db.prepare(`
         SELECT handover_id, learner_ref, guardian_ref, checkpoint_type, disposition, pass_id, staff_acknowledged, recorded_by, recorded_at
@@ -1054,7 +1058,18 @@ export function createSafeguardingAndTransportationSlice({
       })));
     },
 
-    listGuardianNotifications({ tenantId, institutionId, learnerRef }) {
+    async listGuardianNotifications({ context, learnerRef }) {
+      if (typeof learnerRef !== "string" || learnerRef.trim().length === 0) {
+        throw new Error("INVALID_SLICE_INPUT: learnerRef is required.");
+      }
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeSliceRead({
+        sharedServices,
+        dataBoundary,
+        context,
+        action: "safeguarding.list_guardian_notifications",
+        resourceRef: `learner:${learnerRef}`,
+        targets: [{ domainId: "child_safeguarding", namespace: "safeguarding.custody" }],
+      });
       const rows = db.prepare(`
         SELECT notification_id, learner_ref, guardian_ref, channel_intent, event_ref, summary, created_at
         FROM safeguarding_guardian_notifications

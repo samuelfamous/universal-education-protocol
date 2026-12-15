@@ -210,9 +210,13 @@ export function createWave2AcademicFinanceCollabSlice({
       });
     },
 
-    getLabSession({ tenantId, institutionId, labSessionId }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getLabSession({ context, labSessionId }) {
+      assertScope(context);
+      assertNonEmptyString(labSessionId, "labSessionId");
+      await authorize({ domainId: "laboratories_and_practical_learning", action: "labs.get_lab_session", resourceRef: `lab_session:${labSessionId}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(labSessionId, "labSessionId");
       const rows = db.prepare(`
         SELECT * FROM lab_observations
@@ -322,9 +326,13 @@ export function createWave2AcademicFinanceCollabSlice({
       });
     },
 
-    getLearnerFeeBalance({ tenantId, institutionId, learnerRef }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getLearnerFeeBalance({ context, learnerRef }) {
+      assertScope(context);
+      assertNonEmptyString(learnerRef, "learnerRef");
+      await authorize({ domainId: "finance_and_bursary", action: "finance.get_learner_fee_balance", resourceRef: `learner:${learnerRef}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(learnerRef, "learnerRef");
 
       const sched = db.prepare(`
@@ -411,9 +419,13 @@ export function createWave2AcademicFinanceCollabSlice({
       });
     },
 
-    listThreadNotes({ tenantId, institutionId, threadId }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listThreadNotes({ context, threadId }) {
+      assertScope(context);
+      assertNonEmptyString(threadId, "threadId");
+      await authorize({ domainId: "collaboration", action: "collaboration.list_thread_notes", resourceRef: `thread:${threadId}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(threadId, "threadId");
       const rows = db.prepare(`
         SELECT * FROM collaboration_notes
@@ -498,9 +510,13 @@ export function createWave2AcademicFinanceCollabSlice({
       });
     },
 
-    getCohortIndicators({ tenantId, institutionId, cohortId }) {
-      assertNonEmptyString(tenantId, "tenantId");
-      assertNonEmptyString(institutionId, "institutionId");
+    // Authorized read. Tenant and institution come from the caller's context.
+    async getCohortIndicators({ context, cohortId }) {
+      assertScope(context);
+      assertNonEmptyString(cohortId, "cohortId");
+      await authorize({ domainId: "analytics_and_reporting", action: "analytics.get_cohort_indicators", resourceRef: `cohort:${cohortId}`, context, mode: "ONLINE" });
+      const tenantId = context.tenant_id;
+      const institutionId = context.institution_id;
       assertNonEmptyString(cohortId, "cohortId");
 
       const labRows = db.prepare(`

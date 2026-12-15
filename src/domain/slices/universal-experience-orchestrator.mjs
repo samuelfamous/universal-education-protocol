@@ -537,9 +537,8 @@ export function createUniversalExperienceOrchestrator({
 
       const guardianNotices =
         typeof safeguardingAndTransportation.listGuardianNotifications === "function"
-          ? safeguardingAndTransportation.listGuardianNotifications({
-              tenantId: context.tenant_id,
-              institutionId: context.institution_id,
+          ? await safeguardingAndTransportation.listGuardianNotifications({
+              context,
               learnerRef,
             })
           : [];
@@ -648,9 +647,8 @@ export function createUniversalExperienceOrchestrator({
             institutionId: context.institution_id,
             learnerRef,
           });
-          const notices = safeguardingAndTransportation.listGuardianNotifications({
-            tenantId: context.tenant_id,
-            institutionId: context.institution_id,
+          const notices = await safeguardingAndTransportation.listGuardianNotifications({
+            context,
             learnerRef,
           });
           linked =
@@ -695,6 +693,8 @@ export function createUniversalExperienceOrchestrator({
       });
     },
 
+    // Legacy read with no authorization, kept because tests with uncommitted
+    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
     getLearnerUnifiedSummary({ tenantId, institutionId, learnerRef, credentialId = null }) {
       const progress = learningAndTeaching.listLearnerProgress({
         tenantId,

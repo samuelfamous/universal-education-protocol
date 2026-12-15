@@ -231,9 +231,8 @@ test("Phase 39.5.1–39.5.5: Approved collectors, single-use pickup passes (neve
   assert.equal(boarded.release_authorized, true);
 
   // Notifications emitted for active guardians
-  const notifications = slice1.listGuardianNotifications({
-    tenantId: leadCtx.tenant_id,
-    institutionId: leadCtx.institution_id,
+  const notifications = await slice1.listGuardianNotifications({
+    context: leadCtx,
     learnerRef: "learner:ada-01",
   });
   assert.ok(notifications.length >= 3);
