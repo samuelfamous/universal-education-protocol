@@ -8,6 +8,16 @@ function assertNonEmptyString(val, fieldName) {
   }
 }
 
+// Record times are the server's. A caller-supplied time could backdate a
+// record, so it is refused rather than ignored.
+function refuseCallerTimes(record, fields, label) {
+  for (const field of fields) {
+    if (record?.[field] !== undefined && record?.[field] !== null) {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server and cannot be supplied.`);
+    }
+  }
+}
+
 function assertScope(context) {
   assertNonEmptyString(context?.tenant_id, "context.tenant_id");
   assertNonEmptyString(context?.institution_id, "context.institution_id");
@@ -246,6 +256,7 @@ export function createWave3AiAndIntegrationsSlice({
   return Object.freeze({
     async recordAiInteraction({ context, interaction, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(interaction, ["recorded_at", "logged_at"], "interaction");
       assertNonEmptyString(interaction?.session_id, "interaction.session_id");
       assertNonEmptyString(interaction?.prompt_digest, "interaction.prompt_digest");
 
@@ -416,6 +427,7 @@ export function createWave3AiAndIntegrationsSlice({
 
     async registerExternalConnector({ context, connector, mode = "ONLINE" }) {
       assertScope(context);
+      refuseCallerTimes(connector, ["registered_at", "updated_at"], "connector");
       assertNonEmptyString(connector?.connector_id, "connector.connector_id");
       assertNonEmptyString(connector?.vendor_ref, "connector.vendor_ref");
       assertNonEmptyString(connector?.scope_digest, "connector.scope_digest");
@@ -524,6 +536,7 @@ export function createWave3AiAndIntegrationsSlice({
     // failed or reconciled-undelivered exchange with the same content.
     async recordConnectorExchange({ context, exchange }) {
       assertScope(context);
+      refuseCallerTimes(exchange, ["recorded_at"], "exchange");
       assertNonEmptyString(exchange?.connector_id, "exchange.connector_id");
       assertNonEmptyString(exchange?.exchange_id, "exchange.exchange_id");
       assertNonEmptyString(exchange?.payload_digest, "exchange.payload_digest");

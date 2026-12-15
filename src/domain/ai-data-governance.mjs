@@ -35,6 +35,16 @@ export const AI_OUTPUT_KINDS = Object.freeze(["RECOMMENDATION", "SUMMARY", "DRAF
 export const AI_OUTPUT_DISPOSITIONS = Object.freeze(["ADOPTED", "MODIFIED", "REJECTED"]);
 const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
 
+// Record times are the server's. A caller-supplied time could backdate a
+// record, so it is refused rather than ignored.
+function refuseCallerTimes(record, fields, label) {
+  for (const field of fields) {
+    if (record?.[field] !== undefined && record?.[field] !== null) {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server and cannot be supplied.`);
+    }
+  }
+}
+
 function requireText(value, field) {
   if (typeof value !== "string" || value.trim().length === 0) throw new Error(`INVALID_FIELD: ${field} must be a non-empty string.`);
   return value.trim();
@@ -187,6 +197,7 @@ export function createAiDataGovernance({ dbPath = ":memory:", sharedServices = n
   return Object.freeze({
     async registerAiSystem({ context, system }) {
       const [tenantId, institutionId] = scope(context);
+      refuseCallerTimes(system, ["registered_at"], "system");
       requireHuman(context, "ai.register_system");
       const ref = requireText(system?.system_ref, "system.system_ref");
       const provider = requireText(system.provider_ref, "system.provider_ref");
@@ -201,6 +212,7 @@ export function createAiDataGovernance({ dbPath = ":memory:", sharedServices = n
     // A new model, version or configuration. Unusable until evaluated.
     async proposeAiSystemVersion({ context, systemRef, version }) {
       const [tenantId, institutionId] = scope(context);
+      refuseCallerTimes(version, ["proposed_at", "evaluated_at"], "version");
       requireHuman(context, "ai.propose_system_version");
       const ref = requireText(systemRef, "systemRef");
       const row = {
@@ -303,6 +315,7 @@ export function createAiDataGovernance({ dbPath = ":memory:", sharedServices = n
     // fields allowed and the AI systems that may use it.
     async proposeAiPurpose({ context, purpose }) {
       const [tenantId, institutionId] = scope(context);
+      refuseCallerTimes(purpose, ["proposed_at", "decided_at"], "purpose");
       requireHuman(context, "ai.propose_purpose");
       const id = requireText(purpose?.purpose_id, "purpose.purpose_id");
       const fields = requireTextList(purpose.allowed_fields, "purpose.allowed_fields");

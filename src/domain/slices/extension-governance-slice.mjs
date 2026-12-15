@@ -47,6 +47,16 @@ const SHA256_DIGEST = /^sha256:[0-9a-f]{64}$/;
 const SEMVER = /^\d+\.\d+\.\d+$/;
 const DOMAIN = "integration_and_marketplace";
 
+// Record times are the server's. A caller-supplied time could backdate a
+// record, so it is refused rather than ignored.
+function refuseCallerTimes(record, fields, label) {
+  for (const field of fields) {
+    if (record?.[field] !== undefined && record?.[field] !== null) {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server and cannot be supplied.`);
+    }
+  }
+}
+
 function requireText(value, field) {
   if (typeof value !== "string" || value.trim().length === 0) {
     throw new Error(`INVALID_FIELD: ${field} must be a non-empty string.`);
@@ -293,6 +303,7 @@ export function createExtensionGovernanceSlice({ dbPath = ":memory:", sharedServ
     // artifact digest, specific permissions and declared network destinations.
     async submitExtensionVersion({ context, extension }) {
       assertScope(context, false);
+      refuseCallerTimes(extension, ["submitted_at", "reviewed_at"], "extension");
       const extensionId = requireText(extension?.extension_id, "extension.extension_id");
       const version = requireText(extension?.version, "extension.version");
       if (!SEMVER.test(version)) throw new Error("INVALID_FIELD: extension.version must be MAJOR.MINOR.PATCH.");

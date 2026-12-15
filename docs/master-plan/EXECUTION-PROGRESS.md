@@ -1683,6 +1683,20 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 80: AI governance, integration and extension records refuse a caller's time (Part IV, OM-D07, OM-D13)
+
+Branch: `feat/ai-integration-record-times`, based on `feat/wave-record-times`
+
+After item 79, OM-D07 (AI) and OM-D13 (integration and extensions) were the only active domains with no caller-time refusal in item 75's report. Their record times were server-set, but a time the caller sent was silently ignored. OM-D09 stays deferred.
+
+Acceptance criteria:
+1. A caller-supplied record time is refused with CALLER_TIMESTAMP_REFUSED, naming the field. This covers AI system registration, AI system versions, AI purposes, AI interactions, external connectors, connector exchanges and extension submissions.
+2. Nothing is written when a time is refused, and the same record without a caller time is accepted.
+3. Methods that take only identifiers and a reason have no record for a caller to put a time in, and are unchanged.
+4. The domain conformance report is regenerated. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
