@@ -599,6 +599,55 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 28: Extension governance (Stage 7.10, OM-D13)
+
+Branch: `feat/extension-governance`, based on `feat/content-licensing`
+
+This follows the verification scenarios of UEP-ADR-014. That ADR is still **proposed and not approved**, so this is a reference implementation. It does not claim ADR-014 conformance.
+
+The module, `src/domain/slices/extension-governance-slice.mjs`, governs what an extension may do. It does not run extension code. Sandbox isolation and resource limits (ADR-014 5.4 and 5.7) belong to the runtime that executes extensions, and no limit values are set, because none have been approved.
+
+Acceptance criteria:
+1. Registration (5.1):
+   - Every version records its identity, its accountable publisher, a MAJOR.MINOR.PATCH version, its purpose, and a real SHA-256 artifact digest.
+   - Versions are immutable, and an extension belongs to one publisher.
+2. Permission declaration (5.2, scenario 1):
+   - Each permission names one action, one resource category and a purpose.
+   - Wildcards and "all" or "any" are refused (`EXTENSION_PERMISSION_TOO_BROAD`).
+   - Network destinations must be exact host names.
+3. Human accountability (5.9, scenario 5):
+   - Extensions can never declare protected human decisions (`EXTENSION_PROTECTED_DECISION_FORBIDDEN`). These include result approval, transcript and attendance corrections, issuing or revoking credentials, policy publication, membership changes, fee schedules, and every safeguarding action except raising an alert or reporting a concern.
+   - The list is built from the actions that exist today and is exported as `PROTECTED_HUMAN_DECISION_ACTIONS` so governance can review it.
+4. Review (5.10, 5.12):
+   - A version must be approved before it can be installed.
+   - Approval comes from a human who is neither the submitter nor the publisher (`EXTENSION_INDEPENDENT_REVIEW_REQUIRED`).
+5. No ambient authority (5.3, scenario 2):
+   - An installation gets its own principal, `extension:<id>#<installation>`.
+   - It holds only the permissions the installing administrator granted. Those must be declared by the extension (`EXTENSION_PERMISSION_NOT_DECLARED`).
+   - It never inherits the administrator's roles.
+6. Policy enforcement (5.5, 5.6, scenario 3):
+   - `authorizeExtensionAction` refuses anything not granted. It then calls the same platform authorization a native call uses, as the extension's principal, with the extension version and the delegated actor.
+   - A grant is not a substitute for authorization.
+   - Every denial is audited with the extension, the version and the reason.
+7. Network (5.8): outbound access is allowed only to hosts that were declared, approved and granted.
+8. Revocation (5.11, scenario 4): a revoked installation is denied every action and network call, and it cannot be upgraded.
+9. Updates (5.12):
+   - An upgrade needs an approved target version.
+   - Grants carry over only where the new version still declares them. New permissions are never granted automatically.
+10. The audit trail is append-only, a submitted version's content cannot change, and every governance action is authorized and fails closed.
+11. Regression tests (`tests/domain/extension-governance.test.mjs`, 8 tests):
+    - The file fails to load on the old code. All 8 tests pass on the new code.
+    - Existing tests pass, and the release gate passes.
+
+Not built here:
+- The extension runtime and sandbox.
+- Resource limit values.
+- A marketplace listing.
+- Developer identity verification.
+- Containment of running instances beyond denying their calls.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
