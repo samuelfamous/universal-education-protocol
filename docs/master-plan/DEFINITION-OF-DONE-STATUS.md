@@ -65,7 +65,7 @@ No line in this document may be classified as accepted, approved or complete for
 
 | ID | Requirement | Status | Evidence | Open |
 |---|---|---|---|---|
-| E1 | Offline workflows are supported where required | PARTIAL | `tests/offline/classroom-attendance-workflow.test.mjs`, `tests/offline/child-safeguarding-workflow.test.mjs` | Not every domain has offline workflows; real-device validation is partial |
+| E1 | Offline workflows are supported where required | PARTIAL | `tests/offline/classroom-attendance-workflow.test.mjs`, `tests/offline/child-safeguarding-workflow.test.mjs`, `tests/offline/offline-capability-classification.test.mjs` | Not every domain has offline workflows; real-device validation is partial. The classification registry exists, but no workflow has an approved classification yet, so every workflow is treated as online-required |
 | E2 | Low-data operation is verified | PENDING_REAL_WORLD | `tests/offline/sync-efficiency-observability.test.mjs` | Needs field measurement on real networks |
 | E3 | Synchronization preserves integrity | ENGINEERING_VALIDATED | `tests/offline/synchronization-conflict-assurance.test.mjs`, `tests/offline/synchronization-service.test.mjs` | |
 | E4 | Conflicts are handled explicitly | ENGINEERING_VALIDATED | `tests/offline/synchronization-conflict-assurance.test.mjs`, `tests/domain/operations-integrity.test.mjs` | |

@@ -1206,6 +1206,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 49: Offline capability classification for every catalogue workflow (Stage 3.1)
+
+Branch: `feat/offline-classification`, based on `feat/evidence-checkpoints`
+
+UEP-OFFLINE-001 (proposed) says every workflow needs an explicit offline classification approved by its responsible domain. Nothing tracked that, and nothing stopped an unclassified workflow from being run offline by a caller.
+
+Acceptance criteria:
+1. Every command in the domain catalogue is a workflow that needs a classification: OFFLINE_SAFE, OFFLINE_CONDITIONAL, ONLINE_REQUIRED or EMERGENCY_GOVERNED. No classification is pre-filled.
+2. A proposal carries the section 3.5 evidence: responsible domain, record-owning institution, permitted and prohibited local actions, cacheable data, failure, expiry and revocation, recovery, reconciliation authority, safeguarding and retention reference. Conditional workflows also need a grant requirement and a freshness policy reference, and emergency workflows need an emergency procedure reference. No numeric limits are set here.
+3. A person proposes, and a different person approves. Automated actors can do neither. A new approval supersedes the old one, and records are never deleted.
+4. Offline, an unclassified workflow is treated as ONLINE_REQUIRED. OFFLINE_SAFE runs with acceptance still pending. OFFLINE_CONDITIONAL runs only under a verified, covering, unexpired and unrevoked grant for the approved requirement. EMERGENCY_GOVERNED runs only under its procedure with a justification and an authority, and always needs a retrospective review.
+5. The coverage view lists every workflow, and production enablement stays blocked while any workflow is not approved. Definition-of-done E1 says so and stays PARTIAL.
+6. The new tests fail on the previous code (the module did not exist) and pass on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
@@ -1221,3 +1237,4 @@ Status: closed. Release gate PASS.
 - Security incident severity classes, categories, notification authorities and pre-approved emergency containment authority (OMNIED-ARCH-SECOPS-001).
 - Export delivery channel and expiry (UEP-ADR-016 5.8) and a break-glass policy (longest allowed duration) for each institution.
 - Who holds evidence checkpoints outside the data store (the anchoring authority), and how often checkpoints are taken (threat model G-03).
+- An offline classification for each catalogue workflow, proposed and approved by its responsible domain (UEP-OFFLINE-001 section 3). Until then every workflow is treated as online-required.
