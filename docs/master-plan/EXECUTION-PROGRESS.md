@@ -1636,6 +1636,23 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 77: Fee schedule changes name their revision and cannot silently replace a newer one (Stage 8.4, Part IV)
+
+Branch: `feat/fee-schedule-revisions`, based on `feat/wave2-replay-integrity`
+
+A learner's fee schedule was written with INSERT OR REPLACE. A bursar working from an old view could replace a newer schedule (for example, undo a bursary award) without knowing it, and the history would record the wrong "previous" figures. Item 75's report showed OM-D11 had no compare-and-set write.
+
+Acceptance criteria:
+1. Fee schedules carry a revision. A new schedule starts at revision 1. Older databases are migrated, and schedules stored before count as revision 1.
+2. Changing an existing schedule requires `expected_revision`. A missing or stale revision is refused with FEE_SCHEDULE_REVISION_CONFLICT and the newer schedule stands. A value that is not a non-negative integer is refused with INVALID_FIELD.
+3. The revision is checked again inside the write transaction, and the write is compare-and-set. The history records the figures that were actually replaced.
+4. Two concurrent changes from the same revision: one lands and the other is refused. Two concurrent first schedules: one lands and the other is refused.
+5. The learner balance reports `schedule_revision` so a caller can read the current revision.
+6. The data inventory and the domain conformance report are regenerated. The report's signals are per module, so OM-D05 and OM-D06 now also show a compare-and-set write because they share the module with OM-D11. Their own records (notes, lab observations) are insert-only with replay checks from items 68 and 76, which is the right control for append-only records. The report already says its signals are not completeness evidence.
+7. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

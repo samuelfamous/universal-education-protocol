@@ -60,6 +60,7 @@ function initSchema(db) {
       bursary_minor INTEGER NOT NULL,
       currency TEXT NOT NULL,
       updated_at TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
       PRIMARY KEY (tenant_id, institution_id, learner_ref)
     );
 
@@ -144,6 +145,13 @@ function initSchema(db) {
       PRIMARY KEY (tenant_id, institution_id, report_id)
     );
   `);
+
+  // Databases created before fee schedules had a revision lack the column.
+  // Schedules stored then count as revision 1.
+  const scheduleColumns = db.prepare("PRAGMA table_info(learner_fee_schedules)").all().map((c) => c.name);
+  if (!scheduleColumns.includes("revision")) {
+    db.exec("ALTER TABLE learner_fee_schedules ADD COLUMN revision INTEGER NOT NULL DEFAULT 1");
+  }
 }
 
 export function createWave2AcademicFinanceCollabSlice({
@@ -405,6 +413,12 @@ export function createWave2AcademicFinanceCollabSlice({
         SELECT assessed_minor, bursary_minor, currency FROM learner_fee_schedules
         WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
       `).get(context.tenant_id, context.institution_id, schedule.learner_ref);
+      // A change names the revision it was based on, so a decision made on a
+      // stale view of the schedule cannot silently replace a newer one.
+      const expectedRevision = schedule.expected_revision ?? 0;
+      if (!Number.isInteger(expectedRevision) || expectedRevision < 0) {
+        throw new Error("INVALID_FIELD: schedule.expected_revision must be a non-negative integer.");
+      }
       if (previous) {
         assertNonEmptyString(schedule.reason, "schedule.reason (required when changing an existing schedule)");
         if (previous.currency !== schedule.currency) {
@@ -419,21 +433,45 @@ export function createWave2AcademicFinanceCollabSlice({
       }
 
       const now = new Date().toISOString();
+      let newRevision;
       db.exec("BEGIN IMMEDIATE");
       try {
-        db.prepare(`
-          INSERT OR REPLACE INTO learner_fee_schedules (
-            tenant_id, institution_id, learner_ref, assessed_minor, bursary_minor, currency, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          context.tenant_id,
-          context.institution_id,
-          schedule.learner_ref,
-          assessedMinor,
-          bursaryMinor,
-          schedule.currency,
-          now
-        );
+        // Re-read inside the transaction: authorization awaited, so another
+        // change may have landed since the first read.
+        const current = db.prepare(`
+          SELECT assessed_minor, bursary_minor, currency, revision FROM learner_fee_schedules
+          WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
+        `).get(context.tenant_id, context.institution_id, schedule.learner_ref);
+        const currentRevision = current ? Number(current.revision) : 0;
+        if (currentRevision !== expectedRevision || Boolean(current) !== Boolean(previous)) {
+          throw new Error(
+            `FEE_SCHEDULE_REVISION_CONFLICT: The schedule for ${schedule.learner_ref} is at revision ${currentRevision}, not ${expectedRevision}; read it again before changing it.`
+          );
+        }
+        if (current && current.currency !== schedule.currency) {
+          const other = db.prepare(`
+            SELECT COUNT(*) AS cnt FROM fee_receipts
+            WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ? AND currency <> ?
+          `).get(context.tenant_id, context.institution_id, schedule.learner_ref, schedule.currency).cnt;
+          if (Number(other) > 0) {
+            throw new Error("FINANCE_CURRENCY_MISMATCH: Receipts exist in another currency; the schedule currency cannot change.");
+          }
+        }
+        newRevision = currentRevision + 1;
+        const write = current
+          ? db.prepare(`
+              UPDATE learner_fee_schedules
+              SET assessed_minor = ?, bursary_minor = ?, currency = ?, updated_at = ?, revision = ?
+              WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ? AND revision = ?
+            `).run(assessedMinor, bursaryMinor, schedule.currency, now, newRevision, context.tenant_id, context.institution_id, schedule.learner_ref, currentRevision)
+          : db.prepare(`
+              INSERT INTO learner_fee_schedules (
+                tenant_id, institution_id, learner_ref, assessed_minor, bursary_minor, currency, updated_at, revision
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+            `).run(context.tenant_id, context.institution_id, schedule.learner_ref, assessedMinor, bursaryMinor, schedule.currency, now);
+        if (write.changes !== 1) {
+          throw new Error(`FEE_SCHEDULE_REVISION_CONFLICT: The schedule for ${schedule.learner_ref} changed while this change was being made.`);
+        }
         const { seq } = db.prepare(`
           SELECT COALESCE(MAX(change_seq), 0) + 1 AS seq FROM learner_fee_schedule_history
           WHERE tenant_id = ? AND institution_id = ? AND learner_ref = ?
@@ -448,9 +486,9 @@ export function createWave2AcademicFinanceCollabSlice({
           context.institution_id,
           schedule.learner_ref,
           seq,
-          previous?.assessed_minor ?? null,
-          previous?.bursary_minor ?? null,
-          previous?.currency ?? null,
+          current?.assessed_minor ?? null,
+          current?.bursary_minor ?? null,
+          current?.currency ?? null,
           assessedMinor,
           bursaryMinor,
           schedule.currency,
@@ -470,6 +508,7 @@ export function createWave2AcademicFinanceCollabSlice({
         bursary_minor: bursaryMinor,
         currency: schedule.currency,
         updated_at: now,
+        revision: newRevision,
       });
     },
 
@@ -647,6 +686,7 @@ export function createWave2AcademicFinanceCollabSlice({
         currency,
         assessed_minor: assessedMinor,
         bursary_minor: bursaryMinor,
+        schedule_revision: sched ? Number(sched.revision) : 0,
         paid_minor: paidMinor,
         provisional_unaccepted_minor: provisionalMinor,
         balance_minor: balanceMinor,

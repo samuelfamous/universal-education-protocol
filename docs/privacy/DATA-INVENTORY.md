@@ -174,7 +174,7 @@ Tables: 168. Modules: 37.
 | fee_receipts | tenant_id, institution_id, receipt_ref, learner_ref, amount_minor, currency, authoritative_acceptance, recorded_by, recorded_at | learner_ref, recorded_by | none found | NOT_DECLARED | NOT_DECLARED |
 | lab_observations | tenant_id, institution_id, observation_id, lab_session_id, learner_ref, safety_cleared, notes, authoritative_acceptance, recorded_by, recorded_at | learner_ref, recorded_by | notes | NOT_DECLARED | NOT_DECLARED |
 | learner_fee_schedule_history | tenant_id, institution_id, learner_ref, change_seq, previous_assessed_minor, previous_bursary_minor, previous_currency, assessed_minor, bursary_minor, currency, reason, changed_by, changed_at, evidence_ref | learner_ref, changed_by | reason | NOT_DECLARED | NOT_DECLARED |
-| learner_fee_schedules | tenant_id, institution_id, learner_ref, assessed_minor, bursary_minor, currency, updated_at | learner_ref | none found | NOT_DECLARED | NOT_DECLARED |
+| learner_fee_schedules | tenant_id, institution_id, learner_ref, assessed_minor, bursary_minor, currency, updated_at, revision | learner_ref | none found | NOT_DECLARED | NOT_DECLARED |
 
 ## src/domain/slices/wave3-ai-and-integrations-slice.mjs
 

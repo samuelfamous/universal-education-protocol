@@ -24,7 +24,7 @@ test("changing a schedule needs a reason and keeps every version", async () => {
   const slice = buildSlice();
   await slice.configureLearnerFeeSchedule({ context, schedule });
   await assert.rejects(() => slice.configureLearnerFeeSchedule({ context, schedule: { ...schedule, bursary_minor: 50000 } }), /reason/);
-  await slice.configureLearnerFeeSchedule({ context, schedule: { ...schedule, bursary_minor: 50000, reason: "Scholarship award" } });
+  await slice.configureLearnerFeeSchedule({ context, schedule: { ...schedule, bursary_minor: 50000, reason: "Scholarship award", expected_revision: 1 } });
   const balance = await slice.getLearnerFeeBalance({ context, learnerRef: "l-1" });
   assert.equal(balance.bursary_minor, 50000);
 });
