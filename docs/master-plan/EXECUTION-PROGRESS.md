@@ -1589,6 +1589,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 74: Definition-of-done status and threat model refreshed for items 59 to 73
+
+Branch: `feat/definition-of-done-refresh`, based on `feat/supply-chain-lockfile`
+
+The definition-of-done status was last written at item 45. Items 59 to 73 added evidence to several rows. No row changes state: each was either already ENGINEERING_VALIDATED or still has open work that needs a real-world party or a decision.
+
+Acceptance criteria:
+1. C4 (authorization) cites the obligation and decision-evidence tests from items 59 and 70 to 72.
+2. D1 (security controls) cites the supply-chain and page-escaping tests. Its open column now names advisory scanning, not supply-chain scanning in general.
+3. D5 (audit and provenance) cites the server-time tests from items 60 to 65. E4 (conflicts) cites the concurrency tests from items 67 to 69.
+4. Threat model G-02 records the offline lockfile checks. Version 0.1.4. G-02 stays open.
+5. CI is not changed. Item 46 left CI hardening as an open decision for Samuel, and that still stands.
+6. The status-report test (cited tests exist, the summary counts match, no acceptance is claimed) and the threat-model test pass. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

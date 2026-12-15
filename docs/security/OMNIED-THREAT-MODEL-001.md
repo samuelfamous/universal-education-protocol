@@ -112,7 +112,7 @@ The threat model must be reassessed, and this document's status reset to draft, 
 | ID | Gap | Why it is open |
 |---|---|---|
 | G-01 | Penetration testing by an independent party | Needs an engagement and a deployed environment |
-| G-02 | Dependency and supply-chain scanning in a build pipeline | CI (`.github/workflows/ci.yml`) runs the tests and a smoke test, but installs with `npm install` rather than from the lockfile and has no dependency or signature checks. Adding them needs registry access to verify, which this work environment does not have. |
+| G-02 | Dependency and supply-chain scanning in a build pipeline | CI (`.github/workflows/ci.yml`) runs the tests and a smoke test, but installs with `npm install` rather than from the lockfile and has no dependency or signature checks. Adding them needs registry access to verify, which this work environment does not have. Since item 73 the release gate checks every lockfile package offline: sha512 integrity, an https source, no unapproved install scripts, and installed versions matching the lockfile (`tests/runtime/supply-chain-lockfile.test.mjs`). Advisory scanning remains open. |
 | G-03 | External anchoring of hash-chain heads | Checkpoints and their verification are built (`src/security/evidence-checkpoints.mjs`), and publishing is refused until an anchoring authority is configured. Who that authority is, and how often to checkpoint, are governance decisions. |
 | G-04 | Secure delivery of export bundles | ADR-016 5.8 values (channel, expiry) are governance decisions |
 | G-05 | Extension code sandbox | ADR-014 is proposed, and no runtime is chosen |
@@ -127,3 +127,4 @@ The threat model must be reassessed, and this document's status reset to draft, 
 | 0.1.1 | G-02 corrected: a CI workflow exists. The gap is the missing lockfile install and supply-chain checks. |
 | 0.1.2 | TH-09 and G-03 updated for evidence checkpoints (item 48). G-03 stays open until an anchoring authority is decided. |
 | 0.1.3 | TH-26 and G-06 updated for restricted search namespaces (item 53). G-06 stays open. |
+| 0.1.4 | G-02 updated for the offline lockfile checks in the release gate (item 73). G-02 stays open for CI and advisory scanning. |
