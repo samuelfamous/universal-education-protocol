@@ -30,7 +30,7 @@ test("owner, classification and retention are governance inputs, never inferred"
 test("a domain without a runtime module is reported as a gap", () => {
   const report = buildDomainConformanceReport();
   for (const d of report.domains.filter((x) => x.runtime_modules.length === 0)) {
-    assert.ok(d.gaps.includes("No runtime module of its own"));
+    assert.ok(d.gaps.some((g) => g.startsWith("No runtime module of its own")));
   }
 });
 

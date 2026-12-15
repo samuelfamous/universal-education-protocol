@@ -219,52 +219,82 @@ export const OMNIED_AUTHORITATIVE_DOMAIN_CATALOGUE = Object.freeze({
 
 export const DOMAIN_MAPPING_STATUS = Object.freeze({
   MAPPED: "MAPPED",
+  MAPPED_BY_DECISION: "MAPPED_BY_DECISION",
+  SPANS_MULTIPLE_LOGICAL_DOMAINS_BY_DECISION: "SPANS_MULTIPLE_LOGICAL_DOMAINS_BY_DECISION",
+  CROSS_CUTTING_CONFIRMED: "CROSS_CUTTING_CONFIRMED",
   SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE: "SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE",
   CROSS_CUTTING_PENDING_GOVERNANCE: "CROSS_CUTTING_PENDING_GOVERNANCE",
   OWNERSHIP_PENDING_GOVERNANCE: "OWNERSHIP_PENDING_GOVERNANCE"
 });
 
+const OWNERSHIP_DECISION_RECORD = Object.freeze({
+  decided_by: "Samuel Famous",
+  decided_on: "2026-12-15",
+  decision_record: "docs/master-plan/EXECUTION-PROGRESS.md"
+});
+
 /**
- * Ownership questions that the catalogue decision did not settle. They are
- * recorded as open and must not be treated as decided by code or evidence.
+ * Ownership questions left by the catalogue decision, and how each was decided
+ * (Samuel, 2026-12-15). A question with status OPEN must not be treated as
+ * decided by code or evidence. Data classification and retention values are
+ * separate governance inputs and are not decided by these answers.
  */
-export const OPEN_DOMAIN_OWNERSHIP_QUESTIONS = Object.freeze([
+export const DOMAIN_OWNERSHIP_DECISIONS = Object.freeze([
   Object.freeze({
     question_id: "DOMAIN-OWN-01",
     summary: "Whether child safeguarding stays within OM-D10 or becomes a separately accountable domain.",
     logical_domain_ids: Object.freeze(["OM-D10"]),
     accountability_unit_ids: Object.freeze(["child_safeguarding_and_transportation", "institutional_operations"]),
-    status: "OPEN"
+    status: "DECIDED",
+    resolution:
+      "Safeguarding stays inside OM-D10 (no new domain identifier) as its own accountability unit. Its accountable owner is the institution's designated safeguarding lead, and it has its own data classification and retention, separate from institutional operations.",
+    accountable_owner_role: Object.freeze({ child_safeguarding_and_transportation: "DESIGNATED_SAFEGUARDING_LEAD" }),
+    ...OWNERSHIP_DECISION_RECORD
   }),
   Object.freeze({
     question_id: "DOMAIN-OWN-02",
     summary: "How teaching_learning_and_curriculum maps to OM-D02 (Learning and Curriculum) and OM-D03 (Teaching and Delivery).",
     logical_domain_ids: Object.freeze(["OM-D02", "OM-D03"]),
     accountability_unit_ids: Object.freeze(["teaching_learning_and_curriculum"]),
-    status: "OPEN"
+    status: "DECIDED",
+    resolution:
+      "Confirm the existing runtime split: OM-D02 owns curriculum, objectives, learning paths and learner progress (teaching_and_curriculum, learning_progress); OM-D03 owns lesson delivery and attendance (classroom_attendance).",
+    ...OWNERSHIP_DECISION_RECORD
   }),
   Object.freeze({
     question_id: "DOMAIN-OWN-03",
     summary: "How family_engagement_and_communication maps to OM-D08 (Family Experience) and OM-D09 (Communication and Community); OM-D09 has no runtime module of its own.",
     logical_domain_ids: Object.freeze(["OM-D08", "OM-D09"]),
     accountability_unit_ids: Object.freeze(["family_engagement_and_communication"]),
-    status: "OPEN"
+    status: "DECIDED",
+    resolution:
+      "OM-D08 owns guardian-facing notices, consents and conferences (family_communication). OM-D09 owns institution-wide announcements and community messaging, built on the shared notification service. OM-D09 stays unbuilt until a pilot needs it.",
+    deferred_logical_domain_ids: Object.freeze(["OM-D09"]),
+    ...OWNERSHIP_DECISION_RECORD
   }),
   Object.freeze({
     question_id: "DOMAIN-OWN-04",
     summary: "Whether Security and Trust is confirmed as a cross-cutting shared capability rather than a domain in release evidence.",
     logical_domain_ids: Object.freeze([]),
     accountability_unit_ids: Object.freeze(["security_and_trust"]),
-    status: "OPEN"
+    status: "DECIDED",
+    resolution:
+      "Security and Trust is a cross-cutting shared capability, not a domain. Release evidence reports it separately from OM-D01..OM-D13.",
+    ...OWNERSHIP_DECISION_RECORD
   })
 ]);
 
+/** Ownership questions still open. Empty once every question is decided. */
+export const OPEN_DOMAIN_OWNERSHIP_QUESTIONS = Object.freeze(
+  DOMAIN_OWNERSHIP_DECISIONS.filter((q) => q.status === "OPEN")
+);
+
 function deriveAccountabilityUnitMappings() {
-  const openByUnit = new Map();
-  for (const q of OPEN_DOMAIN_OWNERSHIP_QUESTIONS) {
+  const byUnit = new Map();
+  for (const q of DOMAIN_OWNERSHIP_DECISIONS) {
     for (const unitId of q.accountability_unit_ids) {
-      if (!openByUnit.has(unitId)) openByUnit.set(unitId, []);
-      openByUnit.get(unitId).push(q.question_id);
+      if (!byUnit.has(unitId)) byUnit.set(unitId, []);
+      byUnit.get(unitId).push(q);
     }
   }
   return Object.freeze(
@@ -279,25 +309,26 @@ function deriveAccountabilityUnitMappings() {
           logical.push(mapped);
         }
       }
-      const openQuestions = openByUnit.get(unit.canonical_domain_id) ?? [];
+      const questions = byUnit.get(unit.canonical_domain_id) ?? [];
+      const openQuestions = questions.filter((q) => q.status === "OPEN").map((q) => q.question_id);
+      const decided = questions.filter((q) => q.status === "DECIDED").map((q) => q.question_id);
+      const pending = openQuestions.length > 0 || (questions.length === 0 && (crossCutting || logical.length > 1));
       let status = DOMAIN_MAPPING_STATUS.MAPPED;
-      if (crossCutting) status = DOMAIN_MAPPING_STATUS.CROSS_CUTTING_PENDING_GOVERNANCE;
-      else if (logical.length > 1) status = DOMAIN_MAPPING_STATUS.SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE;
+      if (crossCutting) status = pending ? DOMAIN_MAPPING_STATUS.CROSS_CUTTING_PENDING_GOVERNANCE : DOMAIN_MAPPING_STATUS.CROSS_CUTTING_CONFIRMED;
+      else if (logical.length > 1) status = pending ? DOMAIN_MAPPING_STATUS.SPANS_MULTIPLE_LOGICAL_DOMAINS_PENDING_GOVERNANCE : DOMAIN_MAPPING_STATUS.SPANS_MULTIPLE_LOGICAL_DOMAINS_BY_DECISION;
       else if (openQuestions.length > 0) status = DOMAIN_MAPPING_STATUS.OWNERSHIP_PENDING_GOVERNANCE;
+      else if (decided.length > 0) status = DOMAIN_MAPPING_STATUS.MAPPED_BY_DECISION;
       return Object.freeze({
         accountability_unit_id: unit.canonical_domain_id,
         logical_domain_ids: Object.freeze(logical.sort()),
         mapping_status: status,
-        open_question_ids: Object.freeze(openQuestions.slice())
+        open_question_ids: Object.freeze(openQuestions),
+        decided_question_ids: Object.freeze(decided)
       });
     })
   );
 }
 
-/**
- * The 15 canonical product domains as accountability units under OM-D01..OM-D13.
- * Derived from runtime module assignments so the two layers cannot drift apart.
- */
 export const ACCOUNTABILITY_UNIT_TO_LOGICAL_DOMAIN_MAP = deriveAccountabilityUnitMappings();
 
 /**

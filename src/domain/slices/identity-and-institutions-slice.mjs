@@ -19,6 +19,23 @@ function assertNonEmptyString(val, field) {
   }
 }
 
+// The institution's own list of which membership roles may approve policy
+// changes (decided by Samuel, 2026-12-15). Role names are the institution's,
+// never hard-coded here.
+export const POLICY_APPROVERS_POLICY_KEY = "governance.policy_approvers";
+
+function normalizeApproverRules(rules) {
+  const roles = rules?.approver_roles;
+  if (!Array.isArray(roles) || roles.length === 0 || roles.some((r) => typeof r !== "string" || r.trim() === "")) {
+    throw new Error(`INVALID_SLICE_INPUT: ${POLICY_APPROVERS_POLICY_KEY} rules need a non-empty approver_roles list.`);
+  }
+  const leadRoles = rules?.safeguarding_lead_roles ?? [];
+  if (!Array.isArray(leadRoles) || leadRoles.some((r) => typeof r !== "string" || r.trim() === "")) {
+    throw new Error("INVALID_SLICE_INPUT: safeguarding_lead_roles must be a list of role names.");
+  }
+  return { approver_roles: roles, safeguarding_lead_roles: leadRoles };
+}
+
 export function createIdentityAndInstitutionsSlice({
   dbPath = ":memory:",
   sharedServices,
@@ -495,6 +512,45 @@ export function createIdentityAndInstitutionsSlice({
     });
   }
 
+  // Approver rules (decided 2026-12-15):
+  // - every approver is an ACTIVE member of this institution;
+  // - once the institution's approver policy exists, every approver holds one of
+  //   its approver_roles. Until then, only the approver policy itself can be
+  //   published (bootstrap). Who signs the bootstrap (the institution head and a
+  //   governor) is an operating rule, since role names are the institution's;
+  // - a safeguarding policy (key starting "safeguarding.") needs at least one
+  //   approver holding a safeguarding_lead_roles role.
+  function assertPolicyApprovers({ tenant_id, institution_id, policy_key, rules, quorum_approvals }) {
+    const memberships = quorum_approvals.map((approver) => {
+      const m = getMembershipStmt.get(tenant_id, institution_id, approver);
+      if (!m || m.status !== "ACTIVE") {
+        throw new Error(`GOVERNANCE_APPROVER_NOT_ACTIVE_MEMBER: ${approver} is not an active member of this institution.`);
+      }
+      return m;
+    });
+
+    if (policy_key === POLICY_APPROVERS_POLICY_KEY) normalizeApproverRules(rules);
+
+    const approverPolicy = getEffectivePolicyRevStmt.get(tenant_id, institution_id, POLICY_APPROVERS_POLICY_KEY, new Date().toISOString());
+    if (!approverPolicy) {
+      if (policy_key !== POLICY_APPROVERS_POLICY_KEY) {
+        throw new Error(
+          `GOVERNANCE_APPROVER_POLICY_REQUIRED: Publish ${POLICY_APPROVERS_POLICY_KEY} before any other institutional policy.`
+        );
+      }
+      return;
+    }
+    const approverRules = normalizeApproverRules(JSON.parse(approverPolicy.rules_json));
+    for (const m of memberships) {
+      if (!approverRules.approver_roles.includes(m.role)) {
+        throw new Error(`GOVERNANCE_APPROVER_ROLE_NOT_PERMITTED: ${m.actor_id} (${m.role}) may not approve institutional policy.`);
+      }
+    }
+    if (policy_key.startsWith("safeguarding.") && !memberships.some((m) => approverRules.safeguarding_lead_roles.includes(m.role))) {
+      throw new Error("GOVERNANCE_SAFEGUARDING_LEAD_APPROVAL_REQUIRED: A safeguarding policy needs approval from the safeguarding lead.");
+    }
+  }
+
   async function publishPolicyRevision({
     actor,
     tenant_id,
@@ -538,6 +594,8 @@ export function createIdentityAndInstitutionsSlice({
       resourceRef: `policy:${policy_key}:v${revision}`,
       payload: commandPayload,
     });
+
+    assertPolicyApprovers({ tenant_id, institution_id, policy_key, rules, quorum_approvals });
 
     const existing = getLatestPolicyRevStmt.get(tenant_id, institution_id, policy_key);
     if (existing && revision <= existing.revision) {

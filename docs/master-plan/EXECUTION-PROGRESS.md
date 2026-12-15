@@ -330,14 +330,43 @@ Not covered: invoices, double-entry ledgers, refunds and payment orchestration. 
 
 Status: closed. Release gate PASS.
 
+## Governance decisions recorded (Samuel, 2026-12-15)
+
+Samuel approved the recommendations for the open items ("do all", 2026-12-15 14:52Z):
+
+- **Policy approvers.** Each institution names its approver roles in its own `governance.policy_approvers` policy. That policy is bootstrapped once, signed by the institution head and a governor. Approvers must be active, verified members. A safeguarding policy needs the designated safeguarding lead among its approvers. The two-approval minimum and the no-self-approval rule stay.
+- **DOMAIN-OWN-01, safeguarding.** It stays inside OM-D10 as its own accountability unit. Its accountable owner is the designated safeguarding lead, and its data classification and retention are separate from operations.
+- **DOMAIN-OWN-02, learning and teaching.** The existing split is confirmed. OM-D02 covers curriculum, objectives, learning paths and progress. OM-D03 covers lesson delivery and attendance.
+- **DOMAIN-OWN-03, family and communication.** OM-D08 covers guardian-facing notices, consents and conferences. OM-D09 covers school-wide announcements and community messaging on the shared notification service, and stays unbuilt until a pilot needs it.
+- **DOMAIN-OWN-04, security.** Security and Trust is confirmed as a cross-cutting shared capability, reported separately in release evidence.
+
+Classification and retention values are still governance inputs. These answers do not set them.
+
+## Item 20: Record the ownership decisions and enforce the policy approver rules (Stage 4.2, Stage 7.1)
+
+Branch: `feat/governance-decisions`, based on `feat/finance-integrity`
+
+Acceptance criteria:
+1. `DOMAIN_OWNERSHIP_DECISIONS` records all four questions as `DECIDED`, each with its resolution, who decided and when. `OPEN_DOMAIN_OWNERSHIP_QUESTIONS` is now the still-open subset, which is empty. Safeguarding's accountable owner role is recorded. OM-D09 is recorded as deferred.
+2. Accountability mappings use decision statuses (`MAPPED_BY_DECISION`, `SPANS_MULTIPLE_LOGICAL_DOMAINS_BY_DECISION`, `CROSS_CUTTING_CONFIRMED`). A unit spanning domains or running across all of them still can never be plain `MAPPED`.
+3. The conformance report shows each domain's decisions, and shows OM-D09's missing module as deferred by DOMAIN-OWN-03.
+4. Publishing a policy enforces the following:
+   - every approver is an active member (`GOVERNANCE_APPROVER_NOT_ACTIVE_MEMBER`);
+   - no other policy can be published before `governance.policy_approvers` (`GOVERNANCE_APPROVER_POLICY_REQUIRED`);
+   - approvers hold a role the approver policy names (`GOVERNANCE_APPROVER_ROLE_NOT_PERMITTED`);
+   - `safeguarding.*` policies have a safeguarding-lead approver (`GOVERNANCE_SAFEGUARDING_LEAD_APPROVAL_REQUIRED`).
+   Role names come from the institution, never from the code. That the bootstrap is signed by the head and a governor is an operating rule, because the code cannot know the institution's role names.
+5. The Phase 39 identity test and the item 13 tests now register approvers and the approver policy first. Regression tests fail on the old code and pass on the new one. Existing tests pass, and the release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
-- DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
-- Policy approvers (item 13): which roles may approve an institutional policy revision, and whether approvers must be verified institution members.
 - Membership lifecycle (item 15): which statuses besides ACTIVE and REVOKED exist, and whether re-admitting a revoked member needs approval.
 - Result moderation (item 16): whether the grader of a result may also approve it.
-- Merging `integration/master-plan` and the stacked feature branches into `main`. Not done: `main` has uncommitted local work.
+- `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
 
 ## Open governance decisions (not decided here)
 
-- Domain catalogue: whether OM-D01 to OM-D13 or the 15 canonical product domains are authoritative, and the ownership questions for safeguarding, D02/D03, D08/D09 and Security and Trust. See `DOMAIN-CATALOGUE-13-VS-15-COMPARISON.md` in the project files.
+- Data classification and retention values for each domain, including safeguarding's (not set by the ownership decisions).
+- Real partner signing keys for Phase 42 sign-off (request drafted for Samuel to send).

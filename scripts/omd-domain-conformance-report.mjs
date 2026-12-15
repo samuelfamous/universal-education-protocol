@@ -17,6 +17,7 @@ import {
   RUNTIME_TO_LOGICAL_DOMAIN_MAP,
   ACCOUNTABILITY_UNIT_TO_LOGICAL_DOMAIN_MAP,
   OPEN_DOMAIN_OWNERSHIP_QUESTIONS,
+  DOMAIN_OWNERSHIP_DECISIONS,
 } from "../src/domain/omnied-domain-catalog.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -74,7 +75,9 @@ export function buildDomainConformanceReport({ root = ROOT } = {}) {
     const units = ACCOUNTABILITY_UNIT_TO_LOGICAL_DOMAIN_MAP.filter((u) => u.logical_domain_ids.includes(logical.logical_domain_id));
     const openQuestions = OPEN_DOMAIN_OWNERSHIP_QUESTIONS.filter((q) => q.logical_domain_ids.includes(logical.logical_domain_id)).map((q) => q.question_id);
 
-    if (modules.length === 0) gaps.push("No runtime module of its own");
+    const decisions = DOMAIN_OWNERSHIP_DECISIONS.filter((q) => q.status === "DECIDED" && q.logical_domain_ids.includes(logical.logical_domain_id));
+    const deferredBy = decisions.find((q) => (q.deferred_logical_domain_ids ?? []).includes(logical.logical_domain_id));
+    if (modules.length === 0) gaps.push(deferredBy ? `No runtime module of its own (deferred by ${deferredBy.question_id})` : "No runtime module of its own");
     if (implementingSlices.length === 0) gaps.push("No domain slice implementation found");
     if (caps.events === 0 && modules.length > 0) gaps.push("No domain events declared");
     if (caps.queries === 0 && modules.length > 0) gaps.push("No query interface declared");
@@ -89,6 +92,7 @@ export function buildDomainConformanceReport({ root = ROOT } = {}) {
       runtime_modules: modules.map((m) => m.domain_id),
       accountability_units: units.map((u) => u.accountability_unit_id),
       open_ownership_questions: openQuestions,
+      ownership_decisions: decisions.map((q) => q.question_id),
       definition: { purpose_declared: modules.every((m) => Boolean(m.responsibility)), accountable_owner: "NOT_DECLARED" },
       data: { owned_namespaces: [...new Set(namespaces)].sort(), classification: "NOT_DECLARED", retention: "NOT_DECLARED" },
       authority: { all_capabilities_require_authorization: allRequireAuthorization, self_authorizing_module: selfAuthorizing, institution_scoped_commands: institutionScopedCommands },
@@ -123,6 +127,7 @@ export function renderMarkdown(report) {
   for (const d of report.domains) {
     lines.push(`### ${d.logical_domain_id} ${d.title}`, "");
     if (d.open_ownership_questions.length) lines.push(`Open ownership questions: ${d.open_ownership_questions.join(", ")}`, "");
+    if (d.ownership_decisions.length) lines.push(`Ownership decided: ${d.ownership_decisions.join(", ")} (see EXECUTION-PROGRESS.md)`, "");
     for (const g of d.gaps) lines.push(`- ${g}`);
     if (!d.gaps.length) lines.push("- No contract-level gaps detected. Governance inputs and Part IV workflow, offline and UX requirements still need evidence.");
     lines.push("");
