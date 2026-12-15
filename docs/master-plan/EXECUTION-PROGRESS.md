@@ -686,6 +686,48 @@ Not built here:
 
 Status: closed. Release gate PASS.
 
+## Item 30: Retention rules, legal holds and evidenced disposition (Stage 7.12)
+
+Branch: `feat/data-governance`, based on `feat/configuration-precedence`
+
+This follows UEP-ADR-009 scenarios 1 and 2. That ADR is still **proposed and not approved**, and no conformance is claimed.
+
+Classification and retention values are still open governance decisions (see below). So the service, `src/domain/data-governance-service.mjs`, holds no values of its own. Every value comes from the institution's governance.
+
+Acceptance criteria:
+1. Retention rules:
+   - Each record class's rule names its owning domain and namespace, classification, accountable owner, retention trigger, duration in days or written criteria, disposition method and legal basis. Every one of these is required. The disposition method is DELETE, DEIDENTIFY, ARCHIVE or CRYPTOGRAPHIC_ERASURE.
+   - A rule takes effect only when a human other than its author approves it (`RETENTION_RULE_INDEPENDENT_APPROVAL_REQUIRED`).
+   - Rules are revisioned and cannot be deleted.
+2. Fail closed:
+   - A record with no approved rule is never disposed of (`NO_APPROVED_RULE`).
+   - A rule that uses criteria instead of a duration waits for a human decision (`NEEDS_CRITERIA_DECISION`).
+3. Scenario 1: once a record's trigger is recorded (it can't be in the future) and its retention period passes, it becomes DUE.
+   - `disposeRecord` disposes of it through the owning namespace's handler and stores the handler's evidence.
+   - If there is no handler, the handler fails, or the handler returns no evidence, nothing is marked disposed. The failure is recorded with `automatic_retry: false`.
+4. Scenario 2 (legal holds):
+   - A hold names exactly what it covers: listed records, one subject, or one record class. Wildcards are refused (`LEGAL_HOLD_SCOPE_TOO_BROAD`).
+   - A hold must carry a future review date. It stops disposition only for what it names.
+   - A hold past its review date still holds, and it is listed for review. Nothing is released automatically.
+   - Releasing a hold requires a reason.
+5. Every decision is made by a human and authorized. The event log is append-only, and holds cannot be deleted. Institutions are isolated from each other.
+6. Fix in pilot code:
+   - `src/pilot/institutional-data-governance.mjs` limited retention to 30–3,650 days. That was an invented range, which ADR-009 5.5 and the plan both prohibit. It now only requires a positive whole number.
+   - `tests/pilot/retention-days-not-invented.test.mjs` fails on the old code and passes on the new one.
+7. Regression tests (`tests/domain/data-governance.test.mjs`, 7 tests):
+   - The file fails to load on the old code. All tests pass on the new code.
+   - Domain and pilot suites: 270 pass. The release gate passes.
+
+Not built here:
+- Data subject rights workflows.
+- Correction of personal data (item 16 covers academic corrections).
+- Analytics de-identification.
+- Backup expiry propagation (scenario 5).
+- Cross-border controls.
+- Disposition handlers for each domain.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
