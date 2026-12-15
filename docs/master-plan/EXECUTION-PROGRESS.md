@@ -1515,6 +1515,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 69: Lesson plans carry a revision (Stage 7, teaching and curriculum)
+
+Branch: `feat/lesson-plan-revisions`, based on `feat/lab-observation-integrity`
+
+Item 67 left lesson plans out because they had no revision. Publishing a plan again silently replaced whatever was stored, including another teacher's edit.
+
+Acceptance criteria:
+1. Lesson plans store a revision, starting at 1. Changing a plan must name the revision it changes (`expected_revision`), as curriculum units already do. Anything else is refused with LESSON_PLAN_REVISION_CONFLICT.
+2. The write lands only if the plan is still at the checked revision, so of two concurrent edits exactly one lands.
+3. A database created before this change gains the column, and the plans already stored count as revision 1.
+4. Lesson plan listings include the revision. The data inventory was regenerated for the new column.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

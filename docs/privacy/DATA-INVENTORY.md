@@ -118,7 +118,7 @@ Tables: 168. Modules: 37.
 | learner_progress_checkpoints | checkpoint_id, tenant_id, institution_id, learner_ref, lesson_id, mastery_score, revision, sync_status, recorded_by, recorded_at | learner_ref, recorded_by | none found | NOT_DECLARED | NOT_DECLARED |
 | learning_audit_log | audit_id, tenant_id, institution_id, domain_id, action, resource_ref, actor_ref, mode, evidence_ref, recorded_at | actor_ref | none found | NOT_DECLARED | NOT_DECLARED |
 | learning_pathways | pathway_id, tenant_id, institution_id, title, unit_ids_json, prerequisite_pathway_id, sync_status, created_by, created_at | created_by | unit_ids_json | NOT_DECLARED | NOT_DECLARED |
-| teaching_lesson_plans | lesson_id, tenant_id, institution_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at | created_by | objectives_json, resource_refs_json | NOT_DECLARED | NOT_DECLARED |
+| teaching_lesson_plans | lesson_id, tenant_id, institution_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at, revision | created_by | objectives_json, resource_refs_json | NOT_DECLARED | NOT_DECLARED |
 
 ## src/domain/slices/safeguarding-and-transportation-slice.mjs
 

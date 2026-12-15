@@ -176,6 +176,7 @@ export function createLearningAndTeachingSlice({
       sync_status TEXT NOT NULL,
       created_by TEXT NOT NULL,
       updated_at TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
       PRIMARY KEY (tenant_id, institution_id, lesson_id)
     );
 
@@ -290,6 +291,13 @@ export function createLearningAndTeachingSlice({
       recorded_at TEXT NOT NULL
     );
   `);
+
+  // Databases created before lesson plans had a revision lack the column. Plans
+  // stored then count as revision 1.
+  const lessonColumns = db.prepare("PRAGMA table_info(teaching_lesson_plans)").all().map((c) => c.name);
+  if (!lessonColumns.includes("revision")) {
+    db.exec("ALTER TABLE teaching_lesson_plans ADD COLUMN revision INTEGER NOT NULL DEFAULT 1");
+  }
 
   const insertAudit = db.prepare(`
     INSERT INTO learning_audit_log (
@@ -478,6 +486,20 @@ export function createLearningAndTeachingSlice({
       assertNonEmptyString(lesson?.course_code, "lesson.course_code");
       assertNonEmptyString(lesson?.title, "lesson.title");
 
+      // Changing a published plan names the revision it changes, as curriculum
+      // units do, so two edits cannot silently overwrite each other.
+      const expectedRevision = lesson.expected_revision ?? 0;
+      const existingLesson = db.prepare(`
+        SELECT revision FROM teaching_lesson_plans
+        WHERE tenant_id = ? AND institution_id = ? AND lesson_id = ?
+      `).get(context.tenant_id, context.institution_id, lesson.lesson_id);
+      if (existingLesson && existingLesson.revision !== expectedRevision) {
+        throw new Error(
+          `LESSON_PLAN_REVISION_CONFLICT: Expected revision ${expectedRevision}, found ${existingLesson.revision}. Last-write-wins is prohibited.`
+        );
+      }
+      const nextLessonRevision = (existingLesson?.revision ?? 0) + 1;
+
       const objectives = Array.isArray(lesson.objectives) ? lesson.objectives : [];
       const resourceRefs = Array.isArray(lesson.resource_refs) ? lesson.resource_refs : [];
       const payload = {
@@ -504,10 +526,10 @@ export function createLearningAndTeachingSlice({
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
       const now = writeTime(lesson, "updated_at", mode, "lesson");
 
-      db.prepare(`
+      const lessonWrite = db.prepare(`
         INSERT INTO teaching_lesson_plans (
-          lesson_id, tenant_id, institution_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          lesson_id, tenant_id, institution_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at, revision
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tenant_id, institution_id, lesson_id) DO UPDATE SET
           unit_id = excluded.unit_id,
           course_code = excluded.course_code,
@@ -515,7 +537,9 @@ export function createLearningAndTeachingSlice({
           objectives_json = excluded.objectives_json,
           resource_refs_json = excluded.resource_refs_json,
           sync_status = excluded.sync_status,
-          updated_at = excluded.updated_at
+          updated_at = excluded.updated_at,
+          revision = excluded.revision
+        WHERE teaching_lesson_plans.revision = excluded.revision - 1
       `).run(
         lesson.lesson_id,
         context.tenant_id,
@@ -527,8 +551,12 @@ export function createLearningAndTeachingSlice({
         JSON.stringify(resourceRefs),
         syncStatus,
         context.actor_ref,
-        now
+        now,
+        nextLessonRevision
       );
+      if (lessonWrite.changes !== 1) {
+        throw new Error(`LESSON_PLAN_REVISION_CONFLICT: ${lesson.lesson_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       insertAudit.run(
         context.tenant_id,
@@ -552,6 +580,7 @@ export function createLearningAndTeachingSlice({
 
       return Object.freeze({
         lesson_id: lesson.lesson_id,
+        revision: nextLessonRevision,
         sync_status: syncStatus,
         authoritative_acceptance: mode === "ONLINE",
       });
@@ -1445,7 +1474,7 @@ export function createLearningAndTeachingSlice({
         [{ domainId: "teaching_and_curriculum", namespace: "teaching.lesson_plans" }]
       );
       const rows = db.prepare(`
-        SELECT lesson_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at
+        SELECT lesson_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at, revision
         FROM teaching_lesson_plans
         WHERE tenant_id = ? AND institution_id = ?
         ORDER BY lesson_id ASC
