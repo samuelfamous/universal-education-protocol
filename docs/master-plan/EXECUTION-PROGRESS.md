@@ -250,11 +250,36 @@ Not decided here: the full membership status lifecycle (for example suspension, 
 
 Status: closed. Release gate PASS.
 
+## Item 16: Academic record integrity (Stage 7.4, OM-D04)
+
+Branch: `feat/academic-record-integrity`, based on `feat/membership-transitions`
+
+Stage 7.4 asks for academic authority, immutable history, attributable corrections and controlled publication. Problems found before this item:
+- A transcript correction marked the old entry superseded before inserting the replacement, outside a transaction. If the insert failed (for example a reused entry id), the learner was left with no active entry for the course. The regression test reproduces this on the old code.
+- Approving an already approved result re-stamped the approver and time.
+- An approval was not tied to the revision the approver reviewed, so a score changed between review and approval was approved unseen.
+- Approval and correction looked records up before authorization, so an unauthorized caller could tell which ids exist.
+
+Acceptance criteria:
+1. A correction supersedes the old entry and inserts the new one in one transaction. On any failure the old entry stays `ACTIVE`, and a concurrent correction cannot supersede the same entry twice.
+2. Approving an approved result is refused (`RESULT_ALREADY_APPROVED`). The original approver and time are kept.
+3. `approveAssessmentResult` accepts `expectedRevision`. If given, it must match the current revision (`ASSESSMENT_REVISION_CONFLICT`). The update itself also checks the revision, so a change in between is refused.
+4. Approval and correction authorize before reading any record.
+5. Correction credits, when given, must be a non-negative number.
+6. Regression tests fail on the old slice (5 of 5) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Found and not changed here: `getTranscript` reads a learner's transcript with no actor and no authorization check. Callers, including existing tests, use it that way, so it needs a signature change. It is next.
+
+Not decided here: whether the person who graded a result may also approve it (moderation separation). That is institutional policy.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
 - Policy approvers (item 13): which roles may approve an institutional policy revision, and whether approvers must be verified institution members.
 - Membership lifecycle (item 15): which statuses besides ACTIVE and REVOKED exist, and whether re-admitting a revoked member needs approval.
+- Result moderation (item 16): whether the grader of a result may also approve it.
 - Merging `integration/master-plan` and the stacked feature branches into `main`. Not done: `main` has uncommitted local work.
 
 ## Open governance decisions (not decided here)

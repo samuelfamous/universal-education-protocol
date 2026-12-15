@@ -590,26 +590,18 @@ export function createAssessmentAndRecordsSlice({
     },
 
     // 39.4.3 & 39.4.6 — Institutional Moderation & Official Result Approval (Online + Human-Accountable Only)
-    async approveAssessmentResult({ context, evaluationId, moderationNotes = "", mode = "ONLINE" }) {
+    // Authorization runs before any lookup, so an unauthorized caller learns
+    // nothing about which evaluations exist. An approved result is immutable:
+    // approving it again is refused rather than re-stamping approver and time.
+    // expectedRevision, when given, binds the approval to the revision reviewed.
+    async approveAssessmentResult({ context, evaluationId, moderationNotes = "", mode = "ONLINE", expectedRevision }) {
       if (mode !== "ONLINE") {
         throw new Error("OFFLINE_RESULT_APPROVAL_FORBIDDEN: Official academic result approval requires ONLINE institutional authority.");
       }
       assertHumanAccountableActor(context, "assessment.approve_result");
       assertNonEmptyString(evaluationId, "evaluationId");
-
-      const row = db.prepare(`
-        SELECT evaluation_id, learner_ref, course_code, score, max_score, sync_status, approval_status
-        FROM assessment_evaluations
-        WHERE tenant_id = ? AND institution_id = ? AND evaluation_id = ?
-      `).get(context.tenant_id, context.institution_id, evaluationId);
-
-      if (!row) {
-        throw new Error(`ASSESSMENT_EVALUATION_NOT_FOUND: ${evaluationId}`);
-      }
-      if (row.sync_status !== "ACCEPTED") {
-        throw new Error(
-          "UNSYNCHRONIZED_EVALUATION_APPROVAL_FORBIDDEN: Cannot approve an offline provisional evaluation prior to verified server sync."
-        );
+      if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 1)) {
+        throw new Error("INVALID_FIELD: expectedRevision must be a positive integer.");
       }
 
       const payload = {
@@ -630,14 +622,41 @@ export function createAssessmentAndRecordsSlice({
         payload,
       });
 
+      const row = db.prepare(`
+        SELECT evaluation_id, learner_ref, course_code, score, max_score, sync_status, approval_status, revision
+        FROM assessment_evaluations
+        WHERE tenant_id = ? AND institution_id = ? AND evaluation_id = ?
+      `).get(context.tenant_id, context.institution_id, evaluationId);
+
+      if (!row) {
+        throw new Error(`ASSESSMENT_EVALUATION_NOT_FOUND: ${evaluationId}`);
+      }
+      if (row.sync_status !== "ACCEPTED") {
+        throw new Error(
+          "UNSYNCHRONIZED_EVALUATION_APPROVAL_FORBIDDEN: Cannot approve an offline provisional evaluation prior to verified server sync."
+        );
+      }
+      if (row.approval_status === "APPROVED_OFFICIAL_RESULT") {
+        throw new Error(`RESULT_ALREADY_APPROVED: ${evaluationId} is already an approved official result.`);
+      }
+      if (expectedRevision !== undefined && row.revision !== expectedRevision) {
+        throw new Error(
+          `ASSESSMENT_REVISION_CONFLICT: Approval was for revision ${expectedRevision}, current revision is ${row.revision}.`
+        );
+      }
+
       const approvedAt = new Date().toISOString();
-      db.prepare(`
+      const updated = db.prepare(`
         UPDATE assessment_evaluations
         SET approval_status = ?,
             approved_by = ?,
             approved_at = ?
         WHERE tenant_id = ? AND institution_id = ? AND evaluation_id = ?
-      `).run("APPROVED_OFFICIAL_RESULT", context.actor_ref, approvedAt, context.tenant_id, context.institution_id, evaluationId);
+          AND approval_status <> 'APPROVED_OFFICIAL_RESULT' AND revision = ?
+      `).run("APPROVED_OFFICIAL_RESULT", context.actor_ref, approvedAt, context.tenant_id, context.institution_id, evaluationId, row.revision);
+      if (updated.changes !== 1) {
+        throw new Error(`ASSESSMENT_REVISION_CONFLICT: ${evaluationId} changed during approval.`);
+      }
 
       return Object.freeze({
         evaluation_id: evaluationId,
@@ -739,6 +758,31 @@ export function createAssessmentAndRecordsSlice({
       assertNonEmptyString(correction?.supersedes_entry_id, "correction.supersedes_entry_id");
       assertNonEmptyString(correction?.grade, "correction.grade");
       assertNonEmptyString(correction?.reason, "correction.reason");
+      if (correction.credits !== undefined && (typeof correction.credits !== "number" || !Number.isFinite(correction.credits) || correction.credits < 0)) {
+        throw new Error("INVALID_FIELD: correction.credits must be a non-negative number.");
+      }
+
+      const payload = {
+        new_entry_id: correction.new_entry_id,
+        supersedes_entry_id: correction.supersedes_entry_id,
+        grade: correction.grade,
+        credits: correction.credits ?? null,
+        reason: correction.reason,
+      };
+
+      // Authorization runs before any lookup, so an unauthorized caller learns
+      // nothing about which transcript entries exist.
+      await authorizeAndGuardWrite({
+        sharedServices,
+        dataBoundary,
+        domainId: "learner_records",
+        namespace: "records.transcripts",
+        action: "records.correct_transcript",
+        resourceRef: `transcript:${correction.new_entry_id}`,
+        context,
+        mode: "ONLINE",
+        payload,
+      });
 
       const prior = db.prepare(`
         SELECT entry_id, learner_ref, term_id, course_code, pathway_id, source_evaluation_id, credits, record_status
@@ -754,50 +798,44 @@ export function createAssessmentAndRecordsSlice({
       }
 
       const credits = typeof correction.credits === "number" ? correction.credits : prior.credits;
-      const payload = {
-        new_entry_id: correction.new_entry_id,
-        supersedes_entry_id: correction.supersedes_entry_id,
-        grade: correction.grade,
-        credits,
-        reason: correction.reason,
-      };
-
-      await authorizeAndGuardWrite({
-        sharedServices,
-        dataBoundary,
-        domainId: "learner_records",
-        namespace: "records.transcripts",
-        action: "records.correct_transcript",
-        resourceRef: `transcript:${correction.new_entry_id}`,
-        context,
-        mode: "ONLINE",
-        payload,
-      });
-
       const recordedAt = correction.recorded_at ?? new Date().toISOString();
-      db.prepare(`
-        UPDATE learner_transcript_entries
-        SET record_status = 'SUPERSEDED'
-        WHERE tenant_id = ? AND institution_id = ? AND entry_id = ?
-      `).run(context.tenant_id, context.institution_id, correction.supersedes_entry_id);
 
-      insertTranscript.run(
-        correction.new_entry_id,
-        context.tenant_id,
-        context.institution_id,
-        prior.learner_ref,
-        prior.term_id,
-        prior.course_code,
-        prior.pathway_id,
-        prior.source_evaluation_id,
-        correction.grade,
-        credits,
-        "ACTIVE",
-        correction.supersedes_entry_id,
-        correction.reason,
-        context.actor_ref,
-        recordedAt
-      );
+      // Superseding the old entry and inserting its replacement happen together.
+      // If the insert fails (for example a reused entry id), the old entry stays
+      // ACTIVE instead of leaving the learner with no record for the course.
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const superseded = db.prepare(`
+          UPDATE learner_transcript_entries
+          SET record_status = 'SUPERSEDED'
+          WHERE tenant_id = ? AND institution_id = ? AND entry_id = ? AND record_status = 'ACTIVE'
+        `).run(context.tenant_id, context.institution_id, correction.supersedes_entry_id);
+        if (superseded.changes !== 1) {
+          throw new Error(`TRANSCRIPT_ENTRY_ALREADY_SUPERSEDED: ${correction.supersedes_entry_id} is no longer ACTIVE.`);
+        }
+
+        insertTranscript.run(
+          correction.new_entry_id,
+          context.tenant_id,
+          context.institution_id,
+          prior.learner_ref,
+          prior.term_id,
+          prior.course_code,
+          prior.pathway_id,
+          prior.source_evaluation_id,
+          correction.grade,
+          credits,
+          "ACTIVE",
+          correction.supersedes_entry_id,
+          correction.reason,
+          context.actor_ref,
+          recordedAt
+        );
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
 
       return Object.freeze({
         entry_id: correction.new_entry_id,
