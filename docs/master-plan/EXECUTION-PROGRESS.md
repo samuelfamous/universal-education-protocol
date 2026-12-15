@@ -1138,6 +1138,29 @@ Acceptance criteria (`src/runtime/degraded-mode-registry.mjs`):
 
 Status: closed. Release gate PASS.
 
+## Item 45: Part VII definition-of-done status, honestly classified
+
+Branch: `feat/definition-of-done-status`, based on `feat/degraded-modes`
+
+Acceptance criteria:
+1. `docs/master-plan/DEFINITION-OF-DONE-STATUS.md` covers all 42 Part VII requirements (A1 to G5). Each is classified using only the Part V release states that engineering can reach: ENGINEERING_VALIDATED, PARTIAL, PENDING_GOVERNANCE, PENDING_REAL_WORLD or NOT_STARTED.
+2. Each requirement cites the tests that back its status, and says what is still open.
+3. Result:
+   - 15 engineering-validated.
+   - 14 partial.
+   - 7 waiting on governance.
+   - 6 waiting on real-world evidence.
+   - The document says plainly that OmniEd is not done.
+4. `tests/governance/definition-of-done-status.test.mjs` (3 tests) enforces that:
+   - every requirement is listed once;
+   - only the allowed states are used;
+   - every cited test exists;
+   - the summary matches the rows;
+   - no requirement is marked accepted, approved, complete or production-ready.
+5. The test fails on the old code because the document did not exist. The release gate runs it with the full suite.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - `main`: Samuel's WIP commit `2d03600` already contains items 1 to 17. Items 18 onward are on stacked branches from `main`. Whether to merge them, and whether to split the WIP commit, is Samuel's call.
