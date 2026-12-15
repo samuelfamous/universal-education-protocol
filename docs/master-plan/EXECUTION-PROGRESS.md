@@ -168,6 +168,21 @@ Also fixed on this branch: `tests/domain/phase37-6-omnied-domain-platform.test.m
 
 Status: closed. Release gate PASS.
 
+## Item 11: Dispatcher tenant and institution binding (Principles 2.3, Limits 3.1)
+
+Branch: `feat/dispatcher-scope-binding`, based on `feat/domain-conformance-report`
+
+Gap found while working on item 10: the domain dispatcher passed the payload's `tenant_id` and `institution_id` to the authorization provider without checking them against the actor's context. Isolation therefore depended entirely on each provider.
+
+Acceptance criteria:
+1. Before the authorization provider is consulted, every command, query and event that requires authorization checks scope. An actor with no tenant context is denied (`TENANT_CONTEXT_REQUIRED`). A payload `tenant_id` that differs from the actor's tenant is denied (`TENANT_SCOPE_MISMATCH`).
+2. A payload that names an `institution_id` is denied if the actor has no institution (`INSTITUTION_CONTEXT_REQUIRED`) or a different one (`INSTITUTION_SCOPE_MISMATCH`).
+3. Denials use the `UEP_AUTHORIZATION_DENIED` prefix, so the workflow orchestrator treats them as definite no-effect failures. Neither the provider nor the handler runs.
+4. Matching scope dispatches as before.
+5. Regression tests fail on the old dispatcher (4 of 5) and pass on the new one. Existing tests pass, and the release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - DOMAIN-OWN-01 to DOMAIN-OWN-04 (above). Until they are decided, the code reports these units as pending governance.
