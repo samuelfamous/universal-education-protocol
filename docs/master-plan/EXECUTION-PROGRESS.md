@@ -1779,6 +1779,24 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 86: First domain web API route, with server-verified identity
+
+Branch: `feat/domain-command-endpoint`, based on `feat/pilot-stand-ins`
+
+No web route reached the domain layer, so apps could not use any of the domains. This adds the first one, built on item 84.
+
+Acceptance criteria:
+1. `POST /api/v1/domain/commands` requires a verified bearer token: 401 without one, 503 when authentication cannot be checked.
+2. The command runs inside the request-scoped identity bound to the token's principal. The body's actor, tenant and institution claims must match what the server's identity authority resolves, or the call is refused with 403 IDENTITY_VERIFICATION_FAILED before the domain runs. An unknown identity is refused the same way.
+3. The domain sees an actor context built by the server, with roles from the server-resolved membership and identity assurance VERIFIED. A body that supplies an actor context, roles or an identity assurance is refused (400 CALLER_IDENTITY_FIELDS_REFUSED).
+4. Only ONLINE commands are accepted here (400 ONLINE_COMMANDS_ONLY). Offline captures use the offline sync routes.
+5. A policy denial returns 403 with its code. Invalid commands return 400 with a code. Other failures return 503. No internal error message reaches the caller.
+6. The protected-write inventory test lists the new route, so any further write route still needs a deliberate change.
+7. Remaining work: the server composition does not yet build this endpoint from production configuration, and query routes are not added. Both are next.
+8. The new test fails on the previous code and passes on the new code. The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

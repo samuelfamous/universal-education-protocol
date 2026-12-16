@@ -7,6 +7,7 @@ const EVENT_SUBMISSION_PATH = "/api/v1/events";
 const SIGNING_KEY_LIFECYCLE_PATH = "/api/v1/authority/signing-keys";
 const GOVERNANCE_ENVELOPE_PATH = "/api/v1/authority/governance-envelopes";
 const RECORDS_EXCHANGE_PATH = "/api/v1/records/exchanges";
+const DOMAIN_COMMAND_PATH = "/api/v1/domain/commands";
 const DEFAULT_MAX_REQUEST_BODY_BYTES = 1048576;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 256;
 const MAX_URL_LENGTH = 2048;
@@ -146,6 +147,7 @@ export function createHttpApplication({
   manageRecordsExchange,
   manageRecordsReconciliation,
   manageOfflinePlatform,
+  executeDomainCommand,
   authenticateRequest,
   isDraining = () => false,
   operationalMonitor = null,
@@ -176,7 +178,10 @@ export function createHttpApplication({
   if (manageOfflinePlatform !== undefined && typeof manageOfflinePlatform !== "function") {
     throw new TypeError("manageOfflinePlatform must be a function when provided");
   }
-  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function" || typeof manageRecordsExchange === "function" || typeof manageRecordsReconciliation === "function" || typeof manageOfflinePlatform === "function") && typeof authenticateRequest !== "function") {
+  if (executeDomainCommand !== undefined && typeof executeDomainCommand !== "function") {
+    throw new TypeError("executeDomainCommand must be a function when provided");
+  }
+  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function" || typeof manageRecordsExchange === "function" || typeof manageRecordsReconciliation === "function" || typeof manageOfflinePlatform === "function" || typeof executeDomainCommand === "function") && typeof authenticateRequest !== "function") {
     throw new TypeError("authenticateRequest is required when protected endpoints are configured");
   }
   if (authenticateRequest !== undefined && typeof authenticateRequest !== "function") {
@@ -419,6 +424,59 @@ export function createHttpApplication({
           return;
         }
         sendJson(response, 503, { status: "error", error: { code: "submission_unavailable", message: "Event submission could not be authorized or completed" } }, requestId, request.method, {}, isDraining() === true);
+        return;
+      }
+
+      // Item 86: domain commands. Identity comes from the verified bearer token
+      // through the request-scoped identity, never from the body.
+      if (requestUrl.pathname === DOMAIN_COMMAND_PATH) {
+        const drain = isDraining() === true;
+        if (request.method !== "POST") {
+          sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, drain);
+          return;
+        }
+        if (typeof executeDomainCommand !== "function") {
+          request.resume();
+          sendJson(response, 503, { status: "error", error: { code: "domain_commands_unavailable", message: "Domain commands are not configured" } }, requestId, request.method, {}, drain);
+          return;
+        }
+        let authentication;
+        try {
+          authentication = await authenticateRequest(request);
+        } catch {
+          authentication = { status: "unavailable" };
+        }
+        if (authentication?.status === "unauthenticated") {
+          request.resume();
+          sendJson(response, 401, { status: "error", error: { code: "authentication_required", message: "A valid bearer token is required" } }, requestId, request.method, { "www-authenticate": "Bearer realm=\"uep-api\"" }, drain);
+          return;
+        }
+        if (authentication?.status !== "authenticated" || !isVerifiedPrincipal(authentication.principal)) {
+          request.resume();
+          sendJson(response, 503, { status: "error", error: { code: "authentication_unavailable", message: "Request authentication could not be verified" } }, requestId, request.method, {}, drain);
+          return;
+        }
+        const parsed = await readJsonBody(request, maxBytes, bodyTimeoutMs);
+        if (!parsed.ok) {
+          sendJson(response, parsed.statusCode, { status: "error", error: { code: parsed.code, message: parsed.message } }, requestId, request.method, {}, drain);
+          return;
+        }
+        let result;
+        try {
+          result = await executeDomainCommand({ command: parsed.value, requestId, authenticatedPrincipal: authentication.principal });
+        } catch {
+          result = null;
+        }
+        const code = typeof result?.code === "string" ? result.code : null;
+        if (result?.status === "accepted") {
+          sendJson(response, 200, { status: "accepted", data: result.data ?? null }, requestId, request.method, {}, drain);
+        } else if (result?.status === "denied") {
+          sendJson(response, 403, { status: "error", error: { code: code ?? "domain_command_forbidden", message: "The domain command is not authorized" } }, requestId, request.method, {}, drain);
+        } else if (result?.status === "rejected") {
+          sendJson(response, 400, { status: "error", error: { code: code ?? "invalid_domain_command", message: "The domain command was rejected" } }, requestId, request.method, {}, drain);
+        } else {
+          sendJson(response, 503, { status: "error", error: { code: "domain_command_unavailable", message: "The domain command could not be completed" } }, requestId, request.method, {}, drain);
+        }
         return;
       }
 
