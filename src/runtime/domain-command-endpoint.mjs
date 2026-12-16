@@ -29,26 +29,38 @@ const DENIED_CODES = new Set(["UEP_AUTHORIZATION_DENIED", "IDENTITY_VERIFICATION
 const REJECTED_PREFIXES = ["INVALID_", "UNKNOWN_", "HANDLER_NOT_REGISTERED", "MISSING_REQUIRED_FIELD", "CAPABILITY_", "EXECUTION_MODE_", "CALLER_TIMESTAMP_REFUSED"];
 
 export function createDomainCommandEndpoint({ requestScopedIdentity, dispatchCommand } = {}) {
+  if (typeof dispatchCommand !== "function") throw new TypeError("DOMAIN_ENDPOINT_DISPATCH_REQUIRED: dispatchCommand is required.");
+  return createDomainEndpoint({ requestScopedIdentity, kind: "command", dispatch: dispatchCommand });
+}
+
+// Item 87: queries follow the same identity rules. A query names query_name.
+export function createDomainQueryEndpoint({ requestScopedIdentity, dispatchQuery } = {}) {
+  if (typeof dispatchQuery !== "function") throw new TypeError("DOMAIN_ENDPOINT_DISPATCH_REQUIRED: dispatchQuery is required.");
+  const run = createDomainEndpoint({ requestScopedIdentity, kind: "query", dispatch: dispatchQuery });
+  return ({ query, requestId, authenticatedPrincipal } = {}) => run({ command: query, requestId, authenticatedPrincipal });
+}
+
+function createDomainEndpoint({ requestScopedIdentity, kind, dispatch }) {
   if (typeof requestScopedIdentity?.runWithAuthenticatedPrincipal !== "function" || typeof requestScopedIdentity?.resolveVerifiedActor !== "function") {
     throw new TypeError("DOMAIN_ENDPOINT_IDENTITY_REQUIRED: a request-scoped identity is required.");
   }
-  if (typeof dispatchCommand !== "function") throw new TypeError("DOMAIN_ENDPOINT_DISPATCH_REQUIRED: dispatchCommand is required.");
+  const nameField = kind === "query" ? "query_name" : "command_name";
 
-  return async function executeDomainCommand({ command, requestId, authenticatedPrincipal } = {}) {
+  return async function executeDomainCapability({ command, requestId, authenticatedPrincipal } = {}) {
     if (command === null || typeof command !== "object" || Array.isArray(command)) {
-      return { status: "rejected", code: "INVALID_COMMAND" };
+      return { status: "rejected", code: kind === "query" ? "INVALID_QUERY" : "INVALID_COMMAND" };
     }
     const refused = REFUSED_BODY_FIELDS.find((f) => Object.prototype.hasOwnProperty.call(command, f));
     if (refused) return { status: "rejected", code: "CALLER_IDENTITY_FIELDS_REFUSED" };
     const domainId = text(command.domain_id);
-    const commandName = text(command.command_name);
+    const commandName = text(command[nameField]);
     const actorRef = text(command.actor_ref);
     const tenantId = text(command.tenant_id);
     const institutionId = text(command.institution_id);
-    if (!domainId || !commandName || !actorRef || !tenantId) return { status: "rejected", code: "INVALID_COMMAND" };
+    if (!domainId || !commandName || !actorRef || !tenantId) return { status: "rejected", code: kind === "query" ? "INVALID_QUERY" : "INVALID_COMMAND" };
     if (command.execution_mode !== undefined && command.execution_mode !== "ONLINE") return { status: "rejected", code: "ONLINE_COMMANDS_ONLY" };
     const payload = command.payload ?? {};
-    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return { status: "rejected", code: "INVALID_COMMAND" };
+    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return { status: "rejected", code: kind === "query" ? "INVALID_QUERY" : "INVALID_COMMAND" };
 
     try {
       return await requestScopedIdentity.runWithAuthenticatedPrincipal(authenticatedPrincipal, async () => {
@@ -65,7 +77,7 @@ export function createDomainCommandEndpoint({ requestScopedIdentity, dispatchCom
         });
         let outcome;
         try {
-          outcome = await dispatchCommand({ domain_id: domainId, command_name: commandName, execution_mode: "ONLINE", actor_context: actorContext, payload });
+          outcome = await dispatch({ domain_id: domainId, [nameField]: commandName, execution_mode: "ONLINE", actor_context: actorContext, payload });
         } catch (err) {
           const code = codeOf(err);
           if (code && DENIED_CODES.has(code)) return { status: "denied", code };
@@ -77,7 +89,7 @@ export function createDomainCommandEndpoint({ requestScopedIdentity, dispatchCom
           data: {
             dispatch_id: outcome?.dispatch_id ?? null,
             domain_id: domainId,
-            command_name: commandName,
+            [nameField]: commandName,
             authoritative_acceptance: outcome?.authoritative_acceptance === true,
             result: outcome?.data ?? null,
           },

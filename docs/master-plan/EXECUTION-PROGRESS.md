@@ -1797,6 +1797,19 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 87: Domain query route with the same verified-identity rules
+
+Branch: `feat/domain-query-endpoint`, based on `feat/domain-command-endpoint`
+
+Acceptance criteria:
+1. `POST /api/v1/domain/queries` runs a domain query (query_name) under the same rules as item 86. It needs a verified bearer token, the claims must match the server-resolved identity, roles come from the server, and a body cannot supply identity fields.
+2. Commands and queries share one implementation, so the identity rules cannot drift apart.
+3. A query result never reports authoritative acceptance. A denied query reaches no handler.
+4. The protected-write inventory lists the new route.
+5. The new test fails on the previous code and passes on the new code. The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

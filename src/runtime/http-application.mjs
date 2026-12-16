@@ -8,6 +8,7 @@ const SIGNING_KEY_LIFECYCLE_PATH = "/api/v1/authority/signing-keys";
 const GOVERNANCE_ENVELOPE_PATH = "/api/v1/authority/governance-envelopes";
 const RECORDS_EXCHANGE_PATH = "/api/v1/records/exchanges";
 const DOMAIN_COMMAND_PATH = "/api/v1/domain/commands";
+const DOMAIN_QUERY_PATH = "/api/v1/domain/queries";
 const DEFAULT_MAX_REQUEST_BODY_BYTES = 1048576;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 256;
 const MAX_URL_LENGTH = 2048;
@@ -148,6 +149,7 @@ export function createHttpApplication({
   manageRecordsReconciliation,
   manageOfflinePlatform,
   executeDomainCommand,
+  executeDomainQuery,
   authenticateRequest,
   isDraining = () => false,
   operationalMonitor = null,
@@ -181,7 +183,10 @@ export function createHttpApplication({
   if (executeDomainCommand !== undefined && typeof executeDomainCommand !== "function") {
     throw new TypeError("executeDomainCommand must be a function when provided");
   }
-  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function" || typeof manageRecordsExchange === "function" || typeof manageRecordsReconciliation === "function" || typeof manageOfflinePlatform === "function" || typeof executeDomainCommand === "function") && typeof authenticateRequest !== "function") {
+  if (executeDomainQuery !== undefined && typeof executeDomainQuery !== "function") {
+    throw new TypeError("executeDomainQuery must be a function when provided");
+  }
+  if ((typeof submitEvent === "function" || typeof manageSigningKey === "function" || typeof recordGovernanceEnvelope === "function" || typeof manageRecordsExchange === "function" || typeof manageRecordsReconciliation === "function" || typeof manageOfflinePlatform === "function" || typeof executeDomainCommand === "function" || typeof executeDomainQuery === "function") && typeof authenticateRequest !== "function") {
     throw new TypeError("authenticateRequest is required when protected endpoints are configured");
   }
   if (authenticateRequest !== undefined && typeof authenticateRequest !== "function") {
@@ -429,15 +434,17 @@ export function createHttpApplication({
 
       // Item 86: domain commands. Identity comes from the verified bearer token
       // through the request-scoped identity, never from the body.
-      if (requestUrl.pathname === DOMAIN_COMMAND_PATH) {
+      if (requestUrl.pathname === DOMAIN_COMMAND_PATH || requestUrl.pathname === DOMAIN_QUERY_PATH) {
         const drain = isDraining() === true;
+        const isQuery = requestUrl.pathname === DOMAIN_QUERY_PATH;
+        const execute = isQuery ? executeDomainQuery : executeDomainCommand;
         if (request.method !== "POST") {
           sendJson(response, 405, { status: "error", error: { code: "method_not_allowed", message: "Method not allowed" } }, requestId, request.method, {}, drain);
           return;
         }
-        if (typeof executeDomainCommand !== "function") {
+        if (typeof execute !== "function") {
           request.resume();
-          sendJson(response, 503, { status: "error", error: { code: "domain_commands_unavailable", message: "Domain commands are not configured" } }, requestId, request.method, {}, drain);
+          sendJson(response, 503, { status: "error", error: { code: isQuery ? "domain_queries_unavailable" : "domain_commands_unavailable", message: "This domain route is not configured" } }, requestId, request.method, {}, drain);
           return;
         }
         let authentication;
@@ -463,7 +470,9 @@ export function createHttpApplication({
         }
         let result;
         try {
-          result = await executeDomainCommand({ command: parsed.value, requestId, authenticatedPrincipal: authentication.principal });
+          result = isQuery
+            ? await execute({ query: parsed.value, requestId, authenticatedPrincipal: authentication.principal })
+            : await execute({ command: parsed.value, requestId, authenticatedPrincipal: authentication.principal });
         } catch {
           result = null;
         }

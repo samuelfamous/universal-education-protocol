@@ -18,6 +18,8 @@ test("Phase 18.2 protected-write inventory: HTTP surface exposes only expected w
     "/api/v1/records/exchanges",
     // Item 86: domain commands, run with server-verified identity only.
     "/api/v1/domain/commands",
+    // Item 87: domain queries, same identity rules; reads only.
+    "/api/v1/domain/queries",
       "/api/v1/records/reconciliation/cases"
   ]);
 });
