@@ -1913,6 +1913,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 95: Membership changes reach the identity authority used at sign-in
+
+Branch: `feat/membership-write-through`, based on `feat/academic-term-revisions`
+
+Acceptance criteria:
+1. The identity authority stays the source of truth for access: it is what the request-scoped identity resolver reads, and federation provisioning already writes it. The identity and institutions slice keeps roles and history. A new writer (`src/authorization/sqlite-membership-authority-writer.mjs`) applies the slice's membership status to the authority, and the slice calls it inside its own transaction through an optional `membershipAuthority`.
+2. ACTIVE makes the authority membership active (adding a tenant membership if missing). SUSPENDED suspends it. ENDED and REVOKED end it and revoke the person's role assignments at that institution, as federation deprovisioning does. INVITED gives no access. Each change advances the tenant authority revision when one exists.
+3. A registered member is accepted at sign-in. After revocation or suspension the same request is refused. Reinstatement restores access.
+4. Fail closed: if the authority write fails, the slice change rolls back and is refused with MEMBERSHIP_AUTHORITY_WRITE_FAILED. A revocation is never recorded while access continues, and access is never granted without a record.
+5. A domain membership record cannot create identities or grant authorization roles. A person unknown to the authority cannot be made a member, and the slice role is not an authorization role grant.
+6. A slice built without the writer behaves as before. The membership routes are not bound yet; that is the next item.
+7. The new test fails on the previous code (6 of 7) and passes on the new code. The full suite passes (888 tests). The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

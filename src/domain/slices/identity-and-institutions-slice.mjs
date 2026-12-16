@@ -75,9 +75,13 @@ export function createIdentityAndInstitutionsSlice({
   dataBoundary,
   offlineBridge = null,
   now = () => Date.now(),
+  membershipAuthority = null,
 }) {
   if (!sharedServices || !dataBoundary) {
     throw new Error("SLICE_DEPENDENCY_MISSING: sharedServices and dataBoundary are required.");
+  }
+  if (membershipAuthority !== null && typeof membershipAuthority?.applyMembershipStatus !== "function") {
+    throw new TypeError("MEMBERSHIP_AUTHORITY_INVALID: membershipAuthority must provide applyMembershipStatus.");
   }
 
   const db = new DatabaseSync(dbPath);
@@ -205,6 +209,17 @@ export function createIdentityAndInstitutionsSlice({
     db.exec("BEGIN IMMEDIATE");
     try {
       upsertMembershipStmt.run(tenant_id, institution_id, target_actor_id, role, status, changedAt, evidenceRef);
+      // Item 95: with an identity authority configured, the same change is
+      // applied there before this record commits. If the authority refuses or
+      // fails, this record rolls back too, so a revocation is never recorded
+      // while access continues, and access is never granted without a record.
+      if (membershipAuthority) {
+        try {
+          membershipAuthority.applyMembershipStatus({ tenant_id, institution_id, actor_ref: target_actor_id, status });
+        } catch (err) {
+          throw new Error(`MEMBERSHIP_AUTHORITY_WRITE_FAILED: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       const { seq } = nextMembershipSeqStmt.get(tenant_id, institution_id, target_actor_id);
       insertMembershipHistoryStmt.run(
         tenant_id,
