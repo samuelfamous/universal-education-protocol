@@ -483,6 +483,8 @@ export function createHttpApplication({
           sendJson(response, 403, { status: "error", error: { code: code ?? "domain_command_forbidden", message: "The domain command is not authorized" } }, requestId, request.method, {}, drain);
         } else if (result?.status === "rejected") {
           sendJson(response, 400, { status: "error", error: { code: code ?? "invalid_domain_command", message: "The domain command was rejected" } }, requestId, request.method, {}, drain);
+        } else if (result?.status === "conflict") {
+          sendJson(response, 409, { status: "error", error: { code: code ?? "domain_command_conflict", message: "The record changed or already exists; read it again before changing it" } }, requestId, request.method, {}, drain);
         } else {
           sendJson(response, 503, { status: "error", error: { code: "domain_command_unavailable", message: "The domain command could not be completed" } }, requestId, request.method, {}, drain);
         }

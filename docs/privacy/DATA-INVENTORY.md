@@ -99,7 +99,7 @@ Tables: 168. Modules: 37.
 
 | Table | Columns | May identify a person | Free text | Classification | Retention |
 |---|---|---|---|---|---|
-| governance_academic_terms | tenant_id, institution_id, term_id, label, starts_on, ends_on, status, updated_at, authority_evidence_ref | none found | none found | NOT_DECLARED | NOT_DECLARED |
+| governance_academic_terms | tenant_id, institution_id, term_id, label, starts_on, ends_on, status, updated_at, authority_evidence_ref, revision | none found | none found | NOT_DECLARED | NOT_DECLARED |
 | governance_policy_revisions | tenant_id, institution_id, policy_key, revision, quorum_approvals_json, rules_json, published_at, authority_evidence_ref, effective_from | none found | quorum_approvals_json, rules_json | NOT_DECLARED | NOT_DECLARED |
 | identity_membership_history | tenant_id, institution_id, actor_id, change_seq, change_type, previous_role, previous_status, role, status, reason, changed_by, changed_at, evidence_ref | actor_id, changed_by | reason | NOT_DECLARED | NOT_DECLARED |
 | identity_memberships | tenant_id, institution_id, actor_id, role, status, updated_at, authority_evidence_ref | actor_id | none found | NOT_DECLARED | NOT_DECLARED |

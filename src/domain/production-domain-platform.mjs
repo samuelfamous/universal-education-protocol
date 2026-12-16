@@ -177,7 +177,7 @@ export async function createProductionDomainPlatform({
   // are recorded in EXECUTION-PROGRESS.md (item 93).
   const institutionArgs = (ctx) => ({ actor: ctx, tenant_id: ctx.tenant_id, institution_id: ctx.institution_id });
   bind("command", "institution_governance", "configure_academic_term", async ({ payload, ctx }) => {
-    const r = await institutions.configureAcademicTerm({ ...institutionArgs(ctx), term_id: payload.term_id, label: payload.label, starts_on: payload.starts_at, ends_on: payload.ends_at, status: payload.status, updated_at: payload.updated_at ?? null });
+    const r = await institutions.configureAcademicTerm({ ...institutionArgs(ctx), term_id: payload.term_id, label: payload.label, starts_on: payload.starts_at, ends_on: payload.ends_at, status: payload.status, updated_at: payload.updated_at ?? null, expected_revision: payload.expected_revision ?? 0 });
     return { authoritative_acceptance: true, data: r };
   });
   bind("query", "institution_governance", "get_active_policy", async ({ payload, ctx }) => institutions.getActivePolicyRevision({ ...institutionArgs(ctx), policy_key: payload.policy_key }));

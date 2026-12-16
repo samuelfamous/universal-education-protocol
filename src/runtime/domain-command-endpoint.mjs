@@ -82,6 +82,9 @@ function createDomainEndpoint({ requestScopedIdentity, kind, dispatch }) {
           const code = codeOf(err);
           if (code && DENIED_CODES.has(code)) return { status: "denied", code };
           if (code && REJECTED_PREFIXES.some((p) => code.startsWith(p))) return { status: "rejected", code };
+          // A conflict means the record changed or already exists: the caller
+          // must read it again, not retry blindly, so it is not "unavailable".
+          if (code && (code.endsWith("_CONFLICT") || code.startsWith("CONFLICT_"))) return { status: "conflict", code };
           return { status: "unavailable", code: "DOMAIN_COMMAND_FAILED" };
         }
         return {

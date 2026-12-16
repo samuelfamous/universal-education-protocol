@@ -1899,6 +1899,20 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 94: Academic terms name the revision they change, and conflicts answer 409
+
+Branch: `feat/academic-term-revisions`, based on `feat/governance-and-safeguarding-bindings`
+
+Acceptance criteria:
+1. Academic terms have a revision. A new term is created at revision 1 with `expected_revision` 0 (the default). Changing a term requires `expected_revision` equal to its current revision, written with a compare-and-set UPDATE ... WHERE revision = ?. Anything else is refused with ACADEMIC_TERM_REVISION_CONFLICT and the stored term is unchanged. Before this item a second write silently replaced the first (follow-up 5 of item 93).
+2. Databases created before revisions existed gain the column through an ALTER migration, and their terms are read as revision 1.
+3. The `configure_academic_term` route passes `expected_revision` through.
+4. Over the web, a domain error whose code ends in `_CONFLICT` (or starts with `CONFLICT_`) answers 409 with its code, so the caller reads the record again rather than retrying. Before this item such errors answered 503, which invites blind retries.
+5. The data inventory and the conformance report are regenerated. The conformance report's only changes are test counts.
+6. The new test fails on the previous code (4 of 4) and passes on the new code. The full suite passes (881 tests). The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

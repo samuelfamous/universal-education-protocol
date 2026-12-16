@@ -145,6 +145,7 @@ export function createIdentityAndInstitutionsSlice({
       status TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       authority_evidence_ref TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
       PRIMARY KEY (tenant_id, institution_id, term_id)
     );
   `);
@@ -154,6 +155,11 @@ export function createIdentityAndInstitutionsSlice({
   const policyColumns = db.prepare("PRAGMA table_info(governance_policy_revisions)").all().map((c) => c.name);
   if (!policyColumns.includes("effective_from")) {
     db.exec("ALTER TABLE governance_policy_revisions ADD COLUMN effective_from TEXT");
+  }
+  // Terms stored before revisions existed are treated as revision 1.
+  const termColumns = db.prepare("PRAGMA table_info(governance_academic_terms)").all().map((c) => c.name);
+  if (!termColumns.includes("revision")) {
+    db.exec("ALTER TABLE governance_academic_terms ADD COLUMN revision INTEGER NOT NULL DEFAULT 1");
   }
 
   const upsertMembershipStmt = db.prepare(`
@@ -246,17 +252,18 @@ export function createIdentityAndInstitutionsSlice({
     LIMIT 1
   `);
 
-  const upsertTermStmt = db.prepare(`
+  // A term is created once and then changed only by naming the revision being
+  // changed (compare-and-set); two administrators cannot overwrite each other.
+  const insertTermStmt = db.prepare(`
     INSERT INTO governance_academic_terms (
-      tenant_id, institution_id, term_id, label, starts_on, ends_on, status, updated_at, authority_evidence_ref
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(tenant_id, institution_id, term_id) DO UPDATE SET
-      label = excluded.label,
-      starts_on = excluded.starts_on,
-      ends_on = excluded.ends_on,
-      status = excluded.status,
-      updated_at = excluded.updated_at,
-      authority_evidence_ref = excluded.authority_evidence_ref
+      tenant_id, institution_id, term_id, label, starts_on, ends_on, status, updated_at, authority_evidence_ref, revision
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ON CONFLICT(tenant_id, institution_id, term_id) DO NOTHING
+  `);
+  const updateTermStmt = db.prepare(`
+    UPDATE governance_academic_terms
+    SET label = ?, starts_on = ?, ends_on = ?, status = ?, updated_at = ?, authority_evidence_ref = ?, revision = revision + 1
+    WHERE tenant_id = ? AND institution_id = ? AND term_id = ? AND revision = ?
   `);
 
   const listMembershipsStmt = db.prepare(`
@@ -274,7 +281,7 @@ export function createIdentityAndInstitutionsSlice({
   `);
 
   const getTermStmt = db.prepare(`
-    SELECT tenant_id, institution_id, term_id, label, starts_on, ends_on, status, updated_at, authority_evidence_ref
+    SELECT tenant_id, institution_id, term_id, label, starts_on, ends_on, status, updated_at, authority_evidence_ref, revision
     FROM governance_academic_terms
     WHERE tenant_id = ? AND institution_id = ? AND term_id = ?
   `);
@@ -849,9 +856,13 @@ export function createIdentityAndInstitutionsSlice({
     ends_on,
     status = "ACTIVE",
     updated_at = null,
+    expected_revision = 0,
   }) {
     if (updated_at !== null && updated_at !== undefined) {
       throw new Error("CALLER_TIMESTAMP_REFUSED: updated_at is set by the server.");
+    }
+    if (!Number.isInteger(expected_revision) || expected_revision < 0) {
+      throw new Error("INVALID_SLICE_INPUT: expected_revision must be a whole number from 0 (0 creates the term).");
     }
     updated_at = new Date(now()).toISOString();
     assertNonEmptyString(term_id, "term_id");
@@ -872,17 +883,15 @@ export function createIdentityAndInstitutionsSlice({
       payload: commandPayload,
     });
 
-    upsertTermStmt.run(
-      tenant_id,
-      institution_id,
-      term_id,
-      label,
-      starts_on,
-      ends_on,
-      status,
-      updated_at,
-      authz.evidence_ref
-    );
+    const write = expected_revision === 0
+      ? insertTermStmt.run(tenant_id, institution_id, term_id, label, starts_on, ends_on, status, updated_at, authz.evidence_ref)
+      : updateTermStmt.run(label, starts_on, ends_on, status, updated_at, authz.evidence_ref, tenant_id, institution_id, term_id, expected_revision);
+    if (write.changes !== 1) {
+      const current = getTermStmt.get(tenant_id, institution_id, term_id);
+      throw new Error(
+        `ACADEMIC_TERM_REVISION_CONFLICT: Term ${term_id} is at revision ${current ? current.revision : 0}, not ${expected_revision}; read it again before changing it.`
+      );
+    }
 
     sharedServices.audit.recordAuditEntry({
       domain_id: "institution_governance",
