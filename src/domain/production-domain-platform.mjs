@@ -58,11 +58,15 @@ export async function createProductionDomainPlatform({
   dataDir = null,
   authorizeUepAction,
   identityAuthorityRepository,
+  membershipAuthorityWriter = null,
 } = {}) {
   const production = env?.NODE_ENV === "production";
   if (typeof authorizeUepAction !== "function") throw new TypeError("DOMAIN_POLICY_DECISION_REQUIRED: authorizeUepAction is required.");
   if (identityAuthorityRepository === null || typeof identityAuthorityRepository !== "object") {
     throw new TypeError("REQUEST_IDENTITY_REPOSITORY_REQUIRED: the identity authority repository is required.");
+  }
+  if (membershipAuthorityWriter !== null && typeof membershipAuthorityWriter?.applyMembershipStatus !== "function") {
+    throw new TypeError("MEMBERSHIP_AUTHORITY_INVALID: membershipAuthorityWriter must provide applyMembershipStatus.");
   }
   if (production && (typeof dataDir !== "string" || dataDir.trim() === "")) {
     throw new Error("DOMAIN_DATA_DIR_REQUIRED: production domain slices need a data directory; they never run in memory.");
@@ -94,7 +98,7 @@ export async function createProductionDomainPlatform({
   const wave1 = createWave1SchoolOperationsSlice({ dbPath: dbPath("school-operations"), sharedServices });
   const wave3 = createWave3AiAndIntegrationsSlice({ dbPath: dbPath("ai-and-integrations"), sharedServices });
   const records = createAssessmentAndRecordsSlice({ dbPath: dbPath("assessment-and-records"), sharedServices, dataBoundary: platform.dataBoundary });
-  const institutions = createIdentityAndInstitutionsSlice({ dbPath: dbPath("identity-and-institutions"), sharedServices, dataBoundary: platform.dataBoundary });
+  const institutions = createIdentityAndInstitutionsSlice({ dbPath: dbPath("identity-and-institutions"), sharedServices, dataBoundary: platform.dataBoundary, membershipAuthority: membershipAuthorityWriter });
   const safeguarding = createSafeguardingAndTransportationSlice({ dbPath: dbPath("safeguarding-and-transportation"), sharedServices, dataBoundary: platform.dataBoundary });
   const accepted = (r) => ({ authoritative_acceptance: r?.authoritative_acceptance === true, data: r });
 
@@ -190,6 +194,23 @@ export async function createProductionDomainPlatform({
     return accepted(await safeguarding.recordTransportRouteEvent({ context: ctx, event: { ...event, event_type: checkpoint_type } }));
   });
 
+  // Item 96: membership changes are bound only when they write through to the
+  // identity authority (item 95). Without the writer a revocation could not
+  // remove access, so the capabilities stay unbound and are refused.
+  const membershipCapabilities = [];
+  if (membershipAuthorityWriter !== null) {
+    bind("command", "identity_and_access", "register_membership", async ({ payload, ctx }) => {
+      const r = await institutions.registerMembership({ ...institutionArgs(ctx), target_actor_id: payload.actor_ref, role: payload.role, status: payload.status ?? "ACTIVE", occurred_at: payload.occurred_at ?? null });
+      return { authoritative_acceptance: true, data: r };
+    });
+    bind("command", "identity_and_access", "revoke_membership", async ({ payload, ctx }) => {
+      const r = await institutions.revokeMembership({ ...institutionArgs(ctx), target_actor_id: payload.actor_ref, reason: payload.reason, occurred_at: payload.occurred_at ?? null });
+      return { authoritative_acceptance: true, data: r };
+    });
+    bind("query", "identity_and_access", "get_actor_membership", async ({ payload, ctx }) => institutions.getActorMembership({ ...institutionArgs(ctx), target_actor_id: payload.actor_ref }));
+    membershipCapabilities.push("identity_and_access.register_membership", "identity_and_access.revoke_membership", "identity_and_access.get_actor_membership");
+  }
+
   return Object.freeze({
     dispatchCommand: platform.dispatchCommand,
     dispatchQuery: platform.dispatchQuery,
@@ -224,6 +245,7 @@ export async function createProductionDomainPlatform({
       "institution_governance.get_active_policy",
       "child_safeguarding.log_safeguarding_incident",
       "child_safeguarding.record_transit_checkpoint",
+      ...membershipCapabilities,
     ]),
   });
 }

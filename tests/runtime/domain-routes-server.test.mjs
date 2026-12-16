@@ -319,3 +319,48 @@ test("without a domain platform factory, the domain routes answer unavailable", 
 test("a domain platform factory must be a function", () => {
   assert.throws(() => createServerRuntime({ env: { NODE_ENV: "test" }, domainPlatformFactory: "nope" }), /domainPlatformFactory must be a function/);
 });
+
+// Item 96: membership changes made through the running server change who is
+// accepted at sign-in. The factory receives a membership writer built on the
+// identity authority's database.
+test("a member revoked through the server's domain routes is refused on their next request", async (t) => {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  globalThis.__domainE2EJwk = { ...publicKey.export({ format: "jwk" }), kid: "records-key-1", use: "sig", alg: "RS256" };
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "uep-domain-members-"));
+  const calls = [];
+  const runtime = runtimeWith({
+    port: 41198,
+    env: { UEP_DOMAIN_DATA_DIR: dataDir },
+    domainPlatformFactory: async (args) => {
+      calls.push(args);
+      return createProductionDomainPlatform({ env: args.env, dataDir: args.dataDir, authorizeUepAction: permit, identityAuthorityRepository: args.identityAuthorityRepository, membershipAuthorityWriter: args.membershipAuthorityWriter });
+    },
+  });
+  const address = await runtime.start();
+  t.after(() => runtime.stop());
+  assert.equal(typeof calls[0].membershipAuthorityWriter?.applyMembershipStatus, "function");
+  const base = `http://127.0.0.1:${address.port}/api/v1/domain`;
+  const nowSec = Math.floor(Date.parse(E2E_NOW_ISO) / 1000);
+  const token = (sub) => signRs256Jwt(privateKey, { iss: E2E_ISSUER, aud: E2E_AUDIENCE, sub, iat: nowSec - 10, exp: nowSec + 300 });
+  const post = async (route, body, sub) => {
+    const res = await fetch(`${base}/${route}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token(sub)}` }, body: JSON.stringify(body) });
+    return { status: res.status, body: await res.json() };
+  };
+  const scope = { tenant_id: "tenant-rec-001", institution_id: "inst-issuer-a" };
+  const asA = { actor_ref: "actor-registrar-a", ...scope };
+  const asB = { actor_ref: "actor-registrar-b", ...scope };
+  const bQuery = () => post("queries", { ...asB, domain_id: "finance_and_bursary", query_name: "get_learner_fee_balance", payload: { learner_ref: "learner-1", tenant_id: "tenant-rec-001" } }, "sub-registrar-b");
+
+  assert.equal((await bQuery()).status, 403, "not yet a member of this institution");
+  const registered = await post("commands", { ...asA, domain_id: "identity_and_access", command_name: "register_membership", payload: { ...scope, actor_ref: "actor-registrar-b", role: "REGISTRAR" } }, "sub-registrar-a");
+  assert.equal(registered.status, 200, JSON.stringify(registered.body));
+  assert.equal((await bQuery()).status, 200);
+  const membership = await post("queries", { ...asA, domain_id: "identity_and_access", query_name: "get_actor_membership", payload: { tenant_id: "tenant-rec-001", actor_ref: "actor-registrar-b" } }, "sub-registrar-a");
+  assert.equal(membership.status, 200, JSON.stringify(membership.body));
+  assert.match(JSON.stringify(membership.body.data.result), /ACTIVE/);
+  const revoked = await post("commands", { ...asA, domain_id: "identity_and_access", command_name: "revoke_membership", payload: { ...scope, actor_ref: "actor-registrar-b", reason: "Left the school." } }, "sub-registrar-a");
+  assert.equal(revoked.status, 200, JSON.stringify(revoked.body));
+  assert.equal((await bQuery()).status, 403, "the revoked member is refused");
+  const elsewhere = await post("queries", { actor_ref: "actor-registrar-b", tenant_id: "tenant-rec-001", institution_id: "inst-recipient-b", domain_id: "finance_and_bursary", query_name: "get_learner_fee_balance", payload: { learner_ref: "learner-1", tenant_id: "tenant-rec-001" } }, "sub-registrar-b");
+  assert.equal(elsewhere.status, 200, "membership at another institution is untouched");
+});

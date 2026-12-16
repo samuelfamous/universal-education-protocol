@@ -1928,6 +1928,20 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 96: Membership changes through the running server change who is accepted
+
+Branch: `feat/membership-routes`, based on `feat/membership-write-through`
+
+Acceptance criteria:
+1. `createProductionDomainPlatform` takes an optional `membershipAuthorityWriter` and gives it to the institutions slice. `register_membership`, `revoke_membership` and `get_actor_membership` are bound only when it is given. Without it they stay unbound and are refused, because a revocation could not remove access. A malformed writer is refused (MEMBERSHIP_AUTHORITY_INVALID).
+2. The person making the change is the verified actor. The payload's `actor_ref` names the member being changed.
+3. The server runtime builds the writer on the identity authority's own database and passes it to the domain platform factory.
+4. End to end through a running server with OIDC tokens: a person who is not a member of an institution is refused (403). After a registrar registers them through the domain route they are accepted (200), and the membership query shows ACTIVE. After the registrar revokes them, their next request is refused (403). Their membership at another institution is untouched.
+5. 33 capabilities are bound when the writer is present.
+6. The new tests fail on the previous code (2 of 6 across the two files; the others were already true) and pass on the new code. The full suite passes (891 tests). The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

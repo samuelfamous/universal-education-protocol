@@ -6,6 +6,7 @@ import { createRuntimeReadiness } from "./runtime-readiness.mjs";
 import { createOperationalMonitor } from "./operational-monitoring.mjs";
 import { createApplicationComposition } from "./application-composition.mjs";
 import { createDatabaseLifecycle } from "../persistence/database-lifecycle.mjs";
+import { createSqliteMembershipAuthorityWriter } from "../authorization/sqlite-membership-authority-writer.mjs";
 import { createEventLedgerLifecycle } from "../persistence/event-ledger-lifecycle.mjs";
 import { createIdentityAuthorityLifecycle } from "../persistence/identity-authority-lifecycle.mjs";
 import { createPolicyAuthorityLifecycle } from "../persistence/policy-authority-lifecycle.mjs";
@@ -320,7 +321,11 @@ export function createServerRuntime({
             err.code = "missing_configuration";
             throw err;
           }
-          domainPlatform = await domainPlatformFactory({ identityAuthorityRepository, dataDir, env });
+          // The membership writer shares the identity authority's database, so
+          // membership changes made through the domain routes change who is
+          // accepted at sign-in (items 95 and 96).
+          const membershipAuthorityWriter = createSqliteMembershipAuthorityWriter(database);
+          domainPlatform = await domainPlatformFactory({ identityAuthorityRepository, membershipAuthorityWriter, dataDir, env });
         }
 
         const candidateApplication = await applicationCompositionFactory({
