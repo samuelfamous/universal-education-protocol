@@ -1764,6 +1764,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 85: Labelled test stand-ins for pilot-institution values, refused in production
+
+Branch: `feat/pilot-stand-ins`, based on `feat/request-scoped-identity`
+
+Samuel asked on 2026-12-16 for stand-ins so the system can be exercised end to end now, with real values swapped in once a pilot institution supplies them.
+
+Acceptance criteria:
+1. All stand-ins live in one module, `src/pilot-rehearsal/stand-in-values.mjs`. They cover role holders, the threat-rating scale, reliability objectives for safeguarding and child release, the checkpoint holder, the three offline candidates and the pilot jurisdiction. Each is marked STAND_IN_NOT_REAL, and person references start with `rehearsal:`.
+2. `loadPilotValues` returns real values when they are supplied. It refuses real values that carry a stand-in marker, and under `NODE_ENV=production` it refuses to fall back to stand-ins (PILOT_VALUES_NOT_SUPPLIED). The stand-in checkpoint holder and the rehearsal itself are refused in production.
+3. `scripts/pilot-rehearsal.mjs` runs the governance paths end to end with the stand-ins. Offline classification is approved by a second person, and capture is permitted only with a grant. An unlisted workflow stays online-required. It also covers reliability profile and objective approval, a checkpoint published to the stand-in holder, and same-jurisdiction and other-jurisdiction transfer checks.
+4. The report is always REHEARSAL_NOT_EVIDENCE, with counts_as_evidence and counts_as_sign_off false. No stand-in is written into the threat model or any governance document.
+5. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
