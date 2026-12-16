@@ -164,6 +164,7 @@ function initSchema(db) {
   addColumn("connector_exchange_logs", "source_system_ref", "TEXT");
   addColumn("connector_exchange_logs", "remote_ref", "TEXT");
   addColumn("connector_exchange_logs", "retry_of", "TEXT");
+  addColumn("connector_exchange_logs", "data_category", "TEXT");
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_connector_exchange_single_retry
     ON connector_exchange_logs (tenant_id, institution_id, retry_of) WHERE retry_of IS NOT NULL`);
 }
@@ -172,6 +173,10 @@ export function createWave3AiAndIntegrationsSlice({
   dbPath = ":memory:",
   sharedServices = null,
   offlineBridge = null,
+  // Optional processor register (item 54). When given, an outbound exchange
+  // names the data category it sends, and the connector's vendor must be an
+  // approved processor for that category.
+  processorRegister = null,
 } = {}) {
   const db = new DatabaseSync(dbPath);
   initSchema(db);
@@ -233,6 +238,7 @@ export function createWave3AiAndIntegrationsSlice({
       status: row.status,
       remote_ref: row.remote_ref ?? null,
       retry_of: row.retry_of ?? null,
+      data_category: row.data_category ?? null,
       recorded_by: row.recorded_by,
       recorded_at: row.recorded_at,
       replayed,
@@ -550,6 +556,18 @@ export function createWave3AiAndIntegrationsSlice({
         throw new Error(`INVALID_FIELD: Unsupported exchange.direction ${exchange.direction}`);
       }
       const retryOf = exchange.retry_of ?? null;
+      const dataCategory = exchange.data_category ?? null;
+      if (dataCategory !== null) assertNonEmptyString(dataCategory, "exchange.data_category");
+      if (processorRegister && direction === "OUTBOUND" && dataCategory === null) {
+        throw new Error("INVALID_FIELD: exchange.data_category is required for an outbound exchange when processors are checked.");
+      }
+      const checkVendor = (vendorRef, stage) => {
+        if (!processorRegister || direction !== "OUTBOUND") return;
+        const pc = processorRegister.checkProcessor({ tenantId: context.tenant_id, institutionId: context.institution_id, processorRef: vendorRef, dataCategory });
+        if (!pc.permitted) {
+          throw new Error(`${pc.reason}: ${vendorRef} may not receive ${dataCategory}${stage}.`);
+        }
+      };
 
       const conn = readConnector(context.tenant_id, context.institution_id, exchange.connector_id);
       if (!conn) {
@@ -565,6 +583,7 @@ export function createWave3AiAndIntegrationsSlice({
       if (!supported.includes(exchange.contract_version)) {
         throw new Error(`CONNECTOR_CONTRACT_VERSION_UNSUPPORTED: ${exchange.connector_id} supports ${conn.contract_id} ${supported.join(", ")}, not ${exchange.contract_version}.`);
       }
+      checkVendor(conn.vendor_ref, "");
 
       const decision = await authorize({
         domainId: "integration_and_marketplace",
@@ -578,12 +597,14 @@ export function createWave3AiAndIntegrationsSlice({
       if (connNow.status !== "ACTIVE") {
         throw new Error(`CONNECTOR_NOT_ACTIVE: Connector ${exchange.connector_id} is ${connNow.status}.`);
       }
+      // The vendor may have lost approval while this call was authorized.
+      checkVendor(connNow.vendor_ref, " (approval changed while this exchange was authorized)");
 
       const existing = readExchange(context, exchange.exchange_id);
       if (existing) {
         const same = existing.connector_id === exchange.connector_id && existing.direction === direction
           && existing.payload_digest === exchange.payload_digest && existing.contract_version === exchange.contract_version
-          && (existing.retry_of ?? null) === retryOf;
+          && (existing.retry_of ?? null) === retryOf && (existing.data_category ?? null) === dataCategory;
         if (!same) {
           throw new Error(`CONNECTOR_EXCHANGE_ID_CONFLICT: ${exchange.exchange_id} was already used for a different exchange.`);
         }
@@ -611,11 +632,11 @@ export function createWave3AiAndIntegrationsSlice({
       db.prepare(`
         INSERT INTO connector_exchange_logs (
           tenant_id, institution_id, exchange_id, connector_id, direction,
-          payload_digest, recorded_by, recorded_at, contract_version, status, source_system_ref, retry_of
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          payload_digest, recorded_by, recorded_at, contract_version, status, source_system_ref, retry_of, data_category
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         context.tenant_id, context.institution_id, exchange.exchange_id, exchange.connector_id, direction,
-        exchange.payload_digest, context.actor_ref, now, exchange.contract_version, status, exchange.source_system_ref, retryOf
+        exchange.payload_digest, context.actor_ref, now, exchange.contract_version, status, exchange.source_system_ref, retryOf, dataCategory
       );
       exchangeEvent(context, exchange.exchange_id, "RECORDED", null, status, { evidence_ref: decision?.evidence_ref ?? null, retry_of: retryOf });
       return exchangeView(readExchange(context, exchange.exchange_id), false);

@@ -1710,6 +1710,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 82: Connector vendors are checked against the processor register (Stage 10.3, closes item 54 criterion 6)
+
+Branch: `feat/connector-processor-check`, based on `feat/definition-of-done-refresh-81`
+
+Item 54 checked AI providers against the processor register but left connector vendors unchecked. An outbound connector exchange sends institutional data to the vendor.
+
+Acceptance criteria:
+1. The integrations slice takes an optional processor register. When it is given, an outbound exchange must name its data category (INVALID_FIELD otherwise).
+2. An outbound exchange is refused when the connector's vendor is not an approved processor, is suspended, is overdue for review, or is not approved for that category. The register's reason is the error code, and nothing is recorded.
+3. The check runs before and after authorization, so a vendor suspended while the exchange was being authorized is refused.
+4. The data category is stored with the exchange, returned in its view, and part of the replay comparison.
+5. Inbound exchanges send nothing to the vendor and are not checked. Without a register, exchanges behave as before. Which vendors are approved, for which data, remains the institution's decision.
+6. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
