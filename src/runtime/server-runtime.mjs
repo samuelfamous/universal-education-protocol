@@ -47,6 +47,11 @@ export function createServerRuntime({
   migrations = SQLITE_MIGRATIONS,
   applicationCompositionFactory = createApplicationComposition,
   applicationCompositionOptions = null,
+  // Item 90: optional factory for the OmniEd domain platform. It is called
+  // once the identity authority repository exists, with the domain data
+  // directory from UEP_DOMAIN_DATA_DIR, and its result is composed as the
+  // domain platform behind the domain routes.
+  domainPlatformFactory = null,
   distributedConsistency = null,
   operationalMonitor = null,
   operationalMonitorOptions = null,
@@ -65,6 +70,10 @@ export function createServerRuntime({
 
   if (typeof applicationCompositionFactory !== "function") {
     throw new TypeError("applicationCompositionFactory must be a function");
+  }
+
+  if (domainPlatformFactory !== null && typeof domainPlatformFactory !== "function") {
+    throw new TypeError("domainPlatformFactory must be a function or null");
   }
 
   if (
@@ -303,6 +312,17 @@ export function createServerRuntime({
         const effectiveDistributedConsistency =
           distributedConsistency ?? resolvedOptions.distributedConsistency ?? null;
 
+        let domainPlatform = null;
+        if (domainPlatformFactory !== null) {
+          const dataDir = typeof env?.UEP_DOMAIN_DATA_DIR === "string" && env.UEP_DOMAIN_DATA_DIR.trim() !== "" ? env.UEP_DOMAIN_DATA_DIR.trim() : null;
+          if (isProduction && dataDir === null) {
+            const err = new TypeError("UEP_DOMAIN_DATA_DIR is required in production when a domain platform is configured.");
+            err.code = "missing_configuration";
+            throw err;
+          }
+          domainPlatform = await domainPlatformFactory({ identityAuthorityRepository, dataDir, env });
+        }
+
         const candidateApplication = await applicationCompositionFactory({
           ...resolvedOptions,
           ...(effectiveOidcOptions !== undefined ? { oidcOptions: effectiveOidcOptions } : {}),
@@ -313,7 +333,8 @@ export function createServerRuntime({
           eventLedgerRepository,
           identityAuthorityRepository,
           policyAuthorityRepository,
-          keyLifecycleRepository
+          keyLifecycleRepository,
+          ...(domainPlatform !== null ? { domainPlatform } : {})
         });
 
         if (enforceProvenance) {

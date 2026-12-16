@@ -1840,6 +1840,19 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 90: The server builds the domain platform and serves the domain routes end to end
+
+Branch: `feat/domain-routes-server`, based on `feat/production-domain-platform`
+
+Acceptance criteria:
+1. The server runtime accepts an optional `domainPlatformFactory`. It is called once the identity authority repository exists, with the data directory from `UEP_DOMAIN_DATA_DIR`, and its result is composed as the domain platform.
+2. In production, a configured factory without `UEP_DOMAIN_DATA_DIR` fails composition (missing_configuration). Without a factory, the domain routes answer unavailable.
+3. Correction to item 88: the server runtime handed the domain routes to the bootstrap, but the bootstrap and HTTP server did not pass them on to the HTTP application, so the routes always answered "not configured" in a running server. Item 88's test exercised the composition only and did not catch this. The bootstrap and HTTP server now forward both routes.
+4. End to end through a running server with an OIDC bearer token: 401 without a token. A fee receipt is stored in the file-backed slice under the data directory, and the balance query returns it. A claim for an institution the actor is not a member of is refused with 403.
+5. The new test fails on the previous code and passes on the new code. The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

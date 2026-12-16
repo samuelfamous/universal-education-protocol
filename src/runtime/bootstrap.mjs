@@ -66,6 +66,8 @@ export function createRuntimeBootstrap({
   recordGovernanceEnvelope,
   manageRecordsExchange,
   manageRecordsReconciliation,
+  executeDomainCommand,
+  executeDomainQuery,
   serverFactory = createHttpServer,
   databaseLifecycle = null,
   lifecycle = null,
@@ -134,6 +136,8 @@ export function createRuntimeBootstrap({
     recordGovernanceEnvelope,
     manageRecordsExchange,
     manageRecordsReconciliation,
+    executeDomainCommand,
+    executeDomainQuery,
     authenticateRequest,
     operationalMonitor
   });

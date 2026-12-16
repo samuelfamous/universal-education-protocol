@@ -70,6 +70,8 @@ export function createHttpServer({
   recordGovernanceEnvelope,
   manageRecordsExchange,
   manageRecordsReconciliation,
+  executeDomainCommand,
+  executeDomainQuery,
   authenticateRequest,
   operationalMonitor = null
 } = {}) {
@@ -97,6 +99,8 @@ export function createHttpServer({
     recordGovernanceEnvelope,
     manageRecordsExchange,
     manageRecordsReconciliation,
+    executeDomainCommand,
+    executeDomainQuery,
     authenticateRequest,
     operationalMonitor,
     isDraining: () => state === SERVER_STATE.CLOSING || state === SERVER_STATE.CLOSED,
