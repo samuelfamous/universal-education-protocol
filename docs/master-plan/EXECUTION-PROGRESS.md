@@ -1747,6 +1747,23 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 84: Request-scoped verified identity for the domain layer (Principle 2.3, closes part of the trusted-identity limitation)
+
+Branch: `feat/request-scoped-identity`, based on `feat/governance-direction-recorded`
+
+The trusted-identity item left a limitation: the trusted-context providers are bound to one request's verified principal, but shared services take one identity resolver when built, so a server had no way to give the domain layer verified identity.
+
+Acceptance criteria:
+1. `createRequestScopedIdentity({ repository })` returns `runWithAuthenticatedPrincipal(principal, fn)` and a `resolveVerifiedActor` for shared services. The HTTP layer runs each request inside the scope with its externally verified principal.
+2. Inside a scope, identity is resolved from the server's identity authority (SQLite repository) and must match the caller's actor, tenant and institution claims exactly.
+3. Outside a scope there is no principal, and identity is unverified. With mandatory verified identity, shared services then refuse the operation (IDENTITY_VERIFICATION_FAILED).
+4. An unverified or missing principal cannot open a scope. A repository is required.
+5. Concurrent requests keep their own principals.
+6. Remaining limitation: no HTTP route exposes the domain slices yet, so nothing calls the scope in a running server. That route is the next step, and it must run inside this scope.
+7. The new test fails on the previous code and passes on the new code. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
