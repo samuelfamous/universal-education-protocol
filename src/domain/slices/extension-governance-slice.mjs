@@ -35,6 +35,7 @@ export const PROTECTED_HUMAN_DECISION_ACTIONS = Object.freeze([
   "credentials.issue",
   "credentials.revoke",
   "publish_policy_revision",
+  "record_policy_approval",
   "revoke_membership",
   "suspend_membership",
   "reinstate_membership",

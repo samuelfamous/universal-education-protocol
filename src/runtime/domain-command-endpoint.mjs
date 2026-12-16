@@ -26,7 +26,7 @@ function codeOf(err) {
 }
 
 const DENIED_CODES = new Set(["UEP_AUTHORIZATION_DENIED", "IDENTITY_VERIFICATION_FAILED", "HUMAN_AUTHORITY_REQUIRED", "DECISION_EVIDENCE_MISSING", "OBLIGATIONS_UNVERIFIED"]);
-const REJECTED_PREFIXES = ["INVALID_", "UNKNOWN_", "HANDLER_NOT_REGISTERED", "MISSING_REQUIRED_FIELD", "CAPABILITY_", "EXECUTION_MODE_", "CALLER_TIMESTAMP_REFUSED"];
+const REJECTED_PREFIXES = ["INVALID_", "UNKNOWN_", "HANDLER_NOT_REGISTERED", "MISSING_REQUIRED_FIELD", "CAPABILITY_", "EXECUTION_MODE_", "CALLER_TIMESTAMP_REFUSED", "GOVERNANCE_", "POLICY_"];
 
 export function createDomainCommandEndpoint({ requestScopedIdentity, dispatchCommand } = {}) {
   if (typeof dispatchCommand !== "function") throw new TypeError("DOMAIN_ENDPOINT_DISPATCH_REQUIRED: dispatchCommand is required.");
@@ -81,10 +81,10 @@ function createDomainEndpoint({ requestScopedIdentity, kind, dispatch }) {
         } catch (err) {
           const code = codeOf(err);
           if (code && DENIED_CODES.has(code)) return { status: "denied", code };
-          if (code && REJECTED_PREFIXES.some((p) => code.startsWith(p))) return { status: "rejected", code };
           // A conflict means the record changed or already exists: the caller
           // must read it again, not retry blindly, so it is not "unavailable".
           if (code && (code.endsWith("_CONFLICT") || code.startsWith("CONFLICT_"))) return { status: "conflict", code };
+          if (code && REJECTED_PREFIXES.some((p) => code.startsWith(p))) return { status: "rejected", code };
           return { status: "unavailable", code: "DOMAIN_COMMAND_FAILED" };
         }
         return {

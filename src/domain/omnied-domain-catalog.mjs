@@ -453,6 +453,7 @@ dependencies: { domains: ["identity_and_access"], platform_services: ["uep_trust
 capabilities: {
 commands: {
 publish_policy_revision: { version: "1.0.0", required_fields: ["tenant_id", "institution_id", "policy_key", "revision"] },
+record_policy_approval: { version: "1.0.0", required_fields: ["tenant_id", "institution_id", "policy_key", "revision", "rules"] },
 configure_academic_term: { version: "1.0.0", required_fields: ["tenant_id", "institution_id", "term_id", "starts_at", "ends_at"] }
 },
 queries: {

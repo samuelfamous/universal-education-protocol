@@ -1956,6 +1956,22 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 98: Approvers record approvals through the web, and policies can be published
+
+Branch: `feat/contract-versions`, based on `feat/recorded-policy-approvals`
+
+Acceptance criteria:
+1. The catalogue declares `institution_governance.record_policy_approval` 1.0.0 (tenant_id, institution_id, policy_key, revision, rules). This is an additive change; no existing contract changes. The institution-scoped command test now lists commands introduced after the institution_id change; those start at 1.0.0.
+2. Recording a policy approval is a protected human decision: extensions cannot perform it.
+3. `record_policy_approval` and `publish_policy_revision` are bound with the membership capabilities, because approvers must be members recorded through the slice. Publication runs in recorded mode (item 97).
+4. End to end through the domain routes, as three signed-in people: an administrator registers two approvers, each records their own approval, and the administrator publishes. A publisher who names approvers is refused (400, POLICY_APPROVALS_MUST_BE_RECORDED). One approval is not a quorum (400, GOVERNANCE_QUORUM_REQUIRED). A backdated approval is refused, and an approver who tries to approve different rules gets 409 (POLICY_APPROVAL_CONFLICT).
+5. Domain errors starting GOVERNANCE_ or POLICY_ now answer 400 instead of 503. Conflict codes are classified before rejection codes, so POLICY_APPROVAL_CONFLICT answers 409.
+6. Not done, and why: the catalogue holds one version per capability name, so `issue_credential`, `record_score` and `record_learning_progress` cannot gain a new version next to the old one. A new version would replace the old contract. That is a breaking change for existing callers, including the phase 38.6 conformance tests and the experience orchestrator's navigation. It is left for Samuel to decide.
+7. The conformance report is regenerated (OM-D01 now declares 6 commands).
+8. The new test fails on the previous code (3 of 3) and passes on the new code. The full suite passes (901 tests). The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

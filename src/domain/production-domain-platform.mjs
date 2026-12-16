@@ -208,6 +208,19 @@ export async function createProductionDomainPlatform({
       return { authoritative_acceptance: true, data: r };
     });
     bind("query", "identity_and_access", "get_actor_membership", async ({ payload, ctx }) => institutions.getActorMembership({ ...institutionArgs(ctx), target_actor_id: payload.actor_ref }));
+    // Item 98: approvals are recorded by each approver as the verified actor,
+    // and publication counts only those (recorded mode, item 97). Approvers
+    // must be members known to the slice, so publication is bound with the
+    // membership capabilities.
+    bind("command", "institution_governance", "record_policy_approval", async ({ payload, ctx }) => {
+      const r = await institutions.recordPolicyApproval({ ...institutionArgs(ctx), policy_key: payload.policy_key, revision: payload.revision, rules: payload.rules, approved_at: payload.approved_at ?? null });
+      return { authoritative_acceptance: true, data: r };
+    });
+    bind("command", "institution_governance", "publish_policy_revision", async ({ payload, ctx }) => {
+      const r = await institutions.publishPolicyRevision({ ...institutionArgs(ctx), policy_key: payload.policy_key, revision: payload.revision, rules: payload.rules, quorum_approvals: payload.quorum_approvals, published_at: payload.published_at ?? null, effective_from: payload.effective_from ?? null });
+      return { authoritative_acceptance: true, data: r };
+    });
+    membershipCapabilities.push("institution_governance.record_policy_approval", "institution_governance.publish_policy_revision");
     membershipCapabilities.push("identity_and_access.register_membership", "identity_and_access.revoke_membership", "identity_and_access.get_actor_membership");
   }
 
