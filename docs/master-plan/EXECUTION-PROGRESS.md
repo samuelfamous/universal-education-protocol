@@ -1881,6 +1881,24 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 93: Academic terms, safeguarding incidents and transport checkpoints reach real slices
+
+Branch: `feat/governance-and-safeguarding-bindings`, based on `feat/teaching-and-records-bindings`
+
+Acceptance criteria:
+1. The production domain platform builds the file-backed institutions and safeguarding slices and binds 4 more capabilities: configuring an academic term, reading the policy in effect, logging a safeguarding incident and recording a transport checkpoint. 30 capabilities are bound in all.
+2. A caller-supplied time is refused (CALLER_TIMESTAMP_REFUSED) for academic terms and safeguarding incidents. An incident id cannot be reused for a different record.
+3. The policy query reports `found: false` when no policy is in effect; it does not invent one.
+4. Six capabilities stay unbound on purpose, and each is refused through the route:
+   - `register_membership` and `revoke_membership`: the slice keeps its own membership table, separate from the identity authority that the routes use to verify people. Binding them would let a revocation succeed in one place while access continues in the other. They need to write through to the identity authority first.
+   - `publish_policy_revision`: the publisher names the approvers. The slice checks that they are active members with a permitted role, but nothing shows that they approved. Approvals need to be recorded by the approvers themselves before this is exposed on the web.
+   - `record_pickup_handoff` and `verify_custody_clearance`: child release is the strictest tier. The catalogue contract centres a pickup code, but the slice rule is that a code never establishes release authority on its own. The contract and slice must be reconciled, with the DSL's review, before release is exposed on the web.
+   - `record_trust_attestation` and `verify_trust_posture`: no slice implements them yet.
+5. Follow-up recorded: configuring an academic term overwrites the stored term without a revision check. It should name the revision it changes, as lesson plans and fee schedules do.
+6. The new test fails on the previous code (3 of 4) and passes on the new code. The full suite passes (877 tests). The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

@@ -24,6 +24,8 @@ import { createWave2AcademicFinanceCollabSlice } from "./slices/wave2-academic-f
 import { createWave1SchoolOperationsSlice } from "./slices/wave1-school-operations-slice.mjs";
 import { createWave3AiAndIntegrationsSlice } from "./slices/wave3-ai-and-integrations-slice.mjs";
 import { createAssessmentAndRecordsSlice } from "./slices/assessment-and-records-slice.mjs";
+import { createIdentityAndInstitutionsSlice } from "./slices/identity-and-institutions-slice.mjs";
+import { createSafeguardingAndTransportationSlice } from "./slices/safeguarding-and-transportation-slice.mjs";
 
 function sliceContext(actor) {
   return Object.freeze({
@@ -92,6 +94,8 @@ export async function createProductionDomainPlatform({
   const wave1 = createWave1SchoolOperationsSlice({ dbPath: dbPath("school-operations"), sharedServices });
   const wave3 = createWave3AiAndIntegrationsSlice({ dbPath: dbPath("ai-and-integrations"), sharedServices });
   const records = createAssessmentAndRecordsSlice({ dbPath: dbPath("assessment-and-records"), sharedServices, dataBoundary: platform.dataBoundary });
+  const institutions = createIdentityAndInstitutionsSlice({ dbPath: dbPath("identity-and-institutions"), sharedServices, dataBoundary: platform.dataBoundary });
+  const safeguarding = createSafeguardingAndTransportationSlice({ dbPath: dbPath("safeguarding-and-transportation"), sharedServices, dataBoundary: platform.dataBoundary });
   const accepted = (r) => ({ authoritative_acceptance: r?.authoritative_acceptance === true, data: r });
 
   const bind = (kind, domain_id, name, run) => {
@@ -167,6 +171,25 @@ export async function createProductionDomainPlatform({
   bind("query", "learner_records", "get_learner_profile", async ({ payload, ctx }) => records.getLearnerAcademicHistory({ context: ctx, learnerRef: payload.learner_ref }));
   bind("query", "credentials_and_certification", "verify_credential", async ({ payload, ctx }) => records.verifyCredential({ context: ctx, credentialId: payload.credential_id }));
 
+  // Item 93: academic terms, the policy in effect, safeguarding incidents and
+  // transport checkpoints. Membership changes, policy publication, child
+  // release, custody clearance and trust attestation stay unbound; the reasons
+  // are recorded in EXECUTION-PROGRESS.md (item 93).
+  const institutionArgs = (ctx) => ({ actor: ctx, tenant_id: ctx.tenant_id, institution_id: ctx.institution_id });
+  bind("command", "institution_governance", "configure_academic_term", async ({ payload, ctx }) => {
+    const r = await institutions.configureAcademicTerm({ ...institutionArgs(ctx), term_id: payload.term_id, label: payload.label, starts_on: payload.starts_at, ends_on: payload.ends_at, status: payload.status, updated_at: payload.updated_at ?? null });
+    return { authoritative_acceptance: true, data: r };
+  });
+  bind("query", "institution_governance", "get_active_policy", async ({ payload, ctx }) => institutions.getActivePolicyRevision({ ...institutionArgs(ctx), policy_key: payload.policy_key }));
+  bind("command", "child_safeguarding", "log_safeguarding_incident", async ({ payload, ctx }) => {
+    const { incident_id, ...alert } = recordOf(payload);
+    return accepted(await safeguarding.raiseSafeguardingAlert({ context: ctx, alert: { ...alert, alert_id: incident_id } }));
+  });
+  bind("command", "child_safeguarding", "record_transit_checkpoint", async ({ payload, ctx }) => {
+    const { checkpoint_type, ...event } = recordOf(payload);
+    return accepted(await safeguarding.recordTransportRouteEvent({ context: ctx, event: { ...event, event_type: checkpoint_type } }));
+  });
+
   return Object.freeze({
     dispatchCommand: platform.dispatchCommand,
     dispatchQuery: platform.dispatchQuery,
@@ -197,6 +220,10 @@ export async function createProductionDomainPlatform({
       "learner_records.record_transcript_entry",
       "learner_records.get_learner_profile",
       "credentials_and_certification.verify_credential",
+      "institution_governance.configure_academic_term",
+      "institution_governance.get_active_policy",
+      "child_safeguarding.log_safeguarding_incident",
+      "child_safeguarding.record_transit_checkpoint",
     ]),
   });
 }
