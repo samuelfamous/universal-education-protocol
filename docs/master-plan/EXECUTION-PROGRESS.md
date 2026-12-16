@@ -1942,6 +1942,20 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 97: Policy approvals are recorded by the approvers themselves
+
+Branch: `feat/recorded-policy-approvals`, based on `feat/membership-routes`
+
+Acceptance criteria:
+1. The identity and institutions slice has `recordPolicyApproval`. An approver, signed in as themselves, records approval of one policy key, revision and set of rules. The rules are identified by a SHA-256 digest of their canonical JSON, so key order does not matter. The approval time is the server's. Recording the same approval again is a replay; approving different rules for the same revision is refused (POLICY_APPROVAL_CONFLICT). Approvals are stored in a new `governance_policy_approvals` table under the catalogue's declared `governance.approvals` namespace.
+2. With `requireRecordedPolicyApprovals`, publication counts only recorded approvals that match the policy key, revision and rules digest. A publisher who supplies `quorum_approvals` is refused (POLICY_APPROVALS_MUST_BE_RECORDED). The existing checks still apply to the recorded approvers: the existing minimum of 2, no duplicates, no AI or automated approvers, not the publisher, active members, and permitted roles under the approver policy. No new quorum number is introduced.
+3. The production domain platform builds the slice in recorded mode. A slice built without it behaves as before, so existing in-process callers and tests are unchanged.
+4. Publication stays unbound on the web. The catalogue declares no `record_policy_approval` command, and adding one is a versioned contract change. Until that change is made, `publish_policy_revision` is not exposed, because approvers would have no route to record their approvals. Follow-up: add `record_policy_approval` to the institution_governance contract, then bind both.
+5. The data inventory and the conformance report are regenerated.
+6. The new test fails on the previous code (6 of 7) and passes on the new code. The full suite passes (898 tests). The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

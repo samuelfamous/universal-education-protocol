@@ -98,7 +98,7 @@ export async function createProductionDomainPlatform({
   const wave1 = createWave1SchoolOperationsSlice({ dbPath: dbPath("school-operations"), sharedServices });
   const wave3 = createWave3AiAndIntegrationsSlice({ dbPath: dbPath("ai-and-integrations"), sharedServices });
   const records = createAssessmentAndRecordsSlice({ dbPath: dbPath("assessment-and-records"), sharedServices, dataBoundary: platform.dataBoundary });
-  const institutions = createIdentityAndInstitutionsSlice({ dbPath: dbPath("identity-and-institutions"), sharedServices, dataBoundary: platform.dataBoundary, membershipAuthority: membershipAuthorityWriter });
+  const institutions = createIdentityAndInstitutionsSlice({ dbPath: dbPath("identity-and-institutions"), sharedServices, dataBoundary: platform.dataBoundary, membershipAuthority: membershipAuthorityWriter, requireRecordedPolicyApprovals: true });
   const safeguarding = createSafeguardingAndTransportationSlice({ dbPath: dbPath("safeguarding-and-transportation"), sharedServices, dataBoundary: platform.dataBoundary });
   const accepted = (r) => ({ authoritative_acceptance: r?.authoritative_acceptance === true, data: r });
 

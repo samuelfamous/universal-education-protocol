@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import { assertHumanAuthority, isAutomatedActor } from "../../authorization/human-authority.mjs";
 
 export const IDENTITY_INSTITUTIONS_SLICE_API_VERSION = "v1";
@@ -76,6 +77,7 @@ export function createIdentityAndInstitutionsSlice({
   offlineBridge = null,
   now = () => Date.now(),
   membershipAuthority = null,
+  requireRecordedPolicyApprovals = false,
 }) {
   if (!sharedServices || !dataBoundary) {
     throw new Error("SLICE_DEPENDENCY_MISSING: sharedServices and dataBoundary are required.");
@@ -137,6 +139,18 @@ export function createIdentityAndInstitutionsSlice({
       authority_evidence_ref TEXT NOT NULL,
       effective_from TEXT,
       PRIMARY KEY (tenant_id, institution_id, policy_key, revision)
+    );
+
+    CREATE TABLE IF NOT EXISTS governance_policy_approvals (
+      tenant_id TEXT NOT NULL,
+      institution_id TEXT NOT NULL,
+      policy_key TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      approver_ref TEXT NOT NULL,
+      rules_digest TEXT NOT NULL,
+      approved_at TEXT NOT NULL,
+      authority_evidence_ref TEXT NOT NULL,
+      PRIMARY KEY (tenant_id, institution_id, policy_key, revision, approver_ref)
     );
 
     CREATE TABLE IF NOT EXISTS governance_academic_terms (
@@ -700,6 +714,91 @@ export function createIdentityAndInstitutionsSlice({
     }
   }
 
+  // Item 97: an approval is recorded by the approver, signed in as themselves,
+  // for one policy key, revision and set of rules (by digest). Publication in
+  // recorded mode counts only these, so a publisher cannot name approvers who
+  // never approved, and an approval of different rules does not count.
+  function canonicalJson(value) {
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+    if (value !== null && typeof value === "object") {
+      return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+    }
+    return JSON.stringify(value ?? null);
+  }
+  function policyRulesDigest(rules) {
+    return `sha256:${createHash("sha256").update(canonicalJson(rules ?? {})).digest("hex")}`;
+  }
+
+  async function recordPolicyApproval({ actor, tenant_id, institution_id, policy_key, revision, rules, approved_at = null }) {
+    assertHumanAuthority(actor, "governance.record_policy_approval");
+    if (approved_at !== null && approved_at !== undefined) {
+      throw new Error("CALLER_TIMESTAMP_REFUSED: approved_at is set by the server.");
+    }
+    assertNonEmptyString(policy_key, "policy_key");
+    if (!Number.isInteger(revision) || revision < 1) {
+      throw new Error("INVALID_SLICE_INPUT: revision must be a positive integer.");
+    }
+    const rulesDigest = policyRulesDigest(rules);
+    const { authz } = await authorizeAndGuardAccess({
+      accessMode: "WRITE",
+      domainId: "institution_governance",
+      namespace: "governance.approvals",
+      action: "record_policy_approval",
+      actor,
+      tenantId: tenant_id,
+      institutionId: institution_id,
+      resourceRef: `policy:${policy_key}:v${revision}`,
+      payload: { policy_key, revision, rules_digest: rulesDigest },
+    });
+    const approverRef = authz.actor.actor_ref;
+    const existing = db.prepare(`
+      SELECT rules_digest, approved_at FROM governance_policy_approvals
+      WHERE tenant_id = ? AND institution_id = ? AND policy_key = ? AND revision = ? AND approver_ref = ?
+    `).get(tenant_id, institution_id, policy_key, revision, approverRef);
+    if (existing) {
+      if (existing.rules_digest !== rulesDigest) {
+        throw new Error(`POLICY_APPROVAL_CONFLICT: ${approverRef} already approved different rules for ${policy_key} revision ${revision}.`);
+      }
+      return Object.freeze({ policy_key, revision, approver_ref: approverRef, rules_digest: rulesDigest, approved_at: existing.approved_at, replayed: true });
+    }
+    const approvedAt = new Date(now()).toISOString();
+    db.prepare(`
+      INSERT INTO governance_policy_approvals (tenant_id, institution_id, policy_key, revision, approver_ref, rules_digest, approved_at, authority_evidence_ref)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(tenant_id, institution_id, policy_key, revision, approverRef, rulesDigest, approvedAt, authz.evidence_ref);
+    sharedServices.audit.recordAuditEntry({
+      domain_id: "institution_governance",
+      service_name: "governance_slice",
+      action: "governance:record_policy_approval",
+      tenant_id,
+      institution_id,
+      actor_ref: approverRef,
+      resource_ref: `policy:${policy_key}:v${revision}`,
+      outcome: "COMMITTED",
+      evidence_ref: authz.evidence_ref,
+      metadata: { rules_digest: rulesDigest },
+    });
+    return Object.freeze({ policy_key, revision, approver_ref: approverRef, rules_digest: rulesDigest, approved_at: approvedAt, replayed: false });
+  }
+
+  function assertQuorumShape(quorum_approvals, actor) {
+    if (!Array.isArray(quorum_approvals) || quorum_approvals.length < 2) {
+      throw new Error("GOVERNANCE_QUORUM_REQUIRED: At least 2 quorum approvals are required.");
+    }
+    for (const approver of quorum_approvals) {
+      assertNonEmptyString(approver, "quorum_approvals[]");
+      if (isAutomatedActor(approver)) {
+        throw new Error(`GOVERNANCE_APPROVER_NOT_HUMAN: ${approver} is an automated actor and cannot approve institutional policy.`);
+      }
+    }
+    if (new Set(quorum_approvals).size !== quorum_approvals.length) {
+      throw new Error("GOVERNANCE_QUORUM_DUPLICATE_APPROVER: Each quorum approval must come from a different approver.");
+    }
+    if (quorum_approvals.includes(actor?.actor_ref)) {
+      throw new Error("GOVERNANCE_SELF_APPROVAL_FORBIDDEN: The publisher of a policy revision cannot approve it.");
+    }
+  }
+
   async function publishPolicyRevision({
     actor,
     tenant_id,
@@ -724,20 +823,12 @@ export function createIdentityAndInstitutionsSlice({
     if (!Number.isInteger(revision) || revision < 1) {
       throw new Error("INVALID_SLICE_INPUT: revision must be a positive integer.");
     }
-    if (!Array.isArray(quorum_approvals) || quorum_approvals.length < 2) {
-      throw new Error("GOVERNANCE_QUORUM_REQUIRED: At least 2 quorum approvals are required.");
-    }
-    for (const approver of quorum_approvals) {
-      assertNonEmptyString(approver, "quorum_approvals[]");
-      if (isAutomatedActor(approver)) {
-        throw new Error(`GOVERNANCE_APPROVER_NOT_HUMAN: ${approver} is an automated actor and cannot approve institutional policy.`);
+    if (requireRecordedPolicyApprovals) {
+      if (quorum_approvals !== undefined && quorum_approvals !== null) {
+        throw new Error("POLICY_APPROVALS_MUST_BE_RECORDED: approvers record their own approvals; quorum_approvals cannot be supplied.");
       }
-    }
-    if (new Set(quorum_approvals).size !== quorum_approvals.length) {
-      throw new Error("GOVERNANCE_QUORUM_DUPLICATE_APPROVER: Each quorum approval must come from a different approver.");
-    }
-    if (quorum_approvals.includes(actor?.actor_ref)) {
-      throw new Error("GOVERNANCE_SELF_APPROVAL_FORBIDDEN: The publisher of a policy revision cannot approve it.");
+    } else {
+      assertQuorumShape(quorum_approvals, actor);
     }
     for (const [field, value] of [["published_at", published_at], ["effective_from", effective_from]]) {
       if (typeof value !== "string" || Number.isNaN(Date.parse(value))) {
@@ -761,6 +852,15 @@ export function createIdentityAndInstitutionsSlice({
       payload: commandPayload,
     });
 
+    if (requireRecordedPolicyApprovals) {
+      const digest = policyRulesDigest(rules);
+      quorum_approvals = db.prepare(`
+        SELECT approver_ref FROM governance_policy_approvals
+        WHERE tenant_id = ? AND institution_id = ? AND policy_key = ? AND revision = ? AND rules_digest = ?
+        ORDER BY approver_ref
+      `).all(tenant_id, institution_id, policy_key, revision, digest).map((r) => r.approver_ref);
+      assertQuorumShape(quorum_approvals, authz.actor);
+    }
     assertPolicyApprovers({ tenant_id, institution_id, policy_key, rules, quorum_approvals });
 
     const existing = getLatestPolicyRevStmt.get(tenant_id, institution_id, policy_key);
@@ -978,6 +1078,7 @@ export function createIdentityAndInstitutionsSlice({
     listMembershipHistory,
     getActorMembership,
     publishPolicyRevision,
+    recordPolicyApproval,
     getActivePolicyRevision,
     configureAcademicTerm,
     close,
