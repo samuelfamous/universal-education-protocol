@@ -1810,6 +1810,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 88: Domain routes composed from production configuration
+
+Branch: `feat/domain-routes-composition`, based on `feat/domain-query-endpoint`
+
+Acceptance criteria:
+1. The application composition accepts an optional `domainPlatform`. When given, it must offer dispatchCommand and dispatchQuery and must not be marked as a test fixture, or composition fails.
+2. The domain command and query endpoints are built with request-scoped identity over the same identity authority repository the bearer authenticator uses. No separate identity source is introduced.
+3. Without a domain platform, no domain routes are composed, and the server reports the routes as unavailable.
+4. The server runtime passes the composed domain routes to the HTTP application, the same way as the other protected routes. Before composition succeeds they answer unavailable.
+5. End to end through the composition, a matching identity is accepted, a mismatched institution is denied, and the domain sees VERIFIED identity.
+6. Remaining work: no production entry point yet builds an OmniEd domain platform with persistent slices, so a deployed server still has no domain platform to pass in.
+7. The new test fails on the previous code and passes on the new code. The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

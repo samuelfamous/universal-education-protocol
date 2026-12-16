@@ -595,6 +595,24 @@ export function createServerRuntime({
                   return composedApplication.manageRecordsReconciliation(input);
                 }
               }
+            : {}),
+          // Item 88: domain routes. Unavailable until the composition has a
+          // domain platform; identity is never taken from the request body.
+          ...(typeof composedApplication?.executeDomainCommand === "function" || compositionConfigured
+            ? {
+                executeDomainCommand: async (input) => {
+                  if (composedApplication === null || typeof composedApplication.executeDomainCommand !== "function") {
+                    return Object.freeze({ status: "unavailable", code: "application_not_composed" });
+                  }
+                  return composedApplication.executeDomainCommand(input);
+                },
+                executeDomainQuery: async (input) => {
+                  if (composedApplication === null || typeof composedApplication.executeDomainQuery !== "function") {
+                    return Object.freeze({ status: "unavailable", code: "application_not_composed" });
+                  }
+                  return composedApplication.executeDomainQuery(input);
+                }
+              }
             : {})
         }
       : {})
