@@ -26,11 +26,20 @@ test("threat ids are unique and every row has a residual, a rating and an owner 
   for (const row of threatRows) assert.equal(row.split("|").length - 2, 9, row.slice(0, 40));
 });
 
+// Item 83: Samuel approved three owner roles on 2026-12-16. An owner is one
+// of those roles or "Unassigned"; no named person and no rating is invented.
+const APPROVED_OWNER_ROLES = new Set([
+  "Security lead (role)",
+  "Designated safeguarding lead (role)",
+  "Data protection officer (role)",
+  "Unassigned",
+]);
+
 test("no rating or owner is filled in without governance", () => {
   for (const row of threatRows) {
     const cells = row.split("|").map((c) => c.trim());
     assert.equal(cells[8], "Not rated", `${cells[1]} has an invented rating`);
-    assert.equal(cells[9], "Unassigned", `${cells[1]} has an owner nobody assigned`);
+    assert.ok(APPROVED_OWNER_ROLES.has(cells[9]), `${cells[1]} has an owner nobody approved: ${cells[9]}`);
   }
   assert.match(doc, /Status \| Draft for review\. Not approved\./);
 });

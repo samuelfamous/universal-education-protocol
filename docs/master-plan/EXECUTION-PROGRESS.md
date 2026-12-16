@@ -1726,6 +1726,27 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 83: Samuel's governance direction of 2026-12-16 recorded
+
+Branch: `feat/governance-direction-recorded`, based on `feat/connector-processor-check`
+
+Samuel approved five recommendations on 2026-12-16. They set who decides and how. They set no numbers and name no people; those wait for a pilot institution.
+
+1. Threat owners by role: the security lead owns access and supply-chain threats, the designated safeguarding lead owns safeguarding threats, and the data protection officer owns privacy threats. Ratings use likelihood times impact, starting with threats that touch children and grades.
+2. Uptime and recovery targets: none are set until real usage is measured in a pilot. Safeguarding and child release get the strictest tier.
+3. Evidence checkpoints: a party outside the data store, such as the partner institution or a timestamping service, holds the checkpoints, starting daily.
+4. Offline workflows: only attendance, safeguarding alerts and child handover are candidates for an offline classification, each approved by its domain owner. Everything else stays online-required.
+5. Privacy: start with the pilot institution's jurisdiction. Its data protection officer confirms the applicable rights and approved processors, and other jurisdictions are added one at a time.
+
+Acceptance criteria:
+1. The threat model assigns owner roles to the 19 threats that fit the three approved roles. The other 8 stay "Unassigned" and are listed. No rating is set.
+2. The threat model test accepts only the approved roles or "Unassigned" as owners, and still requires "Not rated".
+3. The open governance list below says what each decision settled and what still waits for a pilot institution.
+4. No checkpoint authority, offline classification, target or jurisdiction is configured in code. Each still needs the named party or measured evidence that the decision calls for.
+5. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
@@ -1735,14 +1756,14 @@ Status: closed. Release gate PASS.
 
 - Data classification and retention values for each domain, including safeguarding's (not set by the ownership decisions).
 - Real partner signing keys for Phase 42 sign-off (request drafted for Samuel to send).
-- Owners and risk ratings for the 27 threats in `docs/security/OMNIED-THREAT-MODEL-001.md` (Stage 10.1).
+- Named owners and risk ratings for the threats in `docs/security/OMNIED-THREAT-MODEL-001.md` (Stage 10.1). Owner roles and the rating method were decided on 2026-12-16 (item 83); 8 threats fit no approved role.
 - AI governance values left open by UEP-ADR-017: risk tiers, evaluation criteria, monitoring and provider due diligence.
-- Reliability values left open by UEP-ADR-015: criticality tiers, SLO/RPO/RTO numbers, measurement windows and drill frequency.
+- Reliability values left open by UEP-ADR-015: criticality tiers, SLO/RPO/RTO numbers, measurement windows and drill frequency. Decided on 2026-12-16: set from pilot measurements, with safeguarding and child release in the strictest tier.
 - Security incident severity classes, categories, notification authorities and pre-approved emergency containment authority (OMNIED-ARCH-SECOPS-001).
 - Export delivery channel and expiry (UEP-ADR-016 5.8) and a break-glass policy (longest allowed duration) for each institution.
-- Who holds evidence checkpoints outside the data store (the anchoring authority), and how often checkpoints are taken (threat model G-03).
-- An offline classification for each catalogue workflow, proposed and approved by its responsible domain (UEP-OFFLINE-001 section 3). Until then every workflow is treated as online-required.
-- Which data subject rights apply in each institution's jurisdiction, and any response deadline policy (UEP-PRIVACY-001 section 11).
+- Who holds evidence checkpoints outside the data store (the anchoring authority), and how often checkpoints are taken (threat model G-03). Decided on 2026-12-16: an outside party such as the partner institution or a timestamping service, starting daily. The party is not yet chosen.
+- An offline classification for each catalogue workflow, proposed and approved by its responsible domain (UEP-OFFLINE-001 section 3). Until then every workflow is treated as online-required. Decided on 2026-12-16: only attendance, safeguarding alerts and child handover are candidates for now.
+- Which data subject rights apply in each institution's jurisdiction, and any response deadline policy (UEP-PRIVACY-001 section 11). Decided on 2026-12-16: start with the pilot institution's jurisdiction, confirmed by its data protection officer.
 - Each institution's jurisdiction, any residency rules, and the transfer authorities (agreements or other mechanisms) for moving data between jurisdictions (UEP-PRIVACY-001 section 12).
 - Which outside processors (AI providers, connector vendors, hosting) are approved, for which data, and how often they are reviewed (Stage 10.3).
 - A disclosure-control policy for reported counts (minimum cell size) for each institution (Stage 5.6).
