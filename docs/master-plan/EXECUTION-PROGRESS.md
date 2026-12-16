@@ -1853,6 +1853,20 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 91: More catalogue capabilities reach real slices through the domain routes
+
+Branch: `feat/more-domain-bindings`, based on `feat/domain-routes-server`
+
+Acceptance criteria:
+1. The production domain platform also builds the file-backed school operations (wave1) and AI and integrations (wave3) slices, and binds 14 more catalogue capabilities: lab observations and lab sessions, compliance reports and cohort indicators, operations tasks, family notices, content bundles, AI interactions and session summaries, and external connectors. 19 capabilities are bound in all.
+2. Each new binding is exercised end to end through the command and query routes. Operations tasks and content bundles survive a restart.
+3. Scope comes from the verified actor. A payload naming another institution is refused and nothing is stored. An AI interaction must name the verified actor; one naming another actor is refused.
+4. Family notices are stored as UNVERIFIED because no guardian authority resolver is configured yet. They are never presented as verified.
+5. A test lists every catalogue capability that is still unbound and checks that each is refused rather than accepted.
+6. The new test fails on the previous code (6 of 7) and passes on the new code. The full suite passes (867 tests). The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).
