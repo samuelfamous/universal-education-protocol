@@ -15,11 +15,15 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createSqliteTrustedContextProviders } from "../authorization/sqlite-identity-authority.mjs";
 import { createTrustedIdentityResolver, IDENTITY_RESOLUTION_FAILURE } from "./trusted-identity-resolver.mjs";
 
+// One store for the process (item 89). The web route opens the request scope,
+// and the domain slices' shared services resolve identity inside it, so both
+// must see the same store. Each request still carries only its own principal.
+const storage = new AsyncLocalStorage();
+
 export function createRequestScopedIdentity({ repository, createProviders = createSqliteTrustedContextProviders } = {}) {
   if (repository === null || typeof repository !== "object") {
     throw new TypeError("REQUEST_IDENTITY_REPOSITORY_REQUIRED: an identity authority repository is required.");
   }
-  const storage = new AsyncLocalStorage();
 
   function runWithAuthenticatedPrincipal(principal, fn) {
     if (principal === null || typeof principal !== "object" || principal.verified !== true) {

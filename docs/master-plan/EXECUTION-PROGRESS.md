@@ -1825,6 +1825,21 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 89: A production domain platform with file-backed slices behind the web routes
+
+Branch: `feat/production-domain-platform`, based on `feat/domain-routes-composition`
+
+Acceptance criteria:
+1. `createProductionDomainPlatform` builds the domain platform and binds catalogue capabilities to slice methods. The first bindings are attendance marks, fee receipts and fee balance, and collaboration notes and thread listing. Unbound capabilities stay refused (HANDLER_NOT_REGISTERED).
+2. Production needs a data directory (DOMAIN_DATA_DIR_REQUIRED), and slices never run in memory there. A configured directory must exist. A policy decision function and the identity authority repository are required.
+3. Slices verify identity with mandatory verification, in the same request scope the web route opened. The request store is now one per process, and each request still carries only its own principal. A slice called outside a request scope cannot verify identity.
+4. A payload whose tenant or institution differs from the verified actor's is refused before any slice runs.
+5. Data written through the route survives a restart, because the slices are file-backed.
+6. Remaining work: the server entry point does not yet build this platform from its configuration and pass it to the composition, and more capabilities need bindings.
+7. The new test fails on the previous code and passes on the new code. The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

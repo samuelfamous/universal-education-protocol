@@ -84,4 +84,5 @@ export * from "./slices/wave3-ai-and-integrations-slice.mjs";
 export * from "./institutional-console.mjs";
 export * from "./trusted-identity-resolver.mjs";
 export * from "./request-scoped-identity.mjs";
+export * from "./production-domain-platform.mjs";
 export * from "./institutional-console-data-sources.mjs";
