@@ -1697,6 +1697,19 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 81: Definition-of-done status refreshed for items 76 to 80
+
+Branch: `feat/definition-of-done-refresh-81`, based on `feat/ai-integration-record-times`
+
+Acceptance criteria:
+1. Row C6 cites the content-licence human-authority test (item 78).
+2. Row D5 cites the caller-time tests for the wave slices and for AI, integration and extension records (items 79 and 80).
+3. Row E4 cites the replay and fee-schedule revision tests (items 76 and 77).
+4. "As of" names item 81. No row changes state: rows D5 and A2 stay PARTIAL because their open gaps (external anchoring, per-workflow UX and offline evidence) are not engineering gaps these items close.
+5. The definition-of-done test passes. The release gate passes.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

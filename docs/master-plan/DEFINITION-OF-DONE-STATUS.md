@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Engineering self-assessment. Not an approval and not an acceptance. |
-| As of | Master plan item 74, branch `feat/definition-of-done-refresh` (first written at item 45) |
+| As of | Master plan item 81, branch `feat/definition-of-done-refresh-81` (first written at item 45) |
 | Rule | Part V section 3 keeps these states apart, and passing one does not establish the next: implementation exists, engineering validation passes, evidence signed, independent acceptance, institutional pilot, production approval. |
 
 ## How each line is classified
@@ -47,7 +47,7 @@ No line in this document may be classified as accepted, approved or complete for
 | C3 | Resource ownership is explicit | ENGINEERING_VALIDATED | `tests/domain/dispatcher-scope-binding.test.mjs`, `tests/domain/data-migration.test.mjs`, `tests/events/event-ownership.test.mjs` | |
 | C4 | Authorization is enforced | ENGINEERING_VALIDATED | `tests/domain/domain-slice-fail-closed-authorization.test.mjs`, `tests/authorization/policy-enforcement-point.test.mjs`, `tests/domain/authorization-obligations.test.mjs`, `tests/domain/decision-evidence-required.test.mjs`, `tests/domain/dispatcher-obligations-evidence.test.mjs`, `tests/domain/cross-domain-read-obligations.test.mjs` | Obligation verifiers are integration points; which obligations an institution's policy attaches is a governance input |
 | C5 | Revocation is effective | ENGINEERING_VALIDATED | `tests/authorization/authority-revision-adversarial.test.mjs`, `tests/domain/membership-lifecycle-and-moderation.test.mjs` | Offline freshness values are governance inputs |
-| C6 | Privileged operations are accountable | ENGINEERING_VALIDATED | `tests/domain/human-authority-boundaries.test.mjs`, `tests/domain/safeguarding-break-glass.test.mjs` | |
+| C6 | Privileged operations are accountable | ENGINEERING_VALIDATED | `tests/domain/human-authority-boundaries.test.mjs`, `tests/domain/safeguarding-break-glass.test.mjs`, `tests/domain/content-license-human-authority.test.mjs` | |
 | C7 | No unauthorized authority escalation is possible | PARTIAL | `tests/domain/adversarial-boundaries.test.mjs`, `tests/security/immutable-boundary-adversarial.test.mjs` | Independent penetration testing has not been done (threat model G-01) |
 
 ## D. Safety and privacy
@@ -58,7 +58,7 @@ No line in this document may be classified as accepted, approved or complete for
 | D2 | Privacy controls are implemented | PARTIAL | `tests/domain/data-governance.test.mjs`, `tests/domain/ai-data-governance.test.mjs`, `tests/domain/data-portability.test.mjs`, `tests/domain/data-subject-requests.test.mjs`, `tests/domain/cross-border-transfers.test.mjs` | Classification and retention values are governance decisions. Which data subject rights apply, response deadlines, institution jurisdictions, residency rules and transfer authorities depend on law and are not configured |
 | D3 | Safeguarding requirements are met | PARTIAL | `tests/domain/safeguarding-cases.test.mjs`, `tests/domain/safeguarding-terminals.test.mjs` | Needs real terminals and an institutional pilot |
 | D4 | Restricted information remains protected | ENGINEERING_VALIDATED | `tests/domain/safeguarding-cases.test.mjs`, `tests/security/security-incident-management.test.mjs` | |
-| D5 | Audit and provenance are preserved | PARTIAL | `tests/domain/safeguarding-cases.test.mjs`, `tests/events/event-provenance.test.mjs`, `tests/security/evidence-checkpoints.test.mjs`, `tests/domain/child-release-integrity.test.mjs`, `tests/domain/academic-record-times.test.mjs`, `tests/domain/governance-record-times.test.mjs` | Checkpoints of hash-chain heads are built, but no anchoring authority is decided, so none is held outside the data store (threat model G-03) |
+| D5 | Audit and provenance are preserved | PARTIAL | `tests/domain/safeguarding-cases.test.mjs`, `tests/events/event-provenance.test.mjs`, `tests/security/evidence-checkpoints.test.mjs`, `tests/domain/child-release-integrity.test.mjs`, `tests/domain/academic-record-times.test.mjs`, `tests/domain/governance-record-times.test.mjs`, `tests/domain/wave-record-times.test.mjs`, `tests/domain/ai-integration-record-times.test.mjs` | Checkpoints of hash-chain heads are built, but no anchoring authority is decided, so none is held outside the data store (threat model G-03) |
 | D6 | Emergency access is controlled | ENGINEERING_VALIDATED | `tests/domain/safeguarding-break-glass.test.mjs` | Each institution's break-glass policy is a governance input |
 
 ## E. Offline and reliability
@@ -68,7 +68,7 @@ No line in this document may be classified as accepted, approved or complete for
 | E1 | Offline workflows are supported where required | PARTIAL | `tests/offline/classroom-attendance-workflow.test.mjs`, `tests/offline/child-safeguarding-workflow.test.mjs`, `tests/offline/offline-capability-classification.test.mjs` | Not every domain has offline workflows; real-device validation is partial. The classification registry exists, but no workflow has an approved classification yet, so every workflow is treated as online-required |
 | E2 | Low-data operation is verified | PENDING_REAL_WORLD | `tests/offline/sync-efficiency-observability.test.mjs` | Needs field measurement on real networks |
 | E3 | Synchronization preserves integrity | ENGINEERING_VALIDATED | `tests/offline/synchronization-conflict-assurance.test.mjs`, `tests/offline/synchronization-service.test.mjs` | |
-| E4 | Conflicts are handled explicitly | ENGINEERING_VALIDATED | `tests/offline/synchronization-conflict-assurance.test.mjs`, `tests/domain/operations-integrity.test.mjs`, `tests/domain/versioned-write-races.test.mjs`, `tests/domain/lesson-plan-revisions.test.mjs`, `tests/domain/lab-observation-integrity.test.mjs` | |
+| E4 | Conflicts are handled explicitly | ENGINEERING_VALIDATED | `tests/offline/synchronization-conflict-assurance.test.mjs`, `tests/domain/operations-integrity.test.mjs`, `tests/domain/versioned-write-races.test.mjs`, `tests/domain/lesson-plan-revisions.test.mjs`, `tests/domain/lab-observation-integrity.test.mjs`, `tests/domain/wave2-replay-integrity.test.mjs`, `tests/domain/fee-schedule-revisions.test.mjs` | |
 | E5 | Recovery is demonstrated | PARTIAL | `tests/runtime/reliability-objectives.test.mjs`, `tests/persistence/database-restore-assurance.test.mjs` | Drills ran in tests only, not in a deployed environment |
 | E6 | Approved reliability objectives are met | PENDING_GOVERNANCE | `tests/runtime/reliability-objectives.test.mjs` | No objectives have been approved, so nothing can be reported as met |
 
