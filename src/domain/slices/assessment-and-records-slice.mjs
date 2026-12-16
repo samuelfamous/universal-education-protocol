@@ -789,6 +789,9 @@ export function createAssessmentAndRecordsSlice({
       assertNonEmptyString(entry?.term_id, "entry.term_id");
       assertNonEmptyString(entry?.course_code, "entry.course_code");
       assertNonEmptyString(entry?.grade, "entry.grade");
+      if (typeof entry.credits !== "number" || !Number.isFinite(entry.credits) || entry.credits < 0) {
+        throw new Error("INVALID_FIELD: entry.credits must be a non-negative number.");
+      }
 
       if (entry.source_evaluation_id) {
         const evalRow = db.prepare(`

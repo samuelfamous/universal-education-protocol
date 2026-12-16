@@ -1867,6 +1867,20 @@ Acceptance criteria:
 
 Status: closed. Release gate PASS.
 
+## Item 92: Teaching, learner records and credential checks reach real slices
+
+Branch: `feat/teaching-and-records-bindings`, based on `feat/more-domain-bindings`
+
+Acceptance criteria:
+1. The production domain platform builds the file-backed assessment and records slice and binds 7 more capabilities: curriculum units, lesson plans (record and read), learner mastery, transcript entries, the learner profile and credential verification. 26 capabilities are bound in all.
+2. A lesson plan must name the verified actor as its educator. Its `plan_revision` is the revision being written, so an edit that names a revision already taken is refused and the stored plan is unchanged. Plans survive a restart.
+3. A transcript entry without a valid `credits` value is refused with INVALID_FIELD. Before this item the slice passed the missing value to the database, which failed with an unclassified error. An accepted entry appears in the learner profile after a restart.
+4. Learner mastery returns an empty list and credential verification returns NOT_FOUND when nothing is recorded; neither invents a result.
+5. Three capabilities stay unbound because the catalogue contract does not match the slice, and binding them would mean guessing: `issue_credential` requires a caller-supplied `issued_at`, which online writes refuse (item 79); `record_score` names an assessment and attempt but the slice records an evaluation with a maximum score and course; `record_learning_progress` gives a completion percentage but the slice records a mastery score against a lesson. Each needs a new contract version, recorded here as follow-up work.
+6. The new test fails on the previous code (4 of 6, and the transcript test also fails with only the slice fix reverted) and passes on the new code. The full suite passes (873 tests). The release gate passes on the clean branch.
+
+Status: closed. Release gate PASS.
+
 ## Decisions waiting on Samuel
 
 - CI hardening: whether to switch `.github/workflows/ci.yml` to `npm ci` and add `npm audit signatures` and the release gate. These are not verifiable from this environment (item 46).

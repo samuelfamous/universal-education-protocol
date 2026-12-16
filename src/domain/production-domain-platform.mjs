@@ -23,6 +23,7 @@ import { createLearningAndTeachingSlice } from "./slices/learning-and-teaching-s
 import { createWave2AcademicFinanceCollabSlice } from "./slices/wave2-academic-finance-collab-slice.mjs";
 import { createWave1SchoolOperationsSlice } from "./slices/wave1-school-operations-slice.mjs";
 import { createWave3AiAndIntegrationsSlice } from "./slices/wave3-ai-and-integrations-slice.mjs";
+import { createAssessmentAndRecordsSlice } from "./slices/assessment-and-records-slice.mjs";
 
 function sliceContext(actor) {
   return Object.freeze({
@@ -90,6 +91,7 @@ export async function createProductionDomainPlatform({
   const wave2 = createWave2AcademicFinanceCollabSlice({ dbPath: dbPath("finance-and-collaboration"), sharedServices });
   const wave1 = createWave1SchoolOperationsSlice({ dbPath: dbPath("school-operations"), sharedServices });
   const wave3 = createWave3AiAndIntegrationsSlice({ dbPath: dbPath("ai-and-integrations"), sharedServices });
+  const records = createAssessmentAndRecordsSlice({ dbPath: dbPath("assessment-and-records"), sharedServices, dataBoundary: platform.dataBoundary });
   const accepted = (r) => ({ authoritative_acceptance: r?.authoritative_acceptance === true, data: r });
 
   const bind = (kind, domain_id, name, run) => {
@@ -138,6 +140,33 @@ export async function createProductionDomainPlatform({
   bind("command", "integration_and_marketplace", "register_external_connector", async ({ payload, ctx }) => accepted(await wave3.registerExternalConnector({ context: ctx, connector: recordOf(payload) })));
   bind("query", "integration_and_marketplace", "get_external_connector", async ({ payload, ctx }) => wave3.getExternalConnector({ context: ctx, connectorId: payload.connector_id }));
 
+  // Item 92: teaching, learning progress, transcripts and credentials. The
+  // person named as author must be the verified actor; the catalogue's
+  // plan_revision is the revision being written, so the slice is asked to
+  // change revision plan_revision - 1 and two edits cannot overwrite each other.
+  const sameActor = (value, field, ctx) => {
+    if (value !== ctx.actor_ref) throw new Error(`INVALID_SCOPE: payload.${field} must be the verified actor.`);
+  };
+  bind("command", "teaching_and_curriculum", "record_lesson_plan", async ({ payload, ctx }) => {
+    sameActor(payload.educator_ref, "educator_ref", ctx);
+    if (!Number.isInteger(payload.plan_revision) || payload.plan_revision < 1) throw new Error("INVALID_FIELD: payload.plan_revision must be a whole number from 1.");
+    const { educator_ref, plan_revision, expected_revision, ...lesson } = recordOf(payload);
+    return accepted(await learning.publishLessonPlan({ context: ctx, lesson: { ...lesson, expected_revision: plan_revision - 1 } }));
+  });
+  bind("command", "teaching_and_curriculum", "publish_curriculum_unit", async ({ payload, ctx }) => accepted(await learning.defineCurriculumUnit({ context: ctx, unit: recordOf(payload) })));
+  bind("query", "teaching_and_curriculum", "get_lesson_plan", async ({ payload, ctx }) => {
+    const plan = (await learning.listLessonPlans({ context: ctx })).find((p) => p.lesson_id === payload.lesson_id);
+    if (!plan) throw new Error("NOT_FOUND: lesson plan not found.");
+    return plan;
+  });
+  bind("query", "learning_progress", "get_learner_mastery", async ({ payload, ctx }) => learning.listLearnerProgress({ context: ctx, learnerRef: payload.learner_ref }));
+  bind("command", "learner_records", "record_transcript_entry", async ({ payload, ctx }) => {
+    const { entry_ref, ...entry } = recordOf(payload);
+    return accepted(await records.appendTranscriptEntry({ context: ctx, entry: { ...entry, entry_id: entry_ref } }));
+  });
+  bind("query", "learner_records", "get_learner_profile", async ({ payload, ctx }) => records.getLearnerAcademicHistory({ context: ctx, learnerRef: payload.learner_ref }));
+  bind("query", "credentials_and_certification", "verify_credential", async ({ payload, ctx }) => records.verifyCredential({ context: ctx, credentialId: payload.credential_id }));
+
   return Object.freeze({
     dispatchCommand: platform.dispatchCommand,
     dispatchQuery: platform.dispatchQuery,
@@ -161,6 +190,13 @@ export async function createProductionDomainPlatform({
       "ai_learning_companion.get_ai_session_summary",
       "integration_and_marketplace.register_external_connector",
       "integration_and_marketplace.get_external_connector",
+      "teaching_and_curriculum.record_lesson_plan",
+      "teaching_and_curriculum.publish_curriculum_unit",
+      "teaching_and_curriculum.get_lesson_plan",
+      "learning_progress.get_learner_mastery",
+      "learner_records.record_transcript_entry",
+      "learner_records.get_learner_profile",
+      "credentials_and_certification.verify_credential",
     ]),
   });
 }
