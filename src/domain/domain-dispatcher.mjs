@@ -28,12 +28,29 @@ function assertRequiredFields(payload, requiredFields, domainId, capabilityKind,
   }
 }
 
+function deepFreezeCopy(value) {
+  const copy = structuredClone(value);
+  const freeze = (v) => {
+    if (v && typeof v === "object") {
+      for (const k of Object.keys(v)) freeze(v[k]);
+      Object.freeze(v);
+    }
+    return v;
+  };
+  return freeze(copy);
+}
+
 export function createDomainDispatcher({
   registry,
   lifecycleManager,
   authorizeDispatch,
   publishDomainEvent = null,
-  nowFn = () => new Date().toISOString()
+  nowFn = () => new Date().toISOString(),
+  // Same rules as the shared authorization service (items 59 and 70): a PERMIT
+  // with obligations runs only once a verifier confirms them, and production
+  // refuses a PERMIT that carries no decision evidence.
+  verifyObligations = null,
+  requireDecisionEvidence = process.env.NODE_ENV === "production"
 }) {
   if (!registry || typeof registry.resolveExecutionEnvelope !== "function" || typeof registry.assertNamespaceOwnership !== "function") {
     throw new TypeError("A valid universal domain registry is required.");
@@ -173,10 +190,44 @@ export function createDomainDispatcher({
       );
     }
 
+    const denied = (reason) =>
+      new Error(`UEP_AUTHORIZATION_DENIED: ${envelope.domain_id}.${capabilityKind}.${capabilityName} denied (${reason}).`);
+
+    const obligations = authResult.obligations;
+    const hasObligations =
+      obligations !== undefined && obligations !== null && !(Array.isArray(obligations) && obligations.length === 0);
+    if (hasObligations) {
+      if (!Array.isArray(obligations)) throw denied("OBLIGATIONS_MALFORMED");
+      if (typeof verifyObligations !== "function") throw denied("OBLIGATIONS_UNSATISFIED: OBLIGATION_VERIFIER_UNAVAILABLE");
+      let verdict = null;
+      try {
+        verdict = await verifyObligations({
+          obligations: deepFreezeCopy(obligations),
+          domain_id: envelope.domain_id,
+          capability_kind: capabilityKind,
+          capability_name: capabilityName,
+          execution_mode: executionMode,
+          actor_context: actorContext
+        });
+      } catch {
+        verdict = null;
+      }
+      if (!verdict || verdict.satisfied !== true || verdict.verified !== true) {
+        throw denied("OBLIGATIONS_UNSATISFIED: OBLIGATION_VERIFICATION_FAILED");
+      }
+    }
+
+    const evidenceRef =
+      typeof authResult.evidence_ref === "string" && authResult.evidence_ref.trim() !== "" ? authResult.evidence_ref : null;
+    if (evidenceRef === null && requireDecisionEvidence) {
+      throw denied("DECISION_EVIDENCE_MISSING");
+    }
+
     return Object.freeze({
       permitted: true,
       decision: "PERMIT",
-      evidence_ref: authResult.evidence_ref ?? null
+      evidence_ref: evidenceRef,
+      obligation_status: hasObligations ? "SATISFIED" : "NONE"
     });
   }
 

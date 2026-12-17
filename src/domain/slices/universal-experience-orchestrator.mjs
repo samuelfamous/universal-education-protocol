@@ -55,6 +55,16 @@ function assertNonEmptyString(val, name) {
   }
 }
 
+// A locale is a BCP 47 language tag (for example "en", "yo-NG", "zh-Hant-TW").
+// Anything else is refused rather than written into the page.
+const LOCALE_TAG = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/;
+
+// Every value written into the shell is escaped, so a label, persona or
+// preference can never become markup or break out of an attribute.
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
 export function createAccessibleProductFoundation({
   locale = "en",
   highContrast = false,
@@ -62,10 +72,14 @@ export function createAccessibleProductFoundation({
   screenReaderOptimized = true,
   lowBandwidth = false,
 } = {}) {
+  const cleanLocale = String(locale || "en");
+  if (!LOCALE_TAG.test(cleanLocale)) {
+    throw new Error(`INVALID_EXPERIENCE_INPUT: locale "${cleanLocale}" is not a language tag.`);
+  }
   return Object.freeze({
     tokens: ACCESSIBLE_DESIGN_TOKENS,
     preferences: Object.freeze({
-      locale: String(locale || "en"),
+      locale: cleanLocale,
       high_contrast: Boolean(highContrast),
       reduced_motion: Boolean(reducedMotion),
       screen_reader_optimized: Boolean(screenReaderOptimized),
@@ -93,23 +107,26 @@ export function renderAccessibleExperienceShell({ workspace, foundation = worksp
     throw new Error("INVALID_EXPERIENCE_INPUT: workspace object is required.");
   }
   const navItemsHtml = (workspace.navigation || [])
-    .map((item) => `<li><a href="#${item.nav_id}" data-domain="${item.domain_id}">${item.label}</a></li>`)
+    .map((item) => `<li><a href="#${encodeURIComponent(String(item.nav_id ?? ""))}" data-domain="${escapeHtml(item.domain_id)}">${escapeHtml(item.label)}</a></li>`)
     .join("");
   const offlineBanner = workspace.offline_status?.is_offline
     ? `<div role="status" aria-live="polite" data-offline="true">Offline Mode: Actions queued locally; institutional acceptance pending sync.</div>`
     : `<div role="status" aria-live="polite" data-offline="false">Connected: Institutional UEP verification active.</div>`;
 
+  const e = escapeHtml;
+  const prefs = foundation.preferences;
+  const marks = foundation.landmarks;
   return [
     "<!doctype html>",
-    `<html lang="${foundation.preferences.locale}" data-high-contrast="${foundation.preferences.high_contrast}" data-reduced-motion="${foundation.preferences.reduced_motion}" data-low-bandwidth="${foundation.preferences.low_bandwidth}">`,
+    `<html lang="${e(prefs.locale)}" data-high-contrast="${e(prefs.high_contrast)}" data-reduced-motion="${e(prefs.reduced_motion)}" data-low-bandwidth="${e(prefs.low_bandwidth)}">`,
     '<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>OmniEd Universal Workspace</title></head>',
     "<body>",
-    `<a href="${foundation.landmarks.skip_link_target}" class="skip-link">Skip to main content</a>`,
-    `<header role="${foundation.landmarks.banner_role}"><h1>OmniEd</h1><span data-persona="${workspace.persona}">${workspace.persona}</span></header>`,
-    `<nav id="universal-nav" role="${foundation.landmarks.navigation_role}" aria-label="${foundation.landmarks.navigation_aria_label}"><ul>${navItemsHtml}</ul></nav>`,
-    `<section id="safeguarding-alerts" role="region" aria-live="${foundation.landmarks.safeguarding_live_region}" aria-label="Safeguarding Alerts"></section>`,
+    `<a href="${e(marks.skip_link_target)}" class="skip-link">Skip to main content</a>`,
+    `<header role="${e(marks.banner_role)}"><h1>OmniEd</h1><span data-persona="${e(workspace.persona)}">${e(workspace.persona)}</span></header>`,
+    `<nav id="universal-nav" role="${e(marks.navigation_role)}" aria-label="${e(marks.navigation_aria_label)}"><ul>${navItemsHtml}</ul></nav>`,
+    `<section id="safeguarding-alerts" role="region" aria-live="${e(marks.safeguarding_live_region)}" aria-label="Safeguarding Alerts"></section>`,
     offlineBanner,
-    `<main id="main-content" role="${foundation.landmarks.main_role}" tabindex="-1"></main>`,
+    `<main id="main-content" role="${e(marks.main_role)}" tabindex="-1"></main>`,
     "</body></html>",
   ].join("");
 }
@@ -642,9 +659,8 @@ export function createUniversalExperienceOrchestrator({
           });
           linked = guardians.some((g) => g.guardian_ref === context.actor_ref && g.status === "ACTIVE");
         } else {
-          const handovers = safeguardingAndTransportation.listHandoverEvents({
-            tenantId: context.tenant_id,
-            institutionId: context.institution_id,
+          const handovers = await safeguardingAndTransportation.listHandoverEvents({
+            context,
             learnerRef,
           });
           const notices = await safeguardingAndTransportation.listGuardianNotifications({
@@ -670,9 +686,8 @@ export function createUniversalExperienceOrchestrator({
         throw new Error(`UEP_EXPERIENCE_ACCESS_DENIED: ${viewDecision.reason ?? "UEP denied experience view"}`);
       }
 
-      const summary = this.getLearnerUnifiedSummary({
-        tenantId: context.tenant_id,
-        institutionId: context.institution_id,
+      const summary = await this.getLearnerUnifiedSummary({
+        context,
         learnerRef,
         credentialId,
       });
@@ -693,30 +708,14 @@ export function createUniversalExperienceOrchestrator({
       });
     },
 
-    // Legacy read with no authorization, kept because tests with uncommitted
-    // local edits call it. Do not add callers; see EXECUTION-PROGRESS item 17.
-    getLearnerUnifiedSummary({ tenantId, institutionId, learnerRef, credentialId = null }) {
-      const progress = learningAndTeaching.listLearnerProgress({
-        tenantId,
-        institutionId,
-        learnerRef,
-      });
-      const transcript = assessmentAndRecords.getTranscript({
-        tenantId,
-        institutionId,
-        learnerRef,
-      });
-      const handovers = safeguardingAndTransportation.listHandoverEvents({
-        tenantId,
-        institutionId,
-        learnerRef,
-      });
+    // Each part is read through its own domain's authorized read, so a caller
+    // only sees the parts its authorization permits; any denial fails the call.
+    async getLearnerUnifiedSummary({ context, learnerRef, credentialId = null }) {
+      const progress = await learningAndTeaching.listLearnerProgress({ context, learnerRef });
+      const transcript = await assessmentAndRecords.getTranscript({ context, learnerRef });
+      const handovers = await safeguardingAndTransportation.listHandoverEvents({ context, learnerRef });
       const credentialVerification = credentialId
-        ? assessmentAndRecords.verifyCredential({
-            tenantId,
-            institutionId,
-            credentialId,
-          })
+        ? await assessmentAndRecords.verifyCredential({ context, credentialId })
         : null;
 
       return Object.freeze({

@@ -121,9 +121,8 @@ test("Phase 40 Wave 1: Persists content bundles, operations tasks, and family no
 
   // Reopen SQLite database and verify persistence
   const reopened = createWave1SchoolOperationsSlice({ dbPath, ...env });
-  const loadedBundle = reopened.getContentBundle({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const loadedBundle = await reopened.getContentBundle({
+    context: ctx,
     bundleId: "bnd-math-jhs1",
   });
   assert.equal(loadedBundle.subject_code, "MTH-101");
@@ -156,6 +155,7 @@ test("Phase 40 Wave 1: Offline mode records provisional items without authoritat
       bundle_id: "bnd-sci-offline",
       subject_code: "SCI-101",
       content_digest: "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      size_bytes: 0,
     },
   });
   assert.equal(offlineBundle.authoritative_acceptance, false);

@@ -32,6 +32,16 @@ export const SHARED_SERVICE_NAMES = Object.freeze([
   "audit"
 ]);
 
+// Namespaces whose records are restricted to named people, not to everyone in
+// the institution. Safeguarding is restricted by DOMAIN-OWN-01 and the
+// safeguarding requirements of Stage 7.7 and 10.4.
+export const RESTRICTED_SEARCH_NAMESPACES = Object.freeze([
+  "safeguarding.custody",
+  "safeguarding.transportation",
+  "safeguarding.incidents",
+  "safeguarding.audit",
+]);
+
 export function createOmniEdSharedServices({
   registry,
   dataBoundary,
@@ -42,12 +52,27 @@ export function createOmniEdSharedServices({
   // -> { verified, tenant_id, institution_id }. Without it recipients are labelled UNVERIFIED.
   resolveRecipient = null,
   executeScopedSearch = null,
+  // Per-record check for restricted namespaces: ({ actor_context, namespace, hit })
+  // -> true only if this caller may see this record. Without it, restricted
+  // namespaces are not searchable at all.
+  authorizeSearchHit = null,
+  // Further namespaces an institution treats as restricted. These add to
+  // RESTRICTED_SEARCH_NAMESPACES and can never remove any.
+  restrictedSearchNamespaces = [],
   storeFileObject = null,
   readFileObject = null,
+  // Obligation verifier: ({ obligations, decision, domain_id, action, resource_ref, actor })
+  // -> { satisfied: true, verified: true } only when every obligation attached to a
+  // PERMIT has been met. A PERMIT that carries obligations is refused without it.
+  verifyObligations = null,
   nowFn = () => new Date().toISOString(),
   // Production must verify identity server-side. Without a resolver, caller
   // claims are accepted only outside production and are labelled CALLER_ASSERTED.
-  requireVerifiedIdentity = process.env.NODE_ENV === "production"
+  requireVerifiedIdentity = process.env.NODE_ENV === "production",
+  // Stage 2: every protected operation needs a verifiable authority path. A
+  // PERMIT that carries no decision evidence cannot be verified, so production
+  // refuses it. Outside production it is allowed and labelled NOT_PROVIDED.
+  requireDecisionEvidence = process.env.NODE_ENV === "production"
 }) {
   if (!registry || typeof registry.getDomain !== "function") {
     throw new TypeError("A valid universal domain registry is required.");
@@ -55,6 +80,10 @@ export function createOmniEdSharedServices({
   if (!dataBoundary || typeof dataBoundary.guardRead !== "function" || typeof dataBoundary.guardWrite !== "function") {
     throw new TypeError("A valid domain dataBoundary is required.");
   }
+  if (!Array.isArray(restrictedSearchNamespaces) || restrictedSearchNamespaces.some((n) => typeof n !== "string" || n.trim() === "")) {
+    throw new TypeError("restrictedSearchNamespaces must be a list of namespaces.");
+  }
+  const restrictedNamespaces = new Set([...RESTRICTED_SEARCH_NAMESPACES, ...restrictedSearchNamespaces.map((n) => n.trim())]);
   if (typeof authorizeUepAction !== "function") {
     throw new TypeError("authorizeUepAction function is required.");
   }
@@ -220,7 +249,50 @@ export function createOmniEdSharedServices({
       actor_context: identity
     });
 
-    const permitted = Boolean(decision && decision.permitted === true);
+    let permitted = Boolean(decision && decision.permitted === true);
+    let denialReason = decision?.reason ?? "DENY";
+    const obligations = decision?.obligations;
+    const hasObligations =
+      obligations !== undefined && obligations !== null &&
+      !(Array.isArray(obligations) && obligations.length === 0);
+    let obligationStatus = hasObligations ? "UNVERIFIED" : "NONE";
+    if (permitted && hasObligations) {
+      if (!Array.isArray(obligations)) {
+        permitted = false;
+        denialReason = "OBLIGATIONS_MALFORMED";
+      } else if (typeof verifyObligations !== "function") {
+        permitted = false;
+        denialReason = "OBLIGATIONS_UNSATISFIED: OBLIGATION_VERIFIER_UNAVAILABLE";
+      } else {
+        let result;
+        try {
+          result = await verifyObligations({
+            obligations: deepFreeze(structuredClone(obligations)),
+            decision: deepFreeze(structuredClone(decision)),
+            domain_id: domainId,
+            action: cleanAction,
+            resource_ref,
+            actor: identity
+          });
+        } catch {
+          result = null;
+        }
+        if (!result || result.satisfied !== true || result.verified !== true) {
+          permitted = false;
+          denialReason = "OBLIGATIONS_UNSATISFIED: OBLIGATION_VERIFICATION_FAILED";
+        } else {
+          obligationStatus = "SATISFIED";
+        }
+      }
+    }
+    const evidenceRef =
+      typeof decision?.evidence_ref === "string" && decision.evidence_ref.trim() !== ""
+        ? decision.evidence_ref
+        : null;
+    if (permitted && evidenceRef === null && requireDecisionEvidence) {
+      permitted = false;
+      denialReason = "DECISION_EVIDENCE_MISSING";
+    }
     recordAuditEntry({
       domain_id: domainId,
       service_name: "authorization",
@@ -230,12 +302,13 @@ export function createOmniEdSharedServices({
       actor_ref: identity.actor_ref,
       resource_ref,
       outcome: permitted ? "PERMIT" : "DENY",
-      evidence_ref: decision?.evidence_ref ?? null
+      evidence_ref: evidenceRef,
+      metadata: { obligation_status: obligationStatus, decision_evidence: evidenceRef ? "PROVIDED" : "NOT_PROVIDED" }
     });
 
     if (!permitted) {
       throw new Error(
-        `UEP_AUTHORIZATION_DENIED: Shared authorization denied "${domainId}.${cleanAction}" (${decision?.reason ?? "DENY"}).`
+        `UEP_AUTHORIZATION_DENIED: Shared authorization denied "${domainId}.${cleanAction}" (${denialReason}).`
       );
     }
 
@@ -244,7 +317,10 @@ export function createOmniEdSharedServices({
       decision: "PERMIT",
       domain_id: domainId,
       policy_scope: domain.authority.policy_scope,
-      evidence_ref: decision.evidence_ref ?? `uep-shared-${randomUUID()}`,
+      // No evidence is invented: when the decision carried none, this is null.
+      evidence_ref: evidenceRef,
+      decision_evidence: evidenceRef ? "PROVIDED" : "NOT_PROVIDED",
+      obligation_status: obligationStatus,
       actor: identity
     });
   }
@@ -372,7 +448,9 @@ export function createOmniEdSharedServices({
     namespace,
     actor_context,
     query_text,
-    filters = {}
+    filters = {},
+    // Required for restricted namespaces: why this person is searching.
+    purpose = null
   }) {
     const cleanQuery = requireNonEmptyString(query_text, "query_text");
     const identity = await resolveIdentity({ requesting_domain_id, actor_context });
@@ -387,6 +465,14 @@ export function createOmniEdSharedServices({
       scope,
       actor_context: identity
     });
+
+    const restricted = restrictedNamespaces.has(readGrant.namespace);
+    if (restricted && typeof authorizeSearchHit !== "function") {
+      throw new Error(`SEARCH_RESTRICTED_NAMESPACE: ${readGrant.namespace} holds restricted records and needs a per-record search check.`);
+    }
+    if (restricted && (typeof purpose !== "string" || purpose.trim() === "")) {
+      throw new Error(`SEARCH_PURPOSE_REQUIRED: searching ${readGrant.namespace} needs a stated purpose.`);
+    }
 
     const rawHits = typeof executeScopedSearch === "function"
       ? await executeScopedSearch({
@@ -404,14 +490,30 @@ export function createOmniEdSharedServices({
     // caller's institution. Unverifiable hits are suppressed, and the suppressed
     // count is recorded in the audit trail only, never returned to the caller.
     const candidates = Array.isArray(rawHits) ? rawHits : [];
-    const hits = candidates.filter((hit) => {
+    const inScope = candidates.filter((hit) => {
       if (!hit || typeof hit !== "object") return false;
       if (hit.tenant_id !== identity.tenant_id) return false;
+      // A hit labelled with another namespace came from the wrong index.
+      if (hit.namespace !== undefined && hit.namespace !== readGrant.namespace) return false;
       if (hit.institution_id !== undefined && hit.institution_id !== null) {
         return identity.institution_id !== null && hit.institution_id === identity.institution_id;
       }
-      return true;
+      // A restricted record must name its institution to be shown at all.
+      return !restricted;
     });
+    // In a restricted namespace, being in the same institution is not enough:
+    // each record is checked for this caller, and any doubt suppresses it.
+    const hits = [];
+    for (const hit of inScope) {
+      if (!restricted) { hits.push(hit); continue; }
+      let allowed = false;
+      try {
+        allowed = (await authorizeSearchHit({ actor_context: identity, namespace: readGrant.namespace, hit })) === true;
+      } catch {
+        allowed = false;
+      }
+      if (allowed) hits.push(hit);
+    }
     const suppressed = candidates.length - hits.length;
 
     recordAuditEntry({
@@ -423,7 +525,11 @@ export function createOmniEdSharedServices({
       actor_ref: identity.actor_ref,
       resource_ref: readGrant.namespace,
       outcome: suppressed > 0 ? "EXECUTED_WITH_SUPPRESSION" : "EXECUTED",
-      metadata: { hit_count: hits.length, suppressed_out_of_scope_hits: suppressed }
+      // A sensitive search records its purpose and which records it showed
+      // (identifiers only, never content), so it can be reviewed later.
+      metadata: restricted
+        ? { hit_count: hits.length, suppressed_out_of_scope_hits: suppressed, sensitive: true, purpose: purpose.trim(), revealed_record_ids: hits.map((h) => (typeof h.id === "string" ? h.id : null)) }
+        : { hit_count: hits.length, suppressed_out_of_scope_hits: suppressed }
     });
 
     return deepFreeze({

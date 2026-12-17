@@ -22,8 +22,10 @@ export function createInstitutionalDataGovernanceService(
     authorityRef,
     expectedAuthorityRevision
   }) {
-    if (!Number.isSafeInteger(retentionDays) || retentionDays < 30 || retentionDays > 3650) {
-      throw new RangeError("retentionDays must be an integer between 30 and 3650");
+    // The retention period is the institution's own governance decision. No
+    // minimum or maximum is assumed here (UEP-ADR-009 5.5).
+    if (!Number.isSafeInteger(retentionDays) || retentionDays <= 0) {
+      throw new RangeError("retentionDays must be a positive whole number");
     }
 
     const timestamp = now();

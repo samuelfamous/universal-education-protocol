@@ -1,4 +1,6 @@
 import { createOidcBearerAuthenticator } from "../authorization/oidc-bearer-authenticator.mjs";
+import { createRequestScopedIdentity } from "../domain/request-scoped-identity.mjs";
+import { createDomainCommandEndpoint, createDomainQueryEndpoint } from "./domain-command-endpoint.mjs";
 import { createSqliteTrustedContextProviders } from "../authorization/sqlite-identity-authority.mjs";
 import { createPolicyAuthorityResolver } from "../authorization/policy-authority-resolver.mjs";
 import { createPolicyAuthorityVerifier } from "../authorization/policy-authority-verifier.mjs";
@@ -118,6 +120,10 @@ export function createApplicationComposition({
   keyLifecycleRepository = null,
   recordsExchangeRepository = null,
   recordsReconciliationRepository = null,
+  // Item 88: optional OmniEd domain platform. When given, the domain command
+  // and query routes are composed with request-scoped verified identity from
+  // the same identity authority repository the bearer authenticator uses.
+  domainPlatform = null,
   verifyGovernanceBootstrap = null,
   policyAuthorityOptions,
   policyInformationProviders,
@@ -173,6 +179,16 @@ export function createApplicationComposition({
     PIP_PROVIDER_METHODS
   );
   assertNotTestFixture(policyInformationProviders, "policyInformationProviders");
+
+  let executeDomainCommand = null;
+  let executeDomainQuery = null;
+  if (domainPlatform !== null && domainPlatform !== undefined) {
+    requireMethods("domainPlatform", domainPlatform, ["dispatchCommand", "dispatchQuery"]);
+    assertNotTestFixture(domainPlatform, "domainPlatform");
+    const requestScopedIdentity = createRequestScopedIdentity({ repository: identityAuthorityRepository });
+    executeDomainCommand = createDomainCommandEndpoint({ requestScopedIdentity, dispatchCommand: domainPlatform.dispatchCommand });
+    executeDomainQuery = createDomainQueryEndpoint({ requestScopedIdentity, dispatchQuery: domainPlatform.dispatchQuery });
+  }
 
   requireFunction("policyEvaluator", policyEvaluator);
   assertNotTestFixture(policyEvaluator, "policyEvaluator");
@@ -854,6 +870,7 @@ export function createApplicationComposition({
       ...(governanceEnvelopeAuthoringService !== null ? { recordGovernanceEnvelope } : {}),
       ...(recordsExchangeService !== null ? { manageRecordsExchange } : {}),
       ...(recordsReconciliationService !== null ? { manageRecordsReconciliation } : {}),
+      ...(executeDomainCommand !== null ? { executeDomainCommand, executeDomainQuery } : {}),
       getAuthorizationStatus
     }),
     {

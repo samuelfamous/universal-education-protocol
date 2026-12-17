@@ -127,12 +127,30 @@ test("Phase 39.2–39.4: Identity & Institutions slice persists memberships, pol
       institution_id: "inst-lagos-high-01",
       target_actor_id: "teacher-adebayo-07",
       role: "SENIOR_TEACHER",
-      occurred_at: "2026-12-13T16:00:00.000Z",
     });
 
     assert.equal(regRes.authoritative_acceptance, true);
     assert.equal(regRes.membership.role, "SENIOR_TEACHER");
     assert.ok(regRes.payload_bytes < 4096);
+
+    // Policy approvers must be active members; the institution's approver
+    // policy is bootstrapped first (decision 2026-12-15).
+    for (const [target_actor_id, role] of [
+      ["principal-01", "PRINCIPAL"],
+      ["safeguarding-lead-02", "DESIGNATED_SAFEGUARDING_LEAD"],
+      ["governor-03", "GOVERNOR"],
+    ]) {
+      await slice.registerMembership({ actor, tenant_id: "tenant-ng-01", institution_id: "inst-lagos-high-01", target_actor_id, role });
+    }
+    await slice.publishPolicyRevision({
+      actor,
+      tenant_id: "tenant-ng-01",
+      institution_id: "inst-lagos-high-01",
+      policy_key: "governance.policy_approvers",
+      revision: 1,
+      quorum_approvals: ["principal-01", "governor-03"],
+      rules: { approver_roles: ["PRINCIPAL", "DESIGNATED_SAFEGUARDING_LEAD", "GOVERNOR"], safeguarding_lead_roles: ["DESIGNATED_SAFEGUARDING_LEAD"] },
+    });
 
     const polRes = await slice.publishPolicyRevision({
       actor,
@@ -142,7 +160,6 @@ test("Phase 39.2–39.4: Identity & Institutions slice persists memberships, pol
       revision: 1,
       quorum_approvals: ["principal-01", "safeguarding-lead-02"],
       rules: { require_guardian_pin: true, max_offline_hours: 12 },
-      published_at: "2026-12-13T16:01:00.000Z",
     });
     assert.equal(polRes.policy.revision, 1);
 

@@ -107,9 +107,8 @@ test("Phase 39.3: Learning & Teaching slice persists lessons, attendance, and ma
   slice1.close();
 
   const slice2 = createLearningAndTeachingSlice({ dbPath, ...env });
-  const progressRows = slice2.listLearnerProgress({
-    tenantId: ctx.tenant_id,
-    institutionId: ctx.institution_id,
+  const progressRows = await slice2.listLearnerProgress({
+    context: ctx,
     learnerRef: "learner:ada-01",
   });
   assert.equal(progressRows.length, 1);
@@ -181,9 +180,8 @@ test("Phase 39.4: Assessment, Academic Records & Credentials slice enforces onli
   slice1.close();
 
   const slice2 = createAssessmentAndRecordsSlice({ dbPath, ...env });
-  const verifiedBefore = slice2.verifyCredential({
-    tenantId: ctx.tenant_id,
-    institutionId: ctx.institution_id,
+  const verifiedBefore = await slice2.verifyCredential({
+    context: ctx,
     credentialId: "cred-stem-2026",
   });
   assert.equal(verifiedBefore.verified, true);
@@ -193,9 +191,8 @@ test("Phase 39.4: Assessment, Academic Records & Credentials slice enforces onli
     credentialId: "cred-stem-2026",
     reason: "Issued under superseded curriculum code",
   });
-  const verifiedAfter = slice2.verifyCredential({
-    tenantId: ctx.tenant_id,
-    institutionId: ctx.institution_id,
+  const verifiedAfter = await slice2.verifyCredential({
+    context: ctx,
     credentialId: "cred-stem-2026",
   });
   assert.equal(verifiedAfter.verified, false);
@@ -277,6 +274,7 @@ test("Phase 39.5: Child Safeguarding & Transportation slice enforces custody aut
       handover_id: "ho-offline-01",
       learner_ref: "learner:ada-01",
       guardian_ref: "guardian:mother-01",
+      staff_acknowledged: true,
     },
   });
   assert.equal(offlineHandover.disposition, "PENDING_INSTITUTIONAL_VERIFICATION");
@@ -290,6 +288,7 @@ test("Phase 39.5: Child Safeguarding & Transportation slice enforces custody aut
       handover_id: "ho-online-01",
       learner_ref: "learner:ada-01",
       guardian_ref: "guardian:mother-01",
+      staff_acknowledged: true,
     },
   });
   assert.equal(onlineHandover.disposition, "RELEASE_AUTHORIZED");

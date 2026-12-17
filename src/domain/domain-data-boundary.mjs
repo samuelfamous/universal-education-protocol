@@ -14,7 +14,13 @@ export function createDomainDataBoundary({
   registry,
   lifecycleManager = null,
   authorizeDataAccess = null,
-  nowFn = () => new Date().toISOString()
+  nowFn = () => new Date().toISOString(),
+  // A cross-domain read PERMIT may carry obligations (for example, fields to
+  // withhold). They are only honoured if a verifier confirms them, so without
+  // one such a read is refused. Production also refuses a PERMIT with no
+  // decision evidence (items 59, 70 and 71 apply the same rules elsewhere).
+  verifyObligations = null,
+  requireDecisionEvidence = process.env.NODE_ENV === "production"
 }) {
   if (!registry || typeof registry.getDomain !== "function" || typeof registry.assertNamespaceOwnership !== "function") {
     throw new TypeError("A valid universal domain registry is required.");
@@ -133,6 +139,7 @@ export function createDomainDataBoundary({
       );
     }
 
+    let crossDomainEvidenceRef = null;
     if (!isSameDomain && mode === DATA_ACCESS_MODE.READ) {
       if (typeof authorizeDataAccess !== "function") {
         throw new Error(
@@ -153,6 +160,36 @@ export function createDomainDataBoundary({
           `CROSS_DOMAIN_READ_DENIED: Policy denied domain "${reqDomainId}" reading "${cleanNs}" (${decision?.reason ?? "DENY"}).`
         );
       }
+      const denied = (reason) =>
+        new Error(`CROSS_DOMAIN_READ_DENIED: Domain "${reqDomainId}" reading "${cleanNs}" (${reason}).`);
+      const obligations = decision.obligations;
+      const hasObligations =
+        obligations !== undefined && obligations !== null && !(Array.isArray(obligations) && obligations.length === 0);
+      if (hasObligations) {
+        if (!Array.isArray(obligations)) throw denied("OBLIGATIONS_MALFORMED");
+        if (typeof verifyObligations !== "function") throw denied("OBLIGATIONS_UNSATISFIED: OBLIGATION_VERIFIER_UNAVAILABLE");
+        let verdict = null;
+        try {
+          verdict = await verifyObligations({
+            obligations: structuredClone(obligations),
+            requesting_domain_id: reqDomainId,
+            owner_domain_id: ownerDomain.domain_id,
+            namespace: cleanNs,
+            scope: normalizedScope,
+            actor_context
+          });
+        } catch {
+          verdict = null;
+        }
+        if (!verdict || verdict.satisfied !== true || verdict.verified !== true) {
+          throw denied("OBLIGATIONS_UNSATISFIED: OBLIGATION_VERIFICATION_FAILED");
+        }
+      }
+      crossDomainEvidenceRef =
+        typeof decision.evidence_ref === "string" && decision.evidence_ref.trim() !== "" ? decision.evidence_ref : null;
+      if (crossDomainEvidenceRef === null && requireDecisionEvidence) {
+        throw denied("DECISION_EVIDENCE_MISSING");
+      }
     }
 
     const grant = Object.freeze({
@@ -163,6 +200,7 @@ export function createDomainDataBoundary({
       namespace: cleanNs,
       scope: normalizedScope,
       authority: ownerDomain.authority,
+      evidence_ref: crossDomainEvidenceRef,
       granted_at: nowFn()
     });
     auditTrail.push(grant);

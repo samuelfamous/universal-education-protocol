@@ -6,6 +6,7 @@ import { createRuntimeReadiness } from "./runtime-readiness.mjs";
 import { createOperationalMonitor } from "./operational-monitoring.mjs";
 import { createApplicationComposition } from "./application-composition.mjs";
 import { createDatabaseLifecycle } from "../persistence/database-lifecycle.mjs";
+import { createSqliteMembershipAuthorityWriter } from "../authorization/sqlite-membership-authority-writer.mjs";
 import { createEventLedgerLifecycle } from "../persistence/event-ledger-lifecycle.mjs";
 import { createIdentityAuthorityLifecycle } from "../persistence/identity-authority-lifecycle.mjs";
 import { createPolicyAuthorityLifecycle } from "../persistence/policy-authority-lifecycle.mjs";
@@ -47,6 +48,11 @@ export function createServerRuntime({
   migrations = SQLITE_MIGRATIONS,
   applicationCompositionFactory = createApplicationComposition,
   applicationCompositionOptions = null,
+  // Item 90: optional factory for the OmniEd domain platform. It is called
+  // once the identity authority repository exists, with the domain data
+  // directory from UEP_DOMAIN_DATA_DIR, and its result is composed as the
+  // domain platform behind the domain routes.
+  domainPlatformFactory = null,
   distributedConsistency = null,
   operationalMonitor = null,
   operationalMonitorOptions = null,
@@ -65,6 +71,10 @@ export function createServerRuntime({
 
   if (typeof applicationCompositionFactory !== "function") {
     throw new TypeError("applicationCompositionFactory must be a function");
+  }
+
+  if (domainPlatformFactory !== null && typeof domainPlatformFactory !== "function") {
+    throw new TypeError("domainPlatformFactory must be a function or null");
   }
 
   if (
@@ -303,6 +313,21 @@ export function createServerRuntime({
         const effectiveDistributedConsistency =
           distributedConsistency ?? resolvedOptions.distributedConsistency ?? null;
 
+        let domainPlatform = null;
+        if (domainPlatformFactory !== null) {
+          const dataDir = typeof env?.UEP_DOMAIN_DATA_DIR === "string" && env.UEP_DOMAIN_DATA_DIR.trim() !== "" ? env.UEP_DOMAIN_DATA_DIR.trim() : null;
+          if (isProduction && dataDir === null) {
+            const err = new TypeError("UEP_DOMAIN_DATA_DIR is required in production when a domain platform is configured.");
+            err.code = "missing_configuration";
+            throw err;
+          }
+          // The membership writer shares the identity authority's database, so
+          // membership changes made through the domain routes change who is
+          // accepted at sign-in (items 95 and 96).
+          const membershipAuthorityWriter = createSqliteMembershipAuthorityWriter(database);
+          domainPlatform = await domainPlatformFactory({ identityAuthorityRepository, membershipAuthorityWriter, dataDir, env });
+        }
+
         const candidateApplication = await applicationCompositionFactory({
           ...resolvedOptions,
           ...(effectiveOidcOptions !== undefined ? { oidcOptions: effectiveOidcOptions } : {}),
@@ -313,7 +338,8 @@ export function createServerRuntime({
           eventLedgerRepository,
           identityAuthorityRepository,
           policyAuthorityRepository,
-          keyLifecycleRepository
+          keyLifecycleRepository,
+          ...(domainPlatform !== null ? { domainPlatform } : {})
         });
 
         if (enforceProvenance) {
@@ -593,6 +619,24 @@ export function createServerRuntime({
                     return Object.freeze({ status: 'unavailable', reason: 'application_not_composed' });
                   }
                   return composedApplication.manageRecordsReconciliation(input);
+                }
+              }
+            : {}),
+          // Item 88: domain routes. Unavailable until the composition has a
+          // domain platform; identity is never taken from the request body.
+          ...(typeof composedApplication?.executeDomainCommand === "function" || compositionConfigured
+            ? {
+                executeDomainCommand: async (input) => {
+                  if (composedApplication === null || typeof composedApplication.executeDomainCommand !== "function") {
+                    return Object.freeze({ status: "unavailable", code: "application_not_composed" });
+                  }
+                  return composedApplication.executeDomainCommand(input);
+                },
+                executeDomainQuery: async (input) => {
+                  if (composedApplication === null || typeof composedApplication.executeDomainQuery !== "function") {
+                    return Object.freeze({ status: "unavailable", code: "application_not_composed" });
+                  }
+                  return composedApplication.executeDomainQuery(input);
                 }
               }
             : {})

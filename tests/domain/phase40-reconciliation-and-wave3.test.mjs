@@ -89,7 +89,8 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
         bundle: {
           bundle_id: "bnd-huge",
           subject_code: "SCI-101",
-          content_digest: "sha256:abc",
+          content_digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          size_bytes: 3,
           title: "X".repeat(4200),
         },
       }),
@@ -101,11 +102,12 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
     bundle: {
       bundle_id: "bnd-immutable-01",
       subject_code: "SCI-101",
-      content_digest: "sha256:1111",
+      content_digest: "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      size_bytes: 4,
     },
   });
   assert.equal(
-    w1.getContentBundle({ tenantId: "tenant-ng-lagos", institutionId: "school-ikeja-01", bundleId: "bnd-immutable-01" }).manifest_verified,
+    (await w1.getContentBundle({ context: ctx, bundleId: "bnd-immutable-01" })).manifest_verified,
     true
   );
 
@@ -116,7 +118,8 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
         bundle: {
           bundle_id: "bnd-immutable-01",
           subject_code: "SCI-101",
-          content_digest: "sha256:2222",
+          content_digest: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+          size_bytes: 3,
         },
       }),
     /CONFLICT_ALREADY_EXISTS/
@@ -134,7 +137,7 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
     },
   });
   assert.equal(
-    w1.listInventoryAssets({ tenantId: "tenant-ng-lagos", institutionId: "school-ikeja-01", facilityRef: "room-101" }).length,
+    (await w1.listInventoryAssets({ context: ctx, facilityRef: "room-101" })).length,
     1
   );
 
@@ -174,7 +177,7 @@ test("Phase 40 Hardening (Waves 1 & 2): Blocks silent overwrites, enforces <4KB 
           currency: "NGN",
         },
       }),
-    /UNIQUE constraint failed/
+    /FINANCE_RECEIPT_REF_CONFLICT/
   );
 
   w1.close();
@@ -248,7 +251,9 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
         connector: {
           connector_id: "conn-offline",
           vendor_ref: "vendor:sis-a",
-          scope_digest: "sha256:scope-1",
+          scope_digest: "sha256:d2a47c515d3dfdb29e5929c459c317d28dcae6c3c07fa7f78112441b6bacae1b",
+          contract_id: "uep-sis-sync",
+          contract_versions: ["1.0.0"],
         },
       }),
     /OFFLINE_NOT_SUPPORTED_FOR_EXTERNAL_CONNECTOR/
@@ -260,7 +265,10 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
       connector_id: "conn-sis-lagos",
       vendor_ref: "vendor:open-sis",
       connector_type: "SIS_ADAPTER",
-      scope_digest: "sha256:scope-transcripts-read",
+      scope_digest: "sha256:d2a47c515d3dfdb29e5929c459c317d28dcae6c3c07fa7f78112441b6bacae1b",
+      contract_id: "uep-sis-sync",
+      contract_versions: ["1.0.0"],
+      credential_ref: "secret-store:conn-sis-lagos",
     },
   });
   assert.equal(conn.status, "ACTIVE");
@@ -269,8 +277,11 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
     context: adminCtx,
     exchange: {
       connector_id: "conn-sis-lagos",
+      exchange_id: "xch-batch-001",
       direction: "OUTBOUND",
-      payload_digest: "sha256:batch-001",
+      payload_digest: "sha256:b015cb4101d002d0ed078d98073b6d0ca619b9035ab394af2c75a5eaf70dc527",
+      contract_version: "1.0.0",
+      source_system_ref: "omnied:records",
     },
   });
   assert.equal(exch.direction, "OUTBOUND");
@@ -287,8 +298,11 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
         context: adminCtx,
         exchange: {
           connector_id: "conn-sis-lagos",
+          exchange_id: "xch-batch-002",
           direction: "OUTBOUND",
-          payload_digest: "sha256:batch-002",
+          payload_digest: "sha256:3fc47d55be7f25fa895427efc1181bfcc7040c4a837fd45b757ca6b3449a537d",
+          contract_version: "1.0.0",
+          source_system_ref: "omnied:records",
         },
       }),
     /CONNECTOR_NOT_ACTIVE/
@@ -298,18 +312,16 @@ test("Phase 40 Wave 3: Guardrailed AI companion and external connector lifecycle
 
   // Verify SQLite restart persistence
   const reopened = createWave3AiAndIntegrationsSlice({ dbPath, ...env });
-  const summary = reopened.getAiSessionSummary({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const summary = await reopened.getAiSessionSummary({
+    context: adminCtx,
     sessionId: "ai-sess-01",
   });
   assert.equal(summary.interaction_count, 1);
   assert.equal(summary.guardrail_log_count, 3);
   assert.equal(summary.human_authority_preserved, true);
 
-  const reloadedConn = reopened.getExternalConnector({
-    tenantId: "tenant-ng-lagos",
-    institutionId: "school-ikeja-01",
+  const reloadedConn = await reopened.getExternalConnector({
+    context: adminCtx,
     connectorId: "conn-sis-lagos",
   });
   assert.equal(reloadedConn.status, "SUSPENDED");

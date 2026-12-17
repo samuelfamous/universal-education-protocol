@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { assertHumanAuthority } from "../../authorization/human-authority.mjs";
 import { ALLOWED_ATTENDANCE_STATUSES } from "../../offline/classroom-attendance-workflow.mjs";
 import { authorizeSliceRead } from "./slice-read-authorization.mjs";
 
@@ -111,8 +112,26 @@ export function createLearningAndTeachingSlice({
   offlineBridge = null,
   learningProgressWorkflow = null,
   classroomAttendanceWorkflow = null,
+  now = () => Date.now(),
 } = {}) {
   const db = new DatabaseSync(dbPath);
+  // Authoritative (online) teaching records are timed by the server; a
+  // caller-supplied time could backdate attendance, a submission or feedback.
+  // An offline capture may carry the device's time and stays provisional.
+  function checkCallerTime(record, field, mode, label) {
+    const supplied = record?.[field];
+    if (supplied === undefined || supplied === null) return;
+    if (mode === "ONLINE") {
+      throw new Error(`CALLER_TIMESTAMP_REFUSED: ${label}.${field} is set by the server for an online write.`);
+    }
+    if (typeof supplied !== "string" || !Number.isFinite(Date.parse(supplied))) {
+      throw new Error(`INVALID_SLICE_INPUT: ${label}.${field} is not a valid time.`);
+    }
+  }
+  function writeTime(record, field, mode, label) {
+    checkCallerTime(record, field, mode, label);
+    return record?.[field] ?? new Date(now()).toISOString();
+  }
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -157,6 +176,7 @@ export function createLearningAndTeachingSlice({
       sync_status TEXT NOT NULL,
       created_by TEXT NOT NULL,
       updated_at TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1,
       PRIMARY KEY (tenant_id, institution_id, lesson_id)
     );
 
@@ -272,6 +292,13 @@ export function createLearningAndTeachingSlice({
     );
   `);
 
+  // Databases created before lesson plans had a revision lack the column. Plans
+  // stored then count as revision 1.
+  const lessonColumns = db.prepare("PRAGMA table_info(teaching_lesson_plans)").all().map((c) => c.name);
+  if (!lessonColumns.includes("revision")) {
+    db.exec("ALTER TABLE teaching_lesson_plans ADD COLUMN revision INTEGER NOT NULL DEFAULT 1");
+  }
+
   const insertAudit = db.prepare(`
     INSERT INTO learning_audit_log (
       tenant_id, institution_id, domain_id, action, resource_ref, actor_ref, mode, evidence_ref, recorded_at
@@ -303,7 +330,7 @@ export function createLearningAndTeachingSlice({
     ) {
       return classroomAttendanceWorkflow.recordOfflineAttendance(localScope, {
         session_id: payload.session_id,
-        session_date: (payload.recorded_at ?? new Date().toISOString()).slice(0, 10),
+        session_date: (payload.recorded_at ?? new Date(now()).toISOString()).slice(0, 10),
         learner_ref: payload.learner_ref,
         attendance_status: String(payload.status || "present").toLowerCase(),
       });
@@ -348,6 +375,7 @@ export function createLearningAndTeachingSlice({
   return Object.freeze({
     // 39.3.1 — Learning & Curriculum Foundation
     async defineCurriculumUnit({ context, unit, mode = "ONLINE" }) {
+      checkCallerTime(unit, "updated_at", mode, "unit");
       assertNonEmptyString(unit?.unit_id, "unit.unit_id");
       assertNonEmptyString(unit?.subject_code, "unit.subject_code");
       assertNonEmptyString(unit?.grade_band, "unit.grade_band");
@@ -389,9 +417,9 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = unit.updated_at ?? new Date().toISOString();
+      const now = writeTime(unit, "updated_at", mode, "unit");
 
-      db.prepare(`
+      const unitWrite = db.prepare(`
         INSERT INTO curriculum_units (
           unit_id, tenant_id, institution_id, subject_code, grade_band, title, outcomes_json, revision, sync_status, created_by, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -403,6 +431,7 @@ export function createLearningAndTeachingSlice({
           revision = excluded.revision,
           sync_status = excluded.sync_status,
           updated_at = excluded.updated_at
+        WHERE curriculum_units.revision = excluded.revision - 1
       `).run(
         unit.unit_id,
         context.tenant_id,
@@ -416,6 +445,11 @@ export function createLearningAndTeachingSlice({
         context.actor_ref,
         now
       );
+      // The revision check above ran before the authorization await; the
+      // write only lands if the row is still at the revision that was checked.
+      if (unitWrite.changes !== 1) {
+        throw new Error(`CURRICULUM_REVISION_CONFLICT: ${unit.unit_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       insertAudit.run(
         context.tenant_id,
@@ -447,9 +481,24 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.2 — Teaching Execution: Lesson Preparation
     async publishLessonPlan({ context, lesson, mode = "ONLINE" }) {
+      checkCallerTime(lesson, "updated_at", mode, "lesson");
       assertNonEmptyString(lesson?.lesson_id, "lesson.lesson_id");
       assertNonEmptyString(lesson?.course_code, "lesson.course_code");
       assertNonEmptyString(lesson?.title, "lesson.title");
+
+      // Changing a published plan names the revision it changes, as curriculum
+      // units do, so two edits cannot silently overwrite each other.
+      const expectedRevision = lesson.expected_revision ?? 0;
+      const existingLesson = db.prepare(`
+        SELECT revision FROM teaching_lesson_plans
+        WHERE tenant_id = ? AND institution_id = ? AND lesson_id = ?
+      `).get(context.tenant_id, context.institution_id, lesson.lesson_id);
+      if (existingLesson && existingLesson.revision !== expectedRevision) {
+        throw new Error(
+          `LESSON_PLAN_REVISION_CONFLICT: Expected revision ${expectedRevision}, found ${existingLesson.revision}. Last-write-wins is prohibited.`
+        );
+      }
+      const nextLessonRevision = (existingLesson?.revision ?? 0) + 1;
 
       const objectives = Array.isArray(lesson.objectives) ? lesson.objectives : [];
       const resourceRefs = Array.isArray(lesson.resource_refs) ? lesson.resource_refs : [];
@@ -475,12 +524,12 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = lesson.updated_at ?? new Date().toISOString();
+      const now = writeTime(lesson, "updated_at", mode, "lesson");
 
-      db.prepare(`
+      const lessonWrite = db.prepare(`
         INSERT INTO teaching_lesson_plans (
-          lesson_id, tenant_id, institution_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          lesson_id, tenant_id, institution_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at, revision
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(tenant_id, institution_id, lesson_id) DO UPDATE SET
           unit_id = excluded.unit_id,
           course_code = excluded.course_code,
@@ -488,7 +537,9 @@ export function createLearningAndTeachingSlice({
           objectives_json = excluded.objectives_json,
           resource_refs_json = excluded.resource_refs_json,
           sync_status = excluded.sync_status,
-          updated_at = excluded.updated_at
+          updated_at = excluded.updated_at,
+          revision = excluded.revision
+        WHERE teaching_lesson_plans.revision = excluded.revision - 1
       `).run(
         lesson.lesson_id,
         context.tenant_id,
@@ -500,8 +551,12 @@ export function createLearningAndTeachingSlice({
         JSON.stringify(resourceRefs),
         syncStatus,
         context.actor_ref,
-        now
+        now,
+        nextLessonRevision
       );
+      if (lessonWrite.changes !== 1) {
+        throw new Error(`LESSON_PLAN_REVISION_CONFLICT: ${lesson.lesson_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       insertAudit.run(
         context.tenant_id,
@@ -525,6 +580,7 @@ export function createLearningAndTeachingSlice({
 
       return Object.freeze({
         lesson_id: lesson.lesson_id,
+        revision: nextLessonRevision,
         sync_status: syncStatus,
         authoritative_acceptance: mode === "ONLINE",
       });
@@ -532,6 +588,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.2 — Teaching Execution: Instructional Sessions
     async scheduleInstructionalSession({ context, session, mode = "ONLINE" }) {
+      checkCallerTime(session, "created_at", mode, "session");
       assertNonEmptyString(session?.session_id, "session.session_id");
       assertNonEmptyString(session?.lesson_id, "session.lesson_id");
       assertNonEmptyString(session?.cohort_id, "session.cohort_id");
@@ -558,7 +615,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = session.created_at ?? new Date().toISOString();
+      const now = writeTime(session, "created_at", mode, "session");
 
       db.prepare(`
         INSERT INTO instructional_sessions (
@@ -606,6 +663,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.2 — Teaching Execution: Assignments
     async publishAssignment({ context, assignment, mode = "ONLINE" }) {
+      checkCallerTime(assignment, "created_at", mode, "assignment");
       assertNonEmptyString(assignment?.assignment_id, "assignment.assignment_id");
       assertNonEmptyString(assignment?.lesson_id, "assignment.lesson_id");
       assertNonEmptyString(assignment?.title, "assignment.title");
@@ -632,7 +690,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = assignment.created_at ?? new Date().toISOString();
+      const now = writeTime(assignment, "created_at", mode, "assignment");
 
       db.prepare(`
         INSERT INTO instructional_assignments (
@@ -680,12 +738,13 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.2 — Classroom Attendance
     async recordAttendanceMark({ context, mark, mode = "ONLINE", localScope = null }) {
+      checkCallerTime(mark, "recorded_at", mode, "mark");
       assertNonEmptyString(mark?.mark_id, "mark.mark_id");
       assertNonEmptyString(mark?.session_id, "mark.session_id");
       assertNonEmptyString(mark?.learner_ref, "mark.learner_ref");
       assertAttendanceStatus(mark?.status, "mark.status");
 
-      const now = mark.recorded_at ?? new Date().toISOString();
+      const now = writeTime(mark, "recorded_at", mode, "mark");
       const payload = {
         mark_id: mark.mark_id,
         session_id: mark.session_id,
@@ -791,6 +850,9 @@ export function createLearningAndTeachingSlice({
     // only. The caller states the status it expects to replace, so a concurrent
     // change is refused rather than overwritten.
     async correctAttendanceMark({ context, correction }) {
+      checkCallerTime(correction, "corrected_at", "ONLINE", "correction");
+      // Changing an official attendance record is a human decision (Stage 8.4).
+      assertHumanAuthority(context, "attendance.correct_mark");
       assertNonEmptyString(correction?.mark_id, "correction.mark_id");
       assertAttendanceStatus(correction?.expected_status, "correction.expected_status");
       assertAttendanceStatus(correction?.status, "correction.status");
@@ -799,7 +861,7 @@ export function createLearningAndTeachingSlice({
         throw new Error("INVALID_FIELD: correction.status must differ from correction.expected_status.");
       }
 
-      const now = correction.corrected_at ?? new Date().toISOString();
+      const now = writeTime(correction, "corrected_at", "ONLINE", "correction");
       const payload = {
         mark_id: correction.mark_id,
         expected_status: correction.expected_status,
@@ -933,6 +995,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.3 — Learner Activity, Drafts & Participation Evidence
     async submitLearnerActivity({ context, submission, mode = "ONLINE" }) {
+      checkCallerTime(submission, "submitted_at", mode, "submission");
       assertNonEmptyString(submission?.submission_id, "submission.submission_id");
       assertNonEmptyString(submission?.assignment_id, "submission.assignment_id");
       assertNonEmptyString(submission?.learner_ref, "submission.learner_ref");
@@ -979,9 +1042,9 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = submission.submitted_at ?? new Date().toISOString();
+      const now = writeTime(submission, "submitted_at", mode, "submission");
 
-      db.prepare(`
+      const submissionWrite = db.prepare(`
         INSERT INTO learner_activity_submissions (
           submission_id, tenant_id, institution_id, assignment_id, learner_ref, submission_state, artifact_digest, summary_notes, version, sync_status, submitted_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -992,6 +1055,7 @@ export function createLearningAndTeachingSlice({
           version = excluded.version,
           sync_status = excluded.sync_status,
           submitted_at = excluded.submitted_at
+        WHERE learner_activity_submissions.version = excluded.version - 1
       `).run(
         submission.submission_id,
         context.tenant_id,
@@ -1005,6 +1069,9 @@ export function createLearningAndTeachingSlice({
         syncStatus,
         now
       );
+      if (submissionWrite.changes !== 1) {
+        throw new Error(`SUBMISSION_VERSION_CONFLICT: ${submission.submission_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       insertAudit.run(
         context.tenant_id,
@@ -1038,6 +1105,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.3 — Formative Educator Feedback (Never Official Grades)
     async recordEducatorFeedback({ context, feedback, mode = "ONLINE" }) {
+      checkCallerTime(feedback, "recorded_at", mode, "feedback");
       assertNonEmptyString(feedback?.feedback_id, "feedback.feedback_id");
       assertNonEmptyString(feedback?.submission_id, "feedback.submission_id");
       assertNonEmptyString(feedback?.learner_ref, "feedback.learner_ref");
@@ -1064,7 +1132,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = feedback.recorded_at ?? new Date().toISOString();
+      const now = writeTime(feedback, "recorded_at", mode, "feedback");
 
       db.prepare(`
         INSERT INTO educator_formative_feedback (
@@ -1113,6 +1181,7 @@ export function createLearningAndTeachingSlice({
 
     // 39.3.3 & 39.3.4 — Self-Paced Mastery Checkpoints
     async recordMasteryCheckpoint({ context, checkpoint, mode = "ONLINE", localScope = null }) {
+      checkCallerTime(checkpoint, "recorded_at", mode, "checkpoint");
       assertNonEmptyString(checkpoint?.checkpoint_id, "checkpoint.checkpoint_id");
       assertNonEmptyString(checkpoint?.learner_ref, "checkpoint.learner_ref");
       assertNonEmptyString(checkpoint?.lesson_id, "checkpoint.lesson_id");
@@ -1155,9 +1224,9 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "ACCEPTED" : "PROVISIONAL_OFFLINE";
-      const now = checkpoint.recorded_at ?? new Date().toISOString();
+      const now = writeTime(checkpoint, "recorded_at", mode, "checkpoint");
 
-      db.prepare(`
+      const checkpointWrite = db.prepare(`
         INSERT INTO learner_progress_checkpoints (
           checkpoint_id, tenant_id, institution_id, learner_ref, lesson_id, mastery_score, revision, sync_status, recorded_by, recorded_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1166,6 +1235,7 @@ export function createLearningAndTeachingSlice({
           revision = excluded.revision,
           sync_status = excluded.sync_status,
           recorded_at = excluded.recorded_at
+        WHERE learner_progress_checkpoints.revision = excluded.revision - 1
       `).run(
         checkpoint.checkpoint_id,
         context.tenant_id,
@@ -1178,6 +1248,9 @@ export function createLearningAndTeachingSlice({
         context.actor_ref,
         now
       );
+      if (checkpointWrite.changes !== 1) {
+        throw new Error(`MASTERY_REVISION_CONFLICT: ${checkpoint.checkpoint_id} changed while this write was being authorized. Last-write-wins is prohibited.`);
+      }
 
       insertAudit.run(
         context.tenant_id,
@@ -1209,10 +1282,15 @@ export function createLearningAndTeachingSlice({
       });
     },
 
-    // Legacy read with no authorization. Still called by the universal experience
-    // orchestrator and by tests with uncommitted local edits. Do not add callers;
-    // see EXECUTION-PROGRESS item 17.
-    listLearnerProgress({ tenantId, institutionId, learnerRef }) {
+    // Authorized read. Tenant and institution come from the caller's context.
+    async listLearnerProgress({ context, learnerRef }) {
+      assertNonEmptyString(learnerRef, "learnerRef");
+      const { tenant_id: tenantId, institution_id: institutionId } = await authorizeRead(
+        context,
+        "learning.list_progress",
+        `learner:${learnerRef}`,
+        [{ domainId: "learning_progress", namespace: "learning.mastery" }]
+      );
       return readProgressRows({ tenantId, institutionId, learnerRef });
     },
 
@@ -1295,6 +1373,7 @@ export function createLearningAndTeachingSlice({
 
 
     async defineLearningPathway({ context, pathway, mode = "ONLINE" }) {
+      checkCallerTime(pathway, "created_at", mode, "pathway");
       assertNonEmptyString(pathway?.pathway_id, "pathway.pathway_id");
       assertNonEmptyString(pathway?.title, "pathway.title");
       const unitIds = Array.isArray(pathway.unit_ids) ? pathway.unit_ids : [];
@@ -1318,7 +1397,7 @@ export function createLearningAndTeachingSlice({
       });
 
       const syncStatus = mode === "ONLINE" ? "PUBLISHED" : "PROVISIONAL_OFFLINE";
-      const now = pathway.created_at ?? new Date().toISOString();
+      const now = writeTime(pathway, "created_at", mode, "pathway");
 
       db.prepare(`
         INSERT INTO learning_pathways (
@@ -1395,7 +1474,7 @@ export function createLearningAndTeachingSlice({
         [{ domainId: "teaching_and_curriculum", namespace: "teaching.lesson_plans" }]
       );
       const rows = db.prepare(`
-        SELECT lesson_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at
+        SELECT lesson_id, unit_id, course_code, title, objectives_json, resource_refs_json, sync_status, created_by, updated_at, revision
         FROM teaching_lesson_plans
         WHERE tenant_id = ? AND institution_id = ?
         ORDER BY lesson_id ASC

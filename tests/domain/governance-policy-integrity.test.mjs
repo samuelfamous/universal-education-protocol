@@ -13,7 +13,10 @@ import {
 
 const permit = async ({ domain_id, action }) => ({ permitted: true, decision: "PERMIT", evidence_ref: `ev-${domain_id}-${action}` });
 
-async function buildSlice(dbPath = ":memory:") {
+// Each slice's clock, so a test can set when a policy is published.
+const clocks = new WeakMap();
+
+async function buildSlice(dbPath = ":memory:", clock = { t: Date.now() }) {
   const catalog = createOmniEdDomainCatalog();
   const platform = createOmniEdDomainPlatform({
     availablePlatformServices: ["uep_trust", "local_journal", "offline_sync"],
@@ -23,7 +26,26 @@ async function buildSlice(dbPath = ":memory:") {
   catalog.registerAllOnPlatform(platform);
   await platform.start();
   const sharedServices = createOmniEdSharedServices({ registry: platform.registry, dataBoundary: platform.dataBoundary, authorizeUepAction: permit });
-  return createIdentityAndInstitutionsSlice({ dbPath, sharedServices, dataBoundary: platform.dataBoundary });
+  const slice = createIdentityAndInstitutionsSlice({ dbPath, sharedServices, dataBoundary: platform.dataBoundary, now: () => clock.t });
+  clocks.set(slice, clock);
+  return slice;
+}
+
+// Approvers must be active members and the approver policy must exist first.
+async function withApprovers(slice, { bootstrap = true } = {}) {
+  // Publication times come from the slice's clock.
+  clocks.get(slice).t = Date.parse("2026-01-01T00:00:00Z");
+  for (const [target_actor_id, role] of [["p-1", "PRINCIPAL"], ["p-2", "GOVERNOR"], ["principal-01", "PRINCIPAL"], ["dsl-1", "SAFEGUARDING_LEAD"], ["clerk-1", "CLERK"]]) {
+    await slice.registerMembership({ actor, tenant_id: "t-1", institution_id: "inst-1", target_actor_id, role });
+  }
+  if (bootstrap) {
+    await slice.publishPolicyRevision({
+      actor, tenant_id: "t-1", institution_id: "inst-1",
+      policy_key: "governance.policy_approvers", revision: 1, quorum_approvals: ["p-1", "p-2"],
+      rules: { approver_roles: ["PRINCIPAL", "GOVERNOR", "SAFEGUARDING_LEAD"], safeguarding_lead_roles: ["SAFEGUARDING_LEAD"] },
+    });
+  }
+  return slice;
 }
 
 const actor = { actor_ref: "admin-01", tenant_id: "t-1", institution_id: "inst-1", roles: ["INSTITUTION_ADMIN"] };
@@ -54,13 +76,14 @@ test("empty approver entries are rejected", async () => {
 });
 
 test("a revision with a future effective date does not replace the one in effect", async () => {
-  const slice = await buildSlice();
-  await slice.publishPolicyRevision({ ...base, revision: 1, quorum_approvals: ["p-1", "p-2"], published_at: "2026-09-01T00:00:00Z" });
+  const slice = await withApprovers(await buildSlice());
+  clocks.get(slice).t = Date.parse("2026-09-01T00:00:00Z");
+  await slice.publishPolicyRevision({ ...base, revision: 1, quorum_approvals: ["p-1", "p-2"] });
+  clocks.get(slice).t = Date.parse("2026-10-01T00:00:00Z");
   await slice.publishPolicyRevision({
     ...base,
     revision: 2,
     quorum_approvals: ["p-1", "p-2"],
-    published_at: "2026-10-01T00:00:00Z",
     effective_from: "2027-01-05T00:00:00Z",
   });
   const before = await slice.getActivePolicyRevision({ ...base, as_of: "2026-12-01T00:00:00Z" });
@@ -90,4 +113,50 @@ test("a database created before effective dates is migrated and its revisions st
   assert.equal(active.policy.revision, 1);
   assert.equal(active.policy.effective_from, "2026-09-01T00:00:00Z");
   slice.close();
+});
+
+test("approvers must be active members of the institution", async () => {
+  const slice = await withApprovers(await buildSlice());
+  await assert.rejects(
+    () => slice.publishPolicyRevision({ ...base, revision: 1, quorum_approvals: ["p-1", "stranger-9"] }),
+    /GOVERNANCE_APPROVER_NOT_ACTIVE_MEMBER/
+  );
+  await slice.revokeMembership({ actor, tenant_id: "t-1", institution_id: "inst-1", target_actor_id: "p-2", reason: "Left the board" });
+  await assert.rejects(
+    () => slice.publishPolicyRevision({ ...base, revision: 1, quorum_approvals: ["p-1", "p-2"] }),
+    /GOVERNANCE_APPROVER_NOT_ACTIVE_MEMBER/
+  );
+});
+
+test("no other policy can be published before the approver policy exists", async () => {
+  const slice = await withApprovers(await buildSlice(), { bootstrap: false });
+  await assert.rejects(
+    () => slice.publishPolicyRevision({ ...base, revision: 1, quorum_approvals: ["p-1", "p-2"] }),
+    /GOVERNANCE_APPROVER_POLICY_REQUIRED/
+  );
+  await assert.rejects(
+    () => slice.publishPolicyRevision({ ...base, policy_key: "governance.policy_approvers", revision: 1, quorum_approvals: ["p-1", "p-2"], rules: {} }),
+    /approver_roles/
+  );
+});
+
+test("only roles named in the approver policy may approve", async () => {
+  const slice = await withApprovers(await buildSlice());
+  await assert.rejects(
+    () => slice.publishPolicyRevision({ ...base, revision: 1, quorum_approvals: ["p-1", "clerk-1"] }),
+    /GOVERNANCE_APPROVER_ROLE_NOT_PERMITTED/
+  );
+  const ok = await slice.publishPolicyRevision({ ...base, revision: 1, quorum_approvals: ["p-1", "principal-01"] });
+  assert.equal(ok.policy.revision, 1);
+});
+
+test("safeguarding policies need the safeguarding lead among the approvers", async () => {
+  const slice = await withApprovers(await buildSlice());
+  const safeguarding = { ...base, policy_key: "safeguarding.pickup" };
+  await assert.rejects(
+    () => slice.publishPolicyRevision({ ...safeguarding, revision: 1, quorum_approvals: ["p-1", "p-2"] }),
+    /GOVERNANCE_SAFEGUARDING_LEAD_APPROVAL_REQUIRED/
+  );
+  const ok = await slice.publishPolicyRevision({ ...safeguarding, revision: 1, quorum_approvals: ["p-1", "dsl-1"] });
+  assert.equal(ok.policy.policy_key, "safeguarding.pickup");
 });

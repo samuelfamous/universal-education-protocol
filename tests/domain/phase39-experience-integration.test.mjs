@@ -192,15 +192,15 @@ test("Phase 39.6: Universal Experience Integration executes end-to-end onboardin
       handover_id: "ho-chidi-01",
       learner_ref: "learner:chidi-01",
       guardian_ref: "guardian:mrs-okafor-01",
+      staff_acknowledged: true,
     },
   });
   assert.equal(handover.disposition, "RELEASE_AUTHORIZED");
   assert.equal(handover.release_authorized, true);
 
   // 6. Unified learner summary across all slices
-  const summary = orchestrator.getLearnerUnifiedSummary({
-    tenantId,
-    institutionId,
+  const summary = await orchestrator.getLearnerUnifiedSummary({
+    context: educatorContext,
     learnerRef: "learner:chidi-01",
     credentialId: "cred-chidi-math-2026",
   });

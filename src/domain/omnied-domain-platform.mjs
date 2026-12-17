@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { EXECUTION_MODES } from "./domain-registration-contract.mjs";
 import { createUniversalDomainRegistry } from "./universal-domain-registry.mjs";
 import { createDomainLifecycleManager } from "./domain-lifecycle-manager.mjs";
@@ -19,7 +20,9 @@ export function createOmniEdDomainPlatform({
   authorizeUepAction,
   publishDomainEvent = null,
   authorizeDataAccess = null,
-  nowFn = () => new Date().toISOString()
+  nowFn = () => new Date().toISOString(),
+  verifyObligations = null,
+  requireDecisionEvidence = process.env.NODE_ENV === "production"
 } = {}) {
   if (typeof authorizeUepAction !== "function") {
     throw new TypeError("authorizeUepAction is required to bridge the OmniEd domain runtime to the UEP trust foundation.");
@@ -37,14 +40,18 @@ export function createOmniEdDomainPlatform({
     registry,
     lifecycleManager,
     authorizeDataAccess,
-    nowFn
+    nowFn,
+    verifyObligations,
+    requireDecisionEvidence
   });
   const dispatcher = createDomainDispatcher({
     registry,
     lifecycleManager,
     authorizeDispatch: authorizeUepAction,
     publishDomainEvent,
-    nowFn
+    nowFn,
+    verifyObligations,
+    requireDecisionEvidence
   });
   const workflowOrchestrator = createCrossDomainWorkflowOrchestrator({
     registry,
@@ -265,6 +272,12 @@ export function createWave5CrossDomainPlatformSuite({
     roles: Object.freeze(Array.isArray(context?.roles) ? context.roles.slice() : []),
   });
 
+  // Result approval is a second person's decision: the grader cannot approve.
+  const moderatorCtx = Object.freeze({
+    ...ctx,
+    actor_ref: context?.moderator_actor_ref ?? "moderator-w5",
+  });
+
   async function runLearnerProgressionFlow({ learnerRef = "learner-w5-1", termId = "term-2026-1" } = {}) {
     if (identity?.configureAcademicTerm) {
       await identity.configureAcademicTerm({
@@ -335,7 +348,7 @@ export function createWave5CrossDomainPlatformSuite({
     });
 
     await assessment.approveAssessmentResult({
-      context: ctx,
+      context: moderatorCtx,
       evaluationId: evaluation.evaluation_id ?? `eval-${learnerRef}`,
       moderationNotes: "Verified rubric alignment and evidence.",
     });
@@ -529,13 +542,17 @@ export function createWave5CrossDomainPlatformSuite({
   }
 
   async function runInstitutionalOperationsFlow({ learnerRef = "learner-w5-4" } = {}) {
+    // The demo bundle's content is its manifest, so its digest and size are real.
+    const manifest = { title: "Offline Science Pack v1", version: "1.0.0" };
+    const manifestBytes = Buffer.from(JSON.stringify(manifest), "utf8");
     const bundle = await wave1.registerContentBundle({
       context: ctx,
       bundle: {
         bundle_id: `bundle-${learnerRef}`,
         subject_code: "STEM-101",
-        content_digest: "sha256-w5-bundle-01",
-        manifest: { title: "Offline Science Pack v1", version: "1.0.0" },
+        content_digest: `sha256:${createHash("sha256").update(manifestBytes).digest("hex")}`,
+        size_bytes: manifestBytes.length,
+        manifest,
       },
     });
 
@@ -645,12 +662,16 @@ export function createWave5CrossDomainPlatformSuite({
   }
 
   async function runInteroperabilityFlow({ connectorId = "conn-sis-w5" } = {}) {
+    // Demo digests are computed from the demo scope and payload, so they are real.
+    const digestOf = (text) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
     const connector = await wave3.registerExternalConnector({
       context: ctx,
       connector: {
         connector_id: connectorId,
         vendor_ref: "authorized-sis-vendor",
-        scope_digest: "sha256-scopes-records-read-sync",
+        scope_digest: digestOf("scope:records.read.sync"),
+        contract_id: "uep-sis-sync",
+        contract_versions: ["1.0.0"],
       },
     });
 
@@ -658,8 +679,11 @@ export function createWave5CrossDomainPlatformSuite({
       context: ctx,
       exchange: {
         connector_id: connector?.connector_id ?? connectorId,
+        exchange_id: `xch-${connectorId}-01`,
         direction: "OUTBOUND",
-        payload_digest: "sha256-w5-exchange-01",
+        payload_digest: digestOf("w5-exchange-01"),
+        contract_version: "1.0.0",
+        source_system_ref: "omnied:records",
       },
     });
 
@@ -669,8 +693,11 @@ export function createWave5CrossDomainPlatformSuite({
         context: { tenant_id: ctx.tenant_id, institution_id: ctx.institution_id, actor_ref: "", actor_type: "EXTERNAL" },
         exchange: {
           connector_id: connector?.connector_id ?? connectorId,
+          exchange_id: `xch-${connectorId}-unauth`,
           direction: "INBOUND",
-          payload_digest: "sha256-w5-exchange-unauth",
+          payload_digest: digestOf("w5-exchange-unauth"),
+          contract_version: "1.0.0",
+          source_system_ref: "external:unknown",
         },
       });
     } catch {

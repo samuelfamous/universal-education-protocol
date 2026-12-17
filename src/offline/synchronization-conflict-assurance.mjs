@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { assertLocalActionScope } from './local-action-journal-repository.mjs';
+import { isAutomatedActor } from '../authorization/human-authority.mjs';
 
 export const OFFLINE_CONFLICT_CLASSIFICATION = Object.freeze({
   DUPLICATE_IDENTITY: 'DUPLICATE_IDENTITY',
@@ -177,7 +178,9 @@ export function createOfflineConflictRegistry() {
       throw new Error('Conflict ' + id + ' is already RESOLVED and immutable.');
     }
     const actor = requireNonEmpty(reviewer_actor_ref, 'reviewer_actor_ref');
-    if (/^(service|system|auto|bot):/i.test(actor)) {
+    // Shared definition (Stage 8.4): includes AI models and extensions, which this
+    // check previously let through.
+    if (isAutomatedActor(actor)) {
       throw new Error('Automated or service actors cannot resolve offline conflicts; human reviewer required.');
     }
     const role = requireNonEmpty(reviewer_role, 'reviewer_role');
